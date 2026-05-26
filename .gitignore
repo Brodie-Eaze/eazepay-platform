@@ -81,3 +81,6 @@ tmp/
 test-results/
 playwright-report/
 .last-run.json
+
+# git worktrees
+.worktrees/
