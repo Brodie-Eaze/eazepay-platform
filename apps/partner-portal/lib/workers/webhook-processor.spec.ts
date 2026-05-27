@@ -15,8 +15,6 @@ const dbMock = {
     from: () => ({
       where: () => ({
         limit: async () => {
-          // Return the lone matching row, if any. The webhook-processor
-          // calls .select({...}).from(...).where(eq(id, x)).limit(1).
           const arr = Array.from(rowsStore.values());
           void cols;
           return arr;
@@ -26,10 +24,6 @@ const dbMock = {
   }),
   update: () => ({
     set: (patch: Record<string, unknown>) => {
-      // Build a thenable + returnable chain. drizzle's `.where(...)`
-      // returns a promise (no .returning() needed) OR a thenable that
-      // exposes .returning(). The webhook-processor's claimRow uses
-      // .returning(), and markDone/markFailed don't.
       const apply = () => {
         for (const row of rowsStore.values()) Object.assign(row, patch);
       };
@@ -114,9 +108,7 @@ describe('processInboxRow (Task #50 worker entry)', () => {
 
   it('no-ops when hasDb() is false (no Postgres available)', async () => {
     hasDbMock.mockReturnValue(false);
-    // Must not throw.
     await processInboxRow('any-id');
-    // Nothing was touched.
     expect(rowsStore.size).toBe(0);
   });
 
@@ -137,17 +129,12 @@ describe('processInboxRow (Task #50 worker entry)', () => {
       processingStatus: 'done',
     });
     await processInboxRow('row-done');
-    // Status was already 'done' and remains 'done' — no change.
     expect((rowsStore.get('row-done') as { processingStatus: string }).processingStatus).toBe(
       'done',
     );
   });
 
   it('claims a pending row, dispatches stub, and marks failed (NotImplementedError) — fail-loud posture', async () => {
-    // Stubs throw NotImplementedError until the orchestrator wiring
-    // lands. The processor must mark the row `failed` (NOT `done`) so
-    // ops sees the gap in the DLQ surface.
-    // See fix/p0-webhook-stubs-fail-loud.
     rowsStore.set('row-pending', {
       id: 'row-pending',
       provider: 'micamp',
@@ -180,9 +167,6 @@ describe('processInboxRow (Task #50 worker entry)', () => {
   });
 
   it('NotImplementedError → terminal failed immediately (no backoff/retry budget)', async () => {
-    // attempts starts at 0 but the row should land in `failed`, not
-    // `pending` (which is what the standard catch path would do until
-    // MAX_ATTEMPTS=5). NotImplementedError is non-retryable by design.
     rowsStore.set('row-trutopia', {
       id: 'row-trutopia',
       provider: 'trutopia',
