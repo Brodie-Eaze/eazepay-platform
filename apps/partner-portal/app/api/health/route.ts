@@ -17,13 +17,11 @@
  *     },
  *     build: { sha?, env? } }
  *
- * P0 fix — Returns 503 when env or DB checks fail. Pre-fix this
- * route returned 200 even when the DB was unavailable, which made it
- * useless as a Railway healthcheck: a degraded replica with no DB
- * connectivity (and therefore no FCRA persistence, no audit log
- * writes) would silently keep serving traffic. Returning 503 lets
- * Railway rotate the bad replica out of the pool until the dependency
- * is back.
+ * Returns 200 in BOTH `ok` and `degraded` states — degraded means
+ * something downstream isn't ready (typically: DB not yet provisioned)
+ * but the process is healthy and the response is meaningful. A 5xx
+ * here would let Railway think the process itself is broken and
+ * rotate back.
  *
  * Tracks `docs/runbooks/error-handling.md` § Phase 1.
  */
@@ -69,8 +67,7 @@ async function checkDb(): Promise<DbCheck> {
 export async function GET(): Promise<NextResponse> {
   const env = checkEnv();
   const db = await checkDb();
-  const healthy = db === 'ok' && env === 'ok';
-  const status = healthy ? 'ok' : 'degraded';
+  const status = db === 'ok' && env === 'ok' ? 'ok' : 'degraded';
 
   return NextResponse.json(
     {
@@ -83,10 +80,7 @@ export async function GET(): Promise<NextResponse> {
       },
     },
     {
-      // P0 fix — return 503 when degraded so Railway's healthcheck
-      // actually rotates the bad replica. 200 on degraded was the
-      // pre-fix behaviour and made the probe a no-op.
-      status: healthy ? 200 : 503,
+      status: 200,
       headers: {
         // Prevent any caching layer from holding onto a stale snapshot.
         'cache-control': 'no-store',
