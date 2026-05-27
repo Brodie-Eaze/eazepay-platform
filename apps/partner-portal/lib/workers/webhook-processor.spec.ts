@@ -143,7 +143,11 @@ describe('processInboxRow (Task #50 worker entry)', () => {
     );
   });
 
-  it('claims a pending row, dispatches, and marks done on success', async () => {
+  it('claims a pending row, dispatches stub, and marks failed (NotImplementedError) — fail-loud posture', async () => {
+    // Stubs throw NotImplementedError until the orchestrator wiring
+    // lands. The processor must mark the row `failed` (NOT `done`) so
+    // ops sees the gap in the DLQ surface.
+    // See fix/p0-webhook-stubs-fail-loud.
     rowsStore.set('row-pending', {
       id: 'row-pending',
       provider: 'micamp',
@@ -153,9 +157,13 @@ describe('processInboxRow (Task #50 worker entry)', () => {
       attempts: 0,
       processingStatus: 'pending',
     });
-    await processInboxRow('row-pending');
-    const status = (rowsStore.get('row-pending') as { processingStatus: string }).processingStatus;
-    expect(status).toBe('done');
+    await expect(processInboxRow('row-pending')).rejects.toThrow(/handler_not_implemented/);
+    const row = rowsStore.get('row-pending') as {
+      processingStatus: string;
+      failureReason: string;
+    };
+    expect(row.processingStatus).toBe('failed');
+    expect(row.failureReason).toMatch(/handler_not_implemented:micamp:mid\.underwriting\.approved/);
   });
 
   it('throws on a handler failure so BullMQ retries', async () => {
@@ -169,5 +177,29 @@ describe('processInboxRow (Task #50 worker entry)', () => {
       processingStatus: 'pending',
     });
     await expect(processInboxRow('row-bad')).rejects.toThrow(/unknown_event_type/);
+  });
+
+  it('NotImplementedError → terminal failed immediately (no backoff/retry budget)', async () => {
+    // attempts starts at 0 but the row should land in `failed`, not
+    // `pending` (which is what the standard catch path would do until
+    // MAX_ATTEMPTS=5). NotImplementedError is non-retryable by design.
+    rowsStore.set('row-trutopia', {
+      id: 'row-trutopia',
+      provider: 'trutopia',
+      eventId: 'evt_tru',
+      eventType: 'decision.returned',
+      rawBody: JSON.stringify({ id: 'evt_tru', type: 'decision.returned' }),
+      attempts: 0,
+      processingStatus: 'pending',
+    });
+    await expect(processInboxRow('row-trutopia')).rejects.toThrow(/handler_not_implemented/);
+    const row = rowsStore.get('row-trutopia') as {
+      processingStatus: string;
+      attempts: number;
+      failureReason: string;
+    };
+    expect(row.processingStatus).toBe('failed');
+    expect(row.attempts).toBe(1);
+    expect(row.failureReason).toMatch(/handler_not_implemented:trutopia:decision\.returned/);
   });
 });
