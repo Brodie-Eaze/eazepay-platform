@@ -36,6 +36,7 @@
 import { startProvisioningWorker } from '../lib/queue/provisioning';
 import { startMigrationsWorker } from '../lib/queue/migrations';
 import { startWebhooksWorker } from '../lib/queue/webhooks';
+import { startOutboxDrainWorker, scheduleOutboxDrain } from '../lib/queue/outbox';
 import { hasQueue, closeConnection } from '../lib/queue';
 import { hasDb } from '../lib/db';
 import { safeLog } from '../lib/safe-log';
@@ -61,10 +62,19 @@ async function main(): Promise<void> {
   const provisioning = startProvisioningWorker();
   const migrations = startMigrationsWorker();
   const webhooks = startWebhooksWorker();
+  const outboxDrain = startOutboxDrainWorker();
+
+  // Register the repeatable drain tick AFTER the worker is listening so the
+  // first tick always has a consumer. Idempotent across redeploys: BullMQ
+  // dedupes the repeatable by (name + interval), so re-scheduling on every
+  // container start never accumulates duplicate timers. Without this call
+  // the outbox worker would boot but never be fed — `outbox_events` rows
+  // would sit `pending` forever (the bug this fix closes).
+  await scheduleOutboxDrain();
 
   safeLog.info({
     event: 'workers.ready',
-    queues: ['provisioning-runs', 'customer-migrations', 'webhook-inbox'],
+    queues: ['provisioning-runs', 'customer-migrations', 'webhook-inbox', 'outbox-drain'],
   });
 
   // Wire graceful shutdown. We listen for both SIGTERM (Railway send
@@ -78,7 +88,12 @@ async function main(): Promise<void> {
       // BullMQ Worker#close awaits in-flight jobs. Run in parallel —
       // each Worker owns its own connection from the shared pool but
       // they don't interlock during shutdown.
-      await Promise.allSettled([provisioning.close(), migrations.close(), webhooks.close()]);
+      await Promise.allSettled([
+        provisioning.close(),
+        migrations.close(),
+        webhooks.close(),
+        outboxDrain.close(),
+      ]);
       await closeConnection();
       safeLog.info({ event: 'workers.shutdown_complete' });
       process.exit(0);
