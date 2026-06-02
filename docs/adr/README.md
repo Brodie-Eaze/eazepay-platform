@@ -82,6 +82,7 @@ or reversible-in-a-day implementation choices.
 | 0024 | Resource ownership mismatch returns 404, not 403                       | Accepted |
 | 0025 | Write-then-200 webhook inbox with idempotency                          | Accepted |
 | 0026 | Graceful degradation philosophy — every external dep has a fallback    | Accepted |
+| 0027 | Onboarding-and-activation state machine + thin governed-agent layer     | Proposed |
 
 ## Conventions for code references
 
