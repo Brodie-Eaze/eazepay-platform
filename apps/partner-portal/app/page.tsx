@@ -1,6 +1,14 @@
 'use client';
 import Link from 'next/link';
-import { PageHeader, PageBody, Card, CardBody, ArrowRightIcon, TrophyIcon } from '@eazepay/ui/web';
+import {
+  PageHeader,
+  PageBody,
+  Card,
+  CardBody,
+  KpiCard,
+  ArrowRightIcon,
+  TrophyIcon,
+} from '@eazepay/ui/web';
 import { partners, masterKpis } from '../lib/master-data';
 
 /**
@@ -62,6 +70,39 @@ const leaderboard = partners
   }));
 const maxFunded = leaderboard[0]?.funded ?? 1;
 
+// ── Sparkline series (30-pt trailing trends, mirrors Insights page) ──
+const sparkSubmitted = [
+  362, 358, 371, 369, 384, 388, 401, 412, 408, 421, 419, 432, 428, 441, 438, 449, 451, 447, 459,
+  462, 458, 464, 461, 468, 471, 467, 472, 474, 476, 478,
+];
+const sparkApproved = [
+  52, 54, 53, 56, 55, 57, 58, 59, 58, 60, 61, 60, 62, 63, 62, 64, 65, 64, 66, 67, 66, 67, 66, 68,
+  69, 68, 69, 70, 69, 70,
+];
+const sparkFunded = [
+  48, 49, 51, 50, 53, 54, 55, 56, 55, 57, 58, 57, 59, 60, 59, 61, 62, 61, 63, 64, 63, 64, 65, 66,
+  65, 66, 67, 67, 68, 68,
+];
+const sparkDollars = [
+  6.2, 6.4, 6.3, 6.7, 6.9, 7.0, 7.2, 7.4, 7.3, 7.6, 7.8, 7.7, 7.9, 8.1, 8.0, 8.2, 8.4, 8.3, 8.5,
+  8.6, 8.5, 8.7, 8.6, 8.8, 8.9, 8.9, 9.0, 9.1, 9.1, 9.24,
+];
+const sparkDeclined = [
+  18, 18, 17, 17, 16, 16, 16, 15, 15, 15, 14, 14, 14, 14, 13, 13, 13, 13, 13, 12, 12, 13, 12, 12,
+  12, 12, 12, 12, 12, 12,
+];
+const sparkInReview = [
+  6, 7, 7, 6, 7, 8, 7, 8, 9, 8, 7, 8, 9, 8, 7, 8, 9, 8, 7, 8, 9, 8, 8, 7, 8, 9, 8, 8, 8, 8,
+];
+const sparkLoanSize = [
+  11.8, 12.1, 11.9, 12.4, 12.0, 12.3, 12.5, 12.7, 12.6, 12.8, 13.0, 12.9, 13.1, 13.2, 13.0, 13.1,
+  13.3, 13.4, 13.3, 13.5, 13.6, 13.7, 13.5, 13.6, 13.7, 13.8, 13.7, 13.8, 13.6, 13.6,
+];
+const sparkPullThrough = [
+  12.1, 12.4, 12.2, 12.8, 13.0, 13.2, 13.1, 13.4, 13.6, 13.5, 13.7, 13.9, 13.8, 14.0, 13.9, 14.1,
+  14.0, 14.2, 14.1, 14.3, 14.2, 14.0, 14.1, 14.3, 14.2, 14.4, 14.3, 14.2, 14.2, 14.2,
+];
+
 // ── Component ────────────────────────────────────────────────────────
 
 export default function CommandCenter() {
@@ -73,19 +114,60 @@ export default function CommandCenter() {
         description="Real-time picture of merchants, applications, funding, and credit distribution."
       />
       <PageBody>
-        {/* ── KPI grid (6 cards × 2 rows) ── */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6">
-          <Kpi label="Submitted" value="478" delta={12} hint="applications this month" />
-          <Kpi label="Approved" value="70" delta={5} hint="of 478 submitted" />
-          <Kpi label="Funded" value="68" delta={8} hint="deals closed" />
-          <Kpi
+        {/* ── KPI strip (8 cards · 4-col · sparklines) — mirrors Insights ── */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+          <KpiCard
+            label="Submitted"
+            value="478"
+            delta={{ value: '+12%', direction: 'up', isGood: true }}
+            series={sparkSubmitted}
+          />
+          <KpiCard
+            label="Approved"
+            value="70"
+            delta={{ value: '+5%', direction: 'up', isGood: true }}
+            series={sparkApproved}
+          />
+          <KpiCard
+            label="Funded"
+            value="68"
+            delta={{ value: '+8%', direction: 'up', isGood: true }}
+            series={sparkFunded}
+          />
+          <KpiCard
             label="Total Funded"
             value={formatFunded(masterKpis.totalFundedCents)}
-            delta={22}
-            hint="net of fees"
+            delta={{ value: '+22%', direction: 'up', isGood: true }}
+            series={sparkDollars}
           />
-          <Kpi label="Declined" value="12" delta={-15} hint="down from prior month" />
-          <Kpi label="In Review" value="8" delta={10} hint="awaiting decision" />
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+          <KpiCard
+            label="Declined"
+            value="12"
+            delta={{ value: '-15%', direction: 'down', isGood: true }}
+            series={sparkDeclined}
+          />
+          <KpiCard
+            label="In Review"
+            value="8"
+            delta={{ value: '+10%', direction: 'up' }}
+            series={sparkInReview}
+            hint="awaiting decision"
+          />
+          <KpiCard
+            label="Avg Loan Size"
+            value="$13,640"
+            delta={{ value: '+$412', direction: 'up', isGood: true }}
+            series={sparkLoanSize}
+          />
+          <KpiCard
+            label="Pull-through"
+            value="14.2%"
+            delta={{ value: '+1.3pp', direction: 'up', isGood: true }}
+            series={sparkPullThrough}
+            hint="app → funded"
+          />
         </div>
 
         {/* ── 2-col bar charts ── */}
@@ -173,45 +255,6 @@ export default function CommandCenter() {
 }
 
 // ── Small components ─────────────────────────────────────────────────
-
-function Kpi({
-  label,
-  value,
-  delta,
-  hint,
-}: {
-  label: string;
-  value: string;
-  delta: number;
-  hint?: string;
-  /** @deprecated – icon chips removed */
-  icon?: React.ReactNode;
-}) {
-  const positive = delta > 0;
-  const neutral = delta === 0;
-  const deltaColor = neutral ? 'text-fg-muted' : positive ? 'text-success' : 'text-danger';
-  const deltaArrow = positive ? '↑' : delta < 0 ? '↓' : '→';
-
-  return (
-    <div className="flex flex-col gap-1 rounded-xl border border-border bg-bg-elevated px-4 py-4 shadow-sm hover:shadow-md transition-shadow duration-150">
-      {/* Eyebrow */}
-      <p className="text-[10px] uppercase tracking-[0.12em] font-semibold text-fg-muted">{label}</p>
-      {/* Value */}
-      <p className="text-[26px] font-bold leading-tight tracking-tight tabular-nums text-fg">
-        {value}
-      </p>
-      {/* Delta */}
-      {!neutral && (
-        <p className={`text-[11px] font-semibold tabular-nums leading-none ${deltaColor}`}>
-          {deltaArrow} {positive ? '+' : ''}
-          {delta}%
-        </p>
-      )}
-      {/* Hint */}
-      {hint && <p className="text-[11px] text-fg-muted leading-snug mt-0.5">{hint}</p>}
-    </div>
-  );
-}
 
 function ChartCard({
   title,
