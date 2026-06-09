@@ -5,31 +5,39 @@ import {
   PageBody,
   Card,
   CardBody,
-  KpiCard,
   ArrowRightIcon,
+  DollarIcon,
+  XIcon,
+  ClockIcon,
+  TrendUpIcon,
+  TrendDownIcon,
   TrophyIcon,
 } from '@eazepay/ui/web';
-import { partners, masterKpis } from '../lib/master-data';
+import { formatCurrency } from '../lib/api-client';
+import { partners, applications, masterKpis } from '../lib/master-data';
 
 /**
- * Master Command Centre — A&E / D2D–aligned redesign.
+ * Master Command Centre — direct port of the Lovable reference.
  *
  * Layout:
- *   ┌──── Page title ────────────────────────────────────┐
- *   │ ┌────┬────┬────┬────┬────┬────┐  ← 6 KPI cards    │
- *   │ └────┴────┴────┴────┴────┴────┘                    │
- *   │ ┌──────────────┬──────────────┐                    │
- *   │ │ Monthly Subs │ Funded Vol   │  ← 2-col tall bars │
- *   │ └──────────────┴──────────────┘                    │
- *   │ ┌──────┬───────────────────────┐                   │
- *   │ │Credit│  Partner Leaderboard  │  ← 1/3 + 2/3     │
- *   │ └──────┴───────────────────────┘                   │
+ *   ┌──── Eyebrow + page title (Command Center) ────┐
+ *   │ ┌────┬────┬────┐  ← row 1: SUBMITTED / APPROVED / FUNDED
+ *   │ └────┴────┴────┘
+ *   │ ┌────┬────┬────┐  ← row 2: TOTAL FUNDED / DECLINED / IN REVIEW
+ *   │ └────┴────┴────┘
+ *   │ ┌────┬────┬────┐
+ *   │ │ MS │ FV │ CI │  ← Monthly Submissions / Funded Volume / Credit Insights
+ *   │ └────┴────┴────┘
+ *   │ ┌──── Partner Leaderboard ────┐
+ *   │ │ (5 rows w/ trophy on #1)    │
+ *   │ └─────────────────────────────┘
  *
- * Every value comes from `lib/master-data`; swap for TanStack
- * query against `/admin/dashboard` when BFF is wired.
+ * Every value comes from `lib/master-data` for now; once the BFF's
+ * `/admin/dashboard` endpoint is wired, swap `masterKpis` for a
+ * TanStack query against `useApi`.
  */
 
-// ── Mock chart data ─────────────────────────────────────────────────
+// ── Local mock helpers ──────────────────────────────────────────────
 const monthlySubmissions: Array<{ label: string; value: number }> = [
   { label: 'Dec', value: 250 },
   { label: 'Jan', value: 810 },
@@ -48,12 +56,15 @@ const fundedVolume: Array<{ label: string; value: number }> = [
   { label: 'May', value: 0 },
 ];
 
-// Donut palette — navy ramp. No accent colours outside semantic signals.
+// Donut palette — navy → light grey ramp. Matches the rest of the
+// platform's navy + grey + light grey colour discipline; no accent
+// indigo / violet / green outside of explicit semantic signals
+// (green = up delta, red = down delta).
 const creditInsights = [
-  { name: 'Prime', range: '700–850', pct: 18, color: '#0d1530' },
-  { name: 'NearPrime', range: '640–699', pct: 14, color: '#1e3a8a' },
-  { name: 'Subprime', range: '580–639', pct: 6, color: '#94a3b8' },
-  { name: 'DeepSubprime', range: '300–579', pct: 6, color: '#cbd5e1' },
+  { name: 'Prime', range: '700–850', pct: 18, color: '#0d1530' }, // navy
+  { name: 'NearPrime', range: '640–699', pct: 14, color: '#1e3a8a' }, // deep navy-blue
+  { name: 'Subprime', range: '580–639', pct: 6, color: '#94a3b8' }, // slate-400
+  { name: 'DeepSubprime', range: '300–579', pct: 6, color: '#cbd5e1' }, // slate-300
 ];
 
 const leaderboard = partners
@@ -70,39 +81,6 @@ const leaderboard = partners
   }));
 const maxFunded = leaderboard[0]?.funded ?? 1;
 
-// ── Sparkline series (30-pt trailing trends, mirrors Insights page) ──
-const sparkSubmitted = [
-  362, 358, 371, 369, 384, 388, 401, 412, 408, 421, 419, 432, 428, 441, 438, 449, 451, 447, 459,
-  462, 458, 464, 461, 468, 471, 467, 472, 474, 476, 478,
-];
-const sparkApproved = [
-  52, 54, 53, 56, 55, 57, 58, 59, 58, 60, 61, 60, 62, 63, 62, 64, 65, 64, 66, 67, 66, 67, 66, 68,
-  69, 68, 69, 70, 69, 70,
-];
-const sparkFunded = [
-  48, 49, 51, 50, 53, 54, 55, 56, 55, 57, 58, 57, 59, 60, 59, 61, 62, 61, 63, 64, 63, 64, 65, 66,
-  65, 66, 67, 67, 68, 68,
-];
-const sparkDollars = [
-  6.2, 6.4, 6.3, 6.7, 6.9, 7.0, 7.2, 7.4, 7.3, 7.6, 7.8, 7.7, 7.9, 8.1, 8.0, 8.2, 8.4, 8.3, 8.5,
-  8.6, 8.5, 8.7, 8.6, 8.8, 8.9, 8.9, 9.0, 9.1, 9.1, 9.24,
-];
-const sparkDeclined = [
-  18, 18, 17, 17, 16, 16, 16, 15, 15, 15, 14, 14, 14, 14, 13, 13, 13, 13, 13, 12, 12, 13, 12, 12,
-  12, 12, 12, 12, 12, 12,
-];
-const sparkInReview = [
-  6, 7, 7, 6, 7, 8, 7, 8, 9, 8, 7, 8, 9, 8, 7, 8, 9, 8, 7, 8, 9, 8, 8, 7, 8, 9, 8, 8, 8, 8,
-];
-const sparkLoanSize = [
-  11.8, 12.1, 11.9, 12.4, 12.0, 12.3, 12.5, 12.7, 12.6, 12.8, 13.0, 12.9, 13.1, 13.2, 13.0, 13.1,
-  13.3, 13.4, 13.3, 13.5, 13.6, 13.7, 13.5, 13.6, 13.7, 13.8, 13.7, 13.8, 13.6, 13.6,
-];
-const sparkPullThrough = [
-  12.1, 12.4, 12.2, 12.8, 13.0, 13.2, 13.1, 13.4, 13.6, 13.5, 13.7, 13.9, 13.8, 14.0, 13.9, 14.1,
-  14.0, 14.2, 14.1, 14.3, 14.2, 14.0, 14.1, 14.3, 14.2, 14.4, 14.3, 14.2, 14.2, 14.2,
-];
-
 // ── Component ────────────────────────────────────────────────────────
 
 export default function CommandCenter() {
@@ -114,147 +92,150 @@ export default function CommandCenter() {
         description="Real-time picture of merchants, applications, funding, and credit distribution."
       />
       <PageBody>
-        {/* ── KPI strip (8 cards · 4-col · sparklines) — mirrors Insights ── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
-          <KpiCard
-            label="Submitted"
-            value="478"
-            delta={{ value: '+12%', direction: 'up', isGood: true }}
-            series={sparkSubmitted}
-          />
-          <KpiCard
-            label="Approved"
-            value="70"
-            delta={{ value: '+5%', direction: 'up', isGood: true }}
-            series={sparkApproved}
-          />
-          <KpiCard
-            label="Funded"
-            value="68"
-            delta={{ value: '+8%', direction: 'up', isGood: true }}
-            series={sparkFunded}
-          />
-          <KpiCard
-            label="Total Funded"
-            value={formatFunded(masterKpis.totalFundedCents)}
-            delta={{ value: '+22%', direction: 'up', isGood: true }}
-            series={sparkDollars}
-          />
+        {/* ── KPI grid (6 cards) ── */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+          <Kpi label="Submitted" value="478" delta={12} />
+          <Kpi label="Approved" value="70" delta={5} />
+          <Kpi label="Funded" value="68" delta={8} />
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-          <KpiCard
-            label="Declined"
-            value="12"
-            delta={{ value: '-15%', direction: 'down', isGood: true }}
-            series={sparkDeclined}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          <Kpi
+            label="Total Funded"
+            value={formatCurrency(masterKpis.totalFundedCents)
+              .replace(/\.\d+/, '')
+              .replace(',000,000', 'M')}
+            delta={22}
+            icon={<DollarIcon size={14} />}
           />
-          <KpiCard
-            label="In Review"
-            value="8"
-            delta={{ value: '+10%', direction: 'up' }}
-            series={sparkInReview}
-            hint="awaiting decision"
-          />
-          <KpiCard
-            label="Avg Loan Size"
-            value="$13,640"
-            delta={{ value: '+$412', direction: 'up', isGood: true }}
-            series={sparkLoanSize}
-          />
-          <KpiCard
-            label="Pull-through"
-            value="14.2%"
-            delta={{ value: '+1.3pp', direction: 'up', isGood: true }}
-            series={sparkPullThrough}
-            hint="app → funded"
-          />
+          <Kpi label="Declined" value="12" delta={-15} icon={<XIcon size={14} />} />
+          <Kpi label="In Review" value="8" delta={10} icon={<ClockIcon size={14} />} />
         </div>
 
-        {/* ── 2-col bar charts ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+        {/* ── 3-up chart row ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
           <ChartCard title="Monthly Submissions" subtitle="Application volume over time">
-            <BarChartGrey data={monthlySubmissions} />
+            <BarChartGrey
+              data={monthlySubmissions}
+              yTicks={[1000, 750, 500, 250, 0]}
+              yFormat={(v) => v.toString()}
+            />
           </ChartCard>
           <ChartCard title="Funded Volume" subtitle="Monthly funded amount">
-            <BarChartGrey data={fundedVolume} yIsDollars />
+            <BarChartGrey
+              data={fundedVolume}
+              yTicks={[22000, 16500, 11000, 5500, 0]}
+              yFormat={(v) => `$${(v / 1000).toFixed(0)}k`}
+            />
           </ChartCard>
-        </div>
-
-        {/* ── Credit Insights (1/3) + Partner Leaderboard (2/3) ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <ChartCard title="Credit Insights" subtitle="Distribution by FICO band">
+          <ChartCard title="Credit Insights">
             <CreditDonut />
           </ChartCard>
-
-          <Card className="lg:col-span-2">
-            <CardBody className="p-0">
-              <div className="flex items-end justify-between px-5 py-4 border-b border-border">
-                <div>
-                  <h2 className="text-[15px] font-semibold text-fg">Partner Leaderboard</h2>
-                  <p className="text-[12px] text-fg-muted mt-0.5">Ranked by total funded volume</p>
-                </div>
-                <Link
-                  href="/partners"
-                  className="text-[12px] text-fg-secondary hover:text-fg flex items-center gap-1"
-                >
-                  View all <ArrowRightIcon size={12} />
-                </Link>
-              </div>
-
-              <ul className="divide-y divide-border">
-                {leaderboard.map((row) => {
-                  const pct = (row.funded / maxFunded) * 100;
-                  return (
-                    <li key={row.rank}>
-                      <Link
-                        href={`/control-panel/${row.partnerId}`}
-                        className="grid grid-cols-12 items-center gap-4 px-5 py-4 hover:bg-bg-muted/30"
-                      >
-                        {/* Rank */}
-                        <div className="col-span-1 flex items-center gap-2 text-[13px]">
-                          {row.rank === 1 ? (
-                            <span className="text-fg">
-                              <TrophyIcon size={16} />
-                            </span>
-                          ) : (
-                            <span className="text-fg-muted font-medium w-4 text-center">
-                              {row.rank}
-                            </span>
-                          )}
-                        </div>
-                        {/* Name + progress bar */}
-                        <div className="col-span-7 min-w-0">
-                          <div className="flex items-baseline justify-between gap-3 mb-1.5">
-                            <p className="text-[14px] font-semibold text-fg truncate">{row.name}</p>
-                            <p className="text-[14px] font-bold tabular-nums text-fg shrink-0">
-                              {formatFunded(row.funded)}
-                            </p>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-bg-muted overflow-hidden">
-                            <span
-                              className="block h-full rounded-full bg-[#0d1530]"
-                              style={{ width: `${Math.max(8, pct)}%` }}
-                            />
-                          </div>
-                        </div>
-                        {/* Stats */}
-                        <Stat n={row.apps} label="Apps" className="col-span-1" />
-                        <Stat n={row.fundedCount} label="Funded" className="col-span-1" />
-                        <Stat n={`${row.approval}%`} label="Approval" className="col-span-2" />
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </CardBody>
-          </Card>
         </div>
+
+        {/* ── Partner Leaderboard ── */}
+        <Card>
+          <CardBody className="p-0">
+            <div className="flex items-end justify-between px-5 py-4 border-b border-border">
+              <div>
+                <h2 className="text-[15px] font-semibold text-fg">Partner Leaderboard</h2>
+                <p className="text-[12px] text-fg-muted mt-0.5">Ranked by total funded volume</p>
+              </div>
+              <Link
+                href="/partners"
+                className="text-[12px] text-fg-secondary hover:text-fg flex items-center gap-1"
+              >
+                View all <ArrowRightIcon size={12} />
+              </Link>
+            </div>
+
+            <ul className="divide-y divide-border">
+              {leaderboard.map((row) => {
+                const pct = (row.funded / maxFunded) * 100;
+                return (
+                  <li key={row.rank}>
+                    <Link
+                      href={`/control-panel/${row.partnerId}`}
+                      className="grid grid-cols-12 items-center gap-4 px-5 py-4 hover:bg-bg-muted/30"
+                    >
+                      {/* Rank */}
+                      <div className="col-span-1 flex items-center gap-2 text-[13px]">
+                        {row.rank === 1 ? (
+                          <span className="text-fg">
+                            <TrophyIcon size={16} />
+                          </span>
+                        ) : (
+                          <span className="text-fg-muted font-medium w-4 text-center">
+                            {row.rank}
+                          </span>
+                        )}
+                      </div>
+                      {/* Name + progress bar */}
+                      <div className="col-span-7 min-w-0">
+                        <div className="flex items-baseline justify-between gap-3 mb-1.5">
+                          <p className="text-[14px] font-semibold text-fg truncate">{row.name}</p>
+                          <p className="text-[14px] font-bold tabular-nums text-fg shrink-0">
+                            {formatFunded(row.funded)}
+                          </p>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-bg-muted overflow-hidden">
+                          <span
+                            className="block h-full rounded-full bg-[#0d1530]"
+                            style={{ width: `${Math.max(8, pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                      {/* 3 stat columns */}
+                      <Stat n={row.apps} label="Apps" className="col-span-1" />
+                      <Stat n={row.fundedCount} label="Funded" className="col-span-1" />
+                      <Stat n={`${row.approval}%`} label="Approval" className="col-span-2" />
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardBody>
+        </Card>
       </PageBody>
     </>
   );
 }
 
 // ── Small components ─────────────────────────────────────────────────
+
+function Kpi({
+  label,
+  value,
+  delta,
+  icon,
+}: {
+  label: string;
+  value: string;
+  delta: number;
+  icon?: React.ReactNode;
+}) {
+  const positive = delta >= 0;
+  return (
+    <div className="rounded-xl border border-border bg-bg-elevated px-5 py-4">
+      <div className="flex items-start justify-between">
+        <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted">
+          {label}
+        </p>
+        {icon && <span className="text-fg-muted">{icon}</span>}
+      </div>
+      <p className="mt-1 text-[20px] font-semibold tracking-tight text-fg leading-none">{value}</p>
+      <p
+        className={
+          'mt-2 flex items-center gap-1 text-[12px] font-semibold ' +
+          (positive ? 'text-fg' : 'text-fg-muted')
+        }
+      >
+        {positive ? <TrendUpIcon size={12} /> : <TrendDownIcon size={12} />}
+        {positive ? '+' : ''}
+        {delta}%
+      </p>
+    </div>
+  );
+}
 
 function ChartCard({
   title,
@@ -276,105 +257,62 @@ function ChartCard({
   );
 }
 
-/**
- * Clean area + line chart — A&E "Cash flow / Balance trend" style.
- * Thin navy line, soft gradient fill, subtle gridlines, value dots,
- * y-axis ticks + x-axis labels. Replaces the heavy navy bar chart.
- */
 function BarChartGrey({
   data,
-  yIsDollars = false,
+  yTicks,
+  yFormat,
 }: {
   data: Array<{ label: string; value: number }>;
-  yIsDollars?: boolean;
-  /** @deprecated — kept for call-site compat */
-  yTicks?: number[];
-  yFormat?: (v: number) => string;
+  yTicks: number[];
+  yFormat: (v: number) => string;
 }) {
-  const W = 480;
-  const H = 180;
-  const padL = 38;
-  const padR = 10;
-  const padT = 14;
-  const padB = 24;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  const max = Math.max(...data.map((d) => d.value), 1);
-  const niceMax = Math.ceil(max / 250) * 250 || max;
-  const fmtY = (v: number) =>
-    yIsDollars ? (v >= 1000 ? `$${Math.round(v / 1000)}k` : `$${v}`) : v.toLocaleString();
-
-  const x = (i: number) => padL + (data.length === 1 ? plotW / 2 : (i / (data.length - 1)) * plotW);
-  const y = (v: number) => padT + plotH - (v / niceMax) * plotH;
-
-  const linePts = data.map((d, i) => `${x(i)},${y(d.value)}`).join(' ');
-  const areaPts = `${padL},${padT + plotH} ${linePts} ${padL + plotW},${padT + plotH}`;
-  const gridTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => niceMax * t);
-  const gid = yIsDollars ? 'ccAreaUsd' : 'ccAreaCount';
-
+  const max = Math.max(...yTicks, ...data.map((d) => d.value));
+  const chartH = 220;
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      width="100%"
-      className="h-auto"
-      role="img"
-      aria-label={data.map((d) => `${d.label}: ${fmtY(d.value)}`).join(', ')}
-    >
-      <defs>
-        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#0d1530" stopOpacity="0.16" />
-          <stop offset="100%" stopColor="#0d1530" stopOpacity="0" />
-        </linearGradient>
-      </defs>
+    <div className="relative">
+      <div className="flex">
+        {/* Y-axis labels */}
+        <div
+          className="w-12 flex flex-col justify-between text-[10px] text-fg-muted py-1"
+          style={{ height: chartH }}
+        >
+          {yTicks.map((y) => (
+            <div key={y}>{yFormat(y)}</div>
+          ))}
+        </div>
 
-      {/* gridlines + y labels */}
-      {gridTicks.map((g, i) => (
-        <g key={i}>
-          <line
-            x1={padL}
-            x2={W - padR}
-            y1={y(g)}
-            y2={y(g)}
-            stroke="currentColor"
-            className="text-border"
-            strokeWidth={0.75}
-          />
-          <text x={padL - 8} y={y(g) + 3} textAnchor="end" className="fill-fg-muted" fontSize={9}>
-            {fmtY(Math.round(g))}
-          </text>
-        </g>
-      ))}
-
-      {/* area + line */}
-      <polygon points={areaPts} fill={`url(#${gid})`} />
-      <polyline
-        points={linePts}
-        fill="none"
-        stroke="#0d1530"
-        strokeWidth={2}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
-
-      {/* dots + x labels */}
-      {data.map((d, i) => (
-        <g key={d.label}>
-          <circle cx={x(i)} cy={y(d.value)} r={3} fill="#0d1530" />
-          <circle cx={x(i)} cy={y(d.value)} r={5.5} fill="#0d1530" opacity={0.12} />
-          <text
-            x={x(i)}
-            y={H - 7}
-            textAnchor="middle"
-            className="fill-fg-muted"
-            fontSize={10}
-            fontWeight={500}
-          >
-            {d.label}
-          </text>
-        </g>
-      ))}
-    </svg>
+        {/* Bars + grid */}
+        <div className="flex-1 relative" style={{ height: chartH }}>
+          {/* Horizontal grid */}
+          <div className="absolute inset-0 flex flex-col justify-between">
+            {yTicks.map((y) => (
+              <div key={y} className="border-t border-dashed border-border" />
+            ))}
+          </div>
+          {/* Bars */}
+          <div className="absolute inset-0 flex items-end justify-around gap-2 px-2">
+            {data.map((d) => {
+              const h = max === 0 ? 0 : (d.value / max) * (chartH - 8);
+              return (
+                <div key={d.label} className="flex-1 max-w-[28px] flex flex-col items-center">
+                  <div className="w-full rounded-t-sm bg-slate-300/80" style={{ height: h }} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      {/* X-axis labels */}
+      <div className="flex pl-12 pt-2">
+        <div className="flex-1 flex justify-around gap-2 px-2 text-[11px] text-fg-muted">
+          {data.map((d) => (
+            <div key={d.label} className="flex-1 max-w-[28px] text-center">
+              {d.label}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -422,7 +360,7 @@ function CreditDonut() {
         </svg>
       </div>
 
-      {/* Legend table */}
+      {/* Table */}
       <div className="grid grid-cols-12 px-1 pb-2 text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
         <span className="col-span-6">Category</span>
         <span className="col-span-4 text-right">FICO Range</span>
@@ -457,7 +395,7 @@ function Stat({ n, label, className }: { n: number | string; label: string; clas
   );
 }
 
-/** Compact dollar formatter — $9.2M / $890K / $120 */
+/** Compact dollar formatter for the leaderboard ($4.2M / $890K). */
 function formatFunded(cents: number): string {
   const dollars = cents / 100;
   if (dollars >= 1_000_000) return `$${(dollars / 1_000_000).toFixed(1)}M`;
