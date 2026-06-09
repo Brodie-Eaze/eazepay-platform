@@ -276,55 +276,105 @@ function ChartCard({
   );
 }
 
+/**
+ * Clean area + line chart — A&E "Cash flow / Balance trend" style.
+ * Thin navy line, soft gradient fill, subtle gridlines, value dots,
+ * y-axis ticks + x-axis labels. Replaces the heavy navy bar chart.
+ */
 function BarChartGrey({
   data,
   yIsDollars = false,
 }: {
   data: Array<{ label: string; value: number }>;
   yIsDollars?: boolean;
-  /** @deprecated — y-axis removed; kept for call-site compat */
+  /** @deprecated — kept for call-site compat */
   yTicks?: number[];
   yFormat?: (v: number) => string;
 }) {
+  const W = 480;
+  const H = 180;
+  const padL = 38;
+  const padR = 10;
+  const padT = 14;
+  const padB = 24;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
   const max = Math.max(...data.map((d) => d.value), 1);
+  const niceMax = Math.ceil(max / 250) * 250 || max;
+  const fmtY = (v: number) =>
+    yIsDollars ? (v >= 1000 ? `$${Math.round(v / 1000)}k` : `$${v}`) : v.toLocaleString();
+
+  const x = (i: number) => padL + (data.length === 1 ? plotW / 2 : (i / (data.length - 1)) * plotW);
+  const y = (v: number) => padT + plotH - (v / niceMax) * plotH;
+
+  const linePts = data.map((d, i) => `${x(i)},${y(d.value)}`).join(' ');
+  const areaPts = `${padL},${padT + plotH} ${linePts} ${padL + plotW},${padT + plotH}`;
+  const gridTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => niceMax * t);
+  const gid = yIsDollars ? 'ccAreaUsd' : 'ccAreaCount';
+
   return (
-    <div className="flex flex-col gap-2 pt-2">
-      {/* Bars */}
-      <div className="flex items-end gap-2 h-[160px]">
-        {data.map((d) => {
-          const heightPct = Math.max(d.value > 0 ? 6 : 2, (d.value / max) * 100);
-          const isEmpty = d.value === 0;
-          return (
-            <div
-              key={d.label}
-              className="flex-1 flex flex-col items-center justify-end h-full gap-1"
-            >
-              {!isEmpty && (
-                <span className="text-[9px] tabular-nums font-medium text-fg-muted leading-none">
-                  {yIsDollars
-                    ? d.value >= 1000
-                      ? `$${Math.round(d.value / 1000)}k`
-                      : `$${d.value}`
-                    : d.value.toLocaleString()}
-                </span>
-              )}
-              <div
-                className={`w-full rounded-t-sm transition-all ${isEmpty ? 'bg-[#0d1530]/15' : 'bg-[#0d1530]/75'}`}
-                style={{ height: `${heightPct}%` }}
-              />
-            </div>
-          );
-        })}
-      </div>
-      {/* X-axis labels */}
-      <div className="flex gap-2">
-        {data.map((d) => (
-          <div key={d.label} className="flex-1 text-center text-[10px] text-fg-muted font-medium">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      width="100%"
+      className="h-auto"
+      role="img"
+      aria-label={data.map((d) => `${d.label}: ${fmtY(d.value)}`).join(', ')}
+    >
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#0d1530" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#0d1530" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+
+      {/* gridlines + y labels */}
+      {gridTicks.map((g, i) => (
+        <g key={i}>
+          <line
+            x1={padL}
+            x2={W - padR}
+            y1={y(g)}
+            y2={y(g)}
+            stroke="currentColor"
+            className="text-border"
+            strokeWidth={0.75}
+          />
+          <text x={padL - 8} y={y(g) + 3} textAnchor="end" className="fill-fg-muted" fontSize={9}>
+            {fmtY(Math.round(g))}
+          </text>
+        </g>
+      ))}
+
+      {/* area + line */}
+      <polygon points={areaPts} fill={`url(#${gid})`} />
+      <polyline
+        points={linePts}
+        fill="none"
+        stroke="#0d1530"
+        strokeWidth={2}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+
+      {/* dots + x labels */}
+      {data.map((d, i) => (
+        <g key={d.label}>
+          <circle cx={x(i)} cy={y(d.value)} r={3} fill="#0d1530" />
+          <circle cx={x(i)} cy={y(d.value)} r={5.5} fill="#0d1530" opacity={0.12} />
+          <text
+            x={x(i)}
+            y={H - 7}
+            textAnchor="middle"
+            className="fill-fg-muted"
+            fontSize={10}
+            fontWeight={500}
+          >
             {d.label}
-          </div>
-        ))}
-      </div>
-    </div>
+          </text>
+        </g>
+      ))}
+    </svg>
   );
 }
 
