@@ -41,11 +41,13 @@ export interface DonutSegment {
   href: string;
 }
 
-/* Compact geometry — the donut sits in a corner, not stretched. */
-const SIZE = 108;
+/* Geometry — a touch bigger than the original 108 (Brodie: "make it a little
+   bit bigger within the box, tidier — keep the text the same"). The ring scales;
+   the center readout + legend text sizes are unchanged. */
+const SIZE = 132;
 const CENTER = SIZE / 2;
-const RADIUS = 40;
-const STROKE = 14;
+const RADIUS = 50;
+const STROKE = 17;
 const CIRC = 2 * Math.PI * RADIUS;
 
 export function CreditDonut({

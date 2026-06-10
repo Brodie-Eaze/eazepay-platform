@@ -56,6 +56,7 @@
  */
 
 import type { CreditTier } from './marketplace-data';
+import { unsafeParseSignedDemoPreset } from './demo-cookie';
 
 const STORAGE_KEY = 'eazepay_submitted_apps_v1';
 
@@ -374,7 +375,15 @@ export function readCurrentPartnerIdFromDemoCookie(): string | null {
   if (typeof document === 'undefined') return null;
   const match = document.cookie.match(/(?:^|;\s*)eazepay_demo=([^;]+)/);
   if (!match) return null;
-  const brand = decodeURIComponent(match[1] ?? '');
+  const raw = decodeURIComponent(match[1] ?? '');
+  // The cookie carries the SIGNED format `<preset>.<expiresAtMs>.<sig>`
+  // (SEC-103). A bare `raw === 'medpay'` check silently fails on the signed
+  // value and was returning null — collapsing the merchant identity to empty
+  // on every per-partner demo page (the "partner portal isn't working with the
+  // demo data" bug). Parse the preset prefix (UI scoping only — the server
+  // `/v/[brand]/layout` still enforces the real brand-ownership fence). Falls
+  // back to `raw` so a legacy unsigned cookie still resolves.
+  const brand = unsafeParseSignedDemoPreset(raw)?.preset ?? raw;
   if (brand === 'medpay' || brand === 'tradepay' || brand === 'coachpay') {
     return DEMO_PARTNER_BY_BRAND[brand];
   }

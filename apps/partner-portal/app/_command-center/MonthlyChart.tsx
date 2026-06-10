@@ -69,20 +69,9 @@ export function MonthlyChart({
           const clickable = p.populated && !p.sample;
           const barInner = (
             <>
-              {/* Value label sits in a soft grey chip so a full 12-bar series
-                  isn't a wall of navy text (Brodie: "make the number background
-                  grey, easier on the eyes"). */}
-              <span
-                className={`numeric rounded px-1 py-px text-[10px] leading-none transition-colors ${
-                  !p.populated
-                    ? 'text-transparent'
-                    : isActive
-                      ? 'bg-ink/10 text-ink'
-                      : 'bg-line2 text-muted'
-                }`}
-              >
-                {p.populated ? p.valueShort : ''}
-              </span>
+              {/* No persistent on-bar label (Brodie: "keep it clean — I just
+                  want the hover to show the number"). The exact value lives in
+                  the hover tooltip; the bar itself lights to navy on hover. */}
               {p.populated ? (
                 <span
                   className={`w-full rounded-t-[2px] transition-colors duration-150 ${

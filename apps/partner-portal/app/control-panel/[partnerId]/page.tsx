@@ -7,8 +7,10 @@ import {
   Button as _Button,
   StatusPill,
   Money,
+  Apr,
   Tabs,
   ArrowRightIcon,
+  ChevronDownIcon,
   CheckIcon,
   AlertIcon,
   ExternalIcon,
@@ -245,8 +247,16 @@ function seedActivity(partnerId: string): ActivityEvent[] {
 interface ApplicationStub {
   id: string;
   customer: string;
+  /** Real where the app comes from MASTER_APPS; synthesized rows carry a
+   * deterministic placeholder so the detail panel always has a contact. */
+  customerEmail: string;
   product: string;
   amount: number;
+  /** Soft-pull FICO from the application row — drives the deterministic
+   * offer/decline derivation in the expand panel. */
+  fico: number;
+  /** Selected lender at the row level (real where present). */
+  lender: string;
   status: 'submitted' | 'approved' | 'funded' | 'declined' | 'in_review';
   date: string;
 }
@@ -259,8 +269,11 @@ function seedApplications(partnerId: string, partnerName: string): ApplicationSt
     .map((a) => ({
       id: a.id,
       customer: a.customer,
+      customerEmail: a.customerEmail,
       product: a.product,
       amount: a.amountCents,
+      fico: a.fico,
+      lender: a.lender,
       status: a.status,
       date: a.date,
     }));
@@ -282,14 +295,107 @@ function seedApplications(partnerId: string, partnerName: string): ApplicationSt
     'declined',
     'in_review',
   ];
-  return Array.from({ length: 5 }, (_, i) => ({
-    id: 'a_synth_' + i,
-    customer: customers[Math.floor(r() * customers.length)] ?? 'Anonymous',
-    product: products[Math.floor(r() * products.length)] ?? 'med-pay',
-    amount: Math.floor(r() * 50000) * 100 + 500_000,
-    status: statuses[Math.floor(r() * statuses.length)] ?? 'submitted',
-    date: new Date(Date.now() - i * 86400000 * 3).toISOString().slice(0, 10),
-  }));
+  const lenders = ['CrossRiver', 'WebBank', 'FinWise', 'LeadBank', 'CapitalOne'];
+  return Array.from({ length: 5 }, (_, i) => {
+    const customer = customers[Math.floor(r() * customers.length)] ?? 'Anonymous';
+    return {
+      id: 'a_synth_' + i,
+      customer,
+      customerEmail: `${customer.toLowerCase().replace(/[^a-z]/g, '.')}@inbox.test`,
+      product: products[Math.floor(r() * products.length)] ?? 'med-pay',
+      amount: Math.floor(r() * 50000) * 100 + 500_000,
+      fico: 600 + Math.floor(r() * 180),
+      lender: lenders[Math.floor(r() * lenders.length)] ?? 'CrossRiver',
+      status: statuses[Math.floor(r() * statuses.length)] ?? 'submitted',
+      date: new Date(Date.now() - i * 86400000 * 3).toISOString().slice(0, 10),
+    };
+  });
+}
+
+/* ----------------------------------------------------------------------- */
+/*  Application detail — the lending-case drill-down                        */
+/*                                                                          */
+/*  The owner's ask: click an application → see lender, term, loan, APR,    */
+/*  monthly, and the outcome (approved / funded / declined / awaiting).     */
+/*                                                                          */
+/*  Data provenance, matching the house honesty pattern (client-data.ts):  */
+/*   • Customer name/email, amount, product, date, id, status, lender,     */
+/*     FICO — REAL (off the application row) where the partner maps to      */
+/*     canonical MASTER_APPS; deterministic placeholders for synthesized    */
+/*     partners.                                                             */
+/*   • The OFFER economics (term, APR, monthly payment) and decline         */
+/*     reasons are NOT yet in the demo seed — there is no lender-API offer  */
+/*     row. We derive them DETERMINISTICALLY from amount + FICO + status    */
+/*     (no Math.random) and tag every derived value "sample" at the         */
+/*     surface. When the offers table (lib/db/schema.ts → offers: aprBps,   */
+/*     termMonths, monthlyPaymentCents, declinedReason) is wired, the       */
+/*     sample tags come off with no layout change.                          */
+/* ----------------------------------------------------------------------- */
+
+type OfferDetail = {
+  lender: string;
+  loanCents: number;
+  termMonths: number;
+  /** APR in basis points to keep the rate integer-safe (offers.apr_bps). */
+  aprBps: number;
+  monthlyCents: number;
+};
+
+type ApplicationDetail =
+  | { kind: 'offer'; offer: OfferDetail }
+  | { kind: 'declined'; reasons: string[] }
+  | { kind: 'pending' };
+
+/** Same decline-reason set used elsewhere in the app (activity feed,
+ * onboarding) — credit score / DTI / income thresholds. */
+const DECLINE_REASONS = [
+  'Credit score below program minimum',
+  'Debt-to-income ratio exceeds 50%',
+  'Insufficient verifiable income',
+  'Thin credit file — fewer than 3 tradelines',
+] as const;
+
+/** Amortized monthly payment in integer cents — standard annuity formula,
+ * APR in bps. Deterministic; no rounding drift beyond the final cent. */
+function monthlyPaymentCents(principalCents: number, aprBps: number, termMonths: number): number {
+  const monthlyRate = aprBps / 10_000 / 12;
+  if (monthlyRate === 0) return Math.round(principalCents / termMonths);
+  const factor = Math.pow(1 + monthlyRate, termMonths);
+  return Math.round((principalCents * monthlyRate * factor) / (factor - 1));
+}
+
+/**
+ * Derive the outcome detail for one application. Pure + deterministic:
+ * same input row always yields the same offer/decline, so the panel is
+ * stable across renders and safe to memoize.
+ */
+function deriveApplicationDetail(a: ApplicationStub): ApplicationDetail {
+  if (a.status === 'approved' || a.status === 'funded') {
+    // Risk-priced APR: better FICO → lower rate. Banded, integer bps.
+    const aprBps = a.fico >= 740 ? 1199 : a.fico >= 700 ? 1599 : a.fico >= 660 ? 1999 : 2499;
+    // Term scales with ticket size — bigger loans amortize longer.
+    const termMonths = a.amount >= 30_000_00 ? 60 : a.amount >= 15_000_00 ? 48 : 36;
+    return {
+      kind: 'offer',
+      offer: {
+        lender: a.lender,
+        loanCents: a.amount,
+        termMonths,
+        aprBps,
+        monthlyCents: monthlyPaymentCents(a.amount, aprBps, termMonths),
+      },
+    };
+  }
+  if (a.status === 'declined') {
+    // Pick reasons deterministically from FICO/ticket — never random.
+    const reasons: string[] = [];
+    if (a.fico < 660) reasons.push(DECLINE_REASONS[0]);
+    if (a.amount >= 25_000_00) reasons.push(DECLINE_REASONS[1]);
+    reasons.push(a.amount >= 25_000_00 ? DECLINE_REASONS[2] : DECLINE_REASONS[3]);
+    // Guarantee at least one reason even for an edge-case row.
+    return { kind: 'declined', reasons: reasons.length ? reasons : [DECLINE_REASONS[0]] };
+  }
+  return { kind: 'pending' };
 }
 
 interface PayoutStub {
@@ -1376,8 +1482,35 @@ function InviteUserModal({
 /*  Tab: Applications                                                       */
 /* ----------------------------------------------------------------------- */
 
+/** Outcome status — clean A&E treatment (NO colored pill). Funded/approved
+ * read as weighted ink; declined as weighted ink with a hairline ring;
+ * pending states stay muted. Matches the hero status chip vocabulary. */
+const STATUS_LABEL: Record<ApplicationStub['status'], string> = {
+  submitted: 'Submitted',
+  in_review: 'In review',
+  approved: 'Approved',
+  funded: 'Funded',
+  declined: 'Declined',
+};
+function StatusText({ status }: { status: ApplicationStub['status'] }) {
+  const decided = status === 'funded' || status === 'approved' || status === 'declined';
+  return (
+    <span
+      className={
+        decided
+          ? 'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold tracking-tight text-ink ring-1 ring-inset ring-line'
+          : 'text-[11px] font-medium tracking-tight text-muted'
+      }
+    >
+      {STATUS_LABEL[status]}
+    </span>
+  );
+}
+
 function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partnerName: string }) {
   const apps = useMemo(() => seedApplications(partnerId, partnerName), [partnerId, partnerName]);
+  // Accordion: one open at a time. null = all collapsed.
+  const [openId, setOpenId] = useState<string | null>(null);
   return (
     <Panel>
       <PanelHeader
@@ -1400,7 +1533,7 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
           tabIndex={0}
         >
           <div className="min-w-[680px]">
-            <div className={TBL_HEAD}>
+            <div className={`${TBL_HEAD} pl-9`}>
               <span className="col-span-2">ID</span>
               <span className="col-span-2">Customer</span>
               <span className="col-span-2">Product</span>
@@ -1409,39 +1542,192 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
               <span className="col-span-2 text-right">Date</span>
             </div>
             <ul className="divide-y divide-line2" aria-label={`${apps.length} applications`}>
-              {apps.map((a) => (
-                <li key={a.id} className={TBL_ROW}>
-                  <div className="col-span-2 font-mono text-muted truncate">{a.id}</div>
-                  <div className="col-span-2 font-medium text-ink truncate">{a.customer}</div>
-                  <div className="col-span-2 text-ink2 font-mono text-[11px]">{a.product}</div>
-                  <div className="col-span-2 text-right font-semibold numeric text-ink">
-                    <Money cents={a.amount} noFractions />
-                  </div>
-                  <div className="col-span-2">
-                    <StatusPill
-                      tone={
-                        a.status === 'funded'
-                          ? 'success'
-                          : a.status === 'approved'
-                            ? 'info'
-                            : a.status === 'declined'
-                              ? 'danger'
-                              : 'neutral'
-                      }
+              {apps.map((a) => {
+                const open = openId === a.id;
+                const panelId = `app-detail-${a.id}`;
+                return (
+                  <li key={a.id}>
+                    {/* The whole row is the toggle — a button so Enter/Space
+                        work and the expand state is announced. The caret +
+                        pl-9 give the header row its indent. */}
+                    <button
+                      type="button"
+                      onClick={() => setOpenId((cur) => (cur === a.id ? null : a.id))}
+                      aria-expanded={open}
+                      aria-controls={panelId}
+                      className={`${TBL_ROW} w-full text-left relative pl-9 ${
+                        open ? 'bg-paper' : ''
+                      } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus`}
                     >
-                      {a.status}
-                    </StatusPill>
-                  </div>
-                  <div className="col-span-2 text-right numeric text-[11px] text-muted">
-                    {a.date}
-                  </div>
-                </li>
-              ))}
+                      <ChevronDownIcon
+                        size={14}
+                        className={`absolute left-3.5 top-1/2 -translate-y-1/2 text-soft transition-transform ${
+                          open ? '' : '-rotate-90'
+                        }`}
+                      />
+                      <span className="col-span-2 font-mono text-muted truncate">{a.id}</span>
+                      <span className="col-span-2 font-medium text-ink truncate">
+                        {a.customer}
+                      </span>
+                      <span className="col-span-2 text-ink2 font-mono text-[11px]">
+                        {a.product}
+                      </span>
+                      <span className="col-span-2 text-right font-semibold numeric text-ink">
+                        <Money cents={a.amount} noFractions />
+                      </span>
+                      <span className="col-span-2">
+                        <StatusText status={a.status} />
+                      </span>
+                      <span className="col-span-2 text-right numeric text-[11px] text-muted">
+                        {a.date}
+                      </span>
+                    </button>
+                    {open && (
+                      <div id={panelId}>
+                        <ApplicationDetailPanel app={a} />
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </div>
       </PanelBody>
     </Panel>
+  );
+}
+
+/* ----------------------------------------------------------------------- */
+/*  Application detail panel — the lending-case drill-down                 */
+/* ----------------------------------------------------------------------- */
+
+/** label/value row for the detail dl. `sample` flags a derived value. */
+function DetailRow({
+  label,
+  value,
+  sample = false,
+  numeric = false,
+}: {
+  label: string;
+  value: React.ReactNode;
+  sample?: boolean;
+  numeric?: boolean;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1.5">
+      <dt className="flex items-center gap-1.5 text-[11px] text-muted">
+        <span>{label}</span>
+        {sample && (
+          <span className="inline-flex items-center rounded bg-line2 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-[0.06em] text-muted">
+            Sample
+          </span>
+        )}
+      </dt>
+      <dd
+        className={`shrink-0 text-right text-[12px] font-medium text-ink ${
+          numeric ? 'numeric' : ''
+        }`}
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+/** A hairline-titled section inside the detail panel. */
+function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <p className="eyebrow mb-1.5 border-b border-line2 pb-1.5">{title}</p>
+      <dl>{children}</dl>
+    </div>
+  );
+}
+
+const PRODUCT_LABEL: Record<string, string> = {
+  'med-pay': 'MedPay',
+  'trade-pay': 'TradePay',
+  'coach-pay': 'CoachPay',
+};
+
+function ApplicationDetailPanel({ app }: { app: ApplicationStub }) {
+  const detail = useMemo(() => deriveApplicationDetail(app), [app]);
+  return (
+    <div className="border-t border-line2 bg-surface px-9 py-4">
+      <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-3">
+        <DetailSection title="Customer">
+          <DetailRow label="Full name" value={app.customer} />
+          <DetailRow label="Email" value={app.customerEmail} />
+          <DetailRow label="Soft-pull FICO" value={app.fico} numeric />
+        </DetailSection>
+
+        <DetailSection title="Application">
+          <DetailRow label="Amount requested" value={<Money cents={app.amount} />} numeric />
+          <DetailRow label="Product" value={PRODUCT_LABEL[app.product] ?? app.product} />
+          <DetailRow label="Submitted" value={app.date} numeric />
+          <DetailRow label="Application ID" value={<span className="font-mono">{app.id}</span>} />
+        </DetailSection>
+
+        <DetailSection title="Outcome">
+          <div className="mb-2 flex items-center gap-2 py-1.5">
+            <StatusText status={app.status} />
+          </div>
+          {detail.kind === 'offer' && (
+            <dl>
+              <DetailRow label="Lender" value={detail.offer.lender} />
+              <DetailRow
+                label="Loan amount"
+                value={<Money cents={detail.offer.loanCents} />}
+                numeric
+              />
+              <DetailRow
+                label="Term"
+                value={`${detail.offer.termMonths} months`}
+                numeric
+                sample
+              />
+              <DetailRow label="APR" value={<Apr bps={detail.offer.aprBps} />} numeric sample />
+              <DetailRow
+                label="Monthly payment"
+                value={<Money cents={detail.offer.monthlyCents} />}
+                numeric
+                sample
+              />
+            </dl>
+          )}
+          {detail.kind === 'declined' && (
+            <div>
+              <p className="mb-1.5 flex items-center gap-1.5 text-[11px] text-muted">
+                Decline reasons
+                <span className="inline-flex items-center rounded bg-line2 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-[0.06em] text-muted">
+                  Sample
+                </span>
+              </p>
+              <ul className="space-y-1">
+                {detail.reasons.map((reason) => (
+                  <li key={reason} className="flex gap-1.5 text-[12px] text-ink2">
+                    <span className="mt-1.5 size-1 shrink-0 rounded-full bg-soft" aria-hidden />
+                    {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {detail.kind === 'pending' && (
+            <p className="text-[12px] leading-relaxed text-muted">
+              Awaiting decision — no offer yet. Lender quotes appear here once the marketplace
+              returns a decision.
+            </p>
+          )}
+        </DetailSection>
+      </div>
+      <p className="mt-4 border-t border-line2 pt-2 text-[10px] text-soft">
+        Customer, amount, product, lender and FICO are real application data. Offer economics (term,
+        APR, monthly) and decline reasons are <span className="font-semibold">sample</span> ·
+        pending lender API.
+      </p>
+    </div>
   );
 }
 

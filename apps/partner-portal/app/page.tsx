@@ -213,7 +213,13 @@ function buildSampleBook(axis: MonthBucket[]): MonthBucket[] {
     const t = idx / 11; // 0 → 1 across the year
     const apps = Math.round((120 + 220 * t) * seasonalFactor(idx)); // ~120 → ~340
     const fundedUnits = Math.round(apps * 0.6);
-    const rate = 0.71 + 0.15 * t; // approval 71% → 86%
+    // Approval rate WANDERS up and down month-to-month (Brodie: "vary between
+    // 50 and 85%, average around 75"). Deterministic two-wave oscillation, no
+    // Math.random, clamped to [0.55, 0.85]; mean lands ~0.74.
+    const rate = Math.max(
+      0.55,
+      Math.min(0.85, 0.72 + 0.11 * Math.sin(idx * 1.3) + 0.05 * Math.cos(idx * 0.7)),
+    );
     const decided = Math.max(1, Math.round(apps * 0.9));
     const positives = Math.round(decided * rate);
     return {
@@ -491,9 +497,14 @@ export default function CommandCenter() {
         <PanelHeader
           title="Partner portfolio &amp; concentration"
           action={
-            <Link href="/control-panel" className="text-xs text-blue-500 hover:underline">
-              Control panel →
-            </Link>
+            <div className="flex items-center gap-3">
+              {/* Answers "how are these ranked / why only N" without a paragraph:
+                  top 6 partners by funded $, the concentration risk signal. */}
+              <span className="eyebrow text-soft">Top {portfolioRows.length} by funded $</span>
+              <Link href="/control-panel" className="text-xs text-blue-500 hover:underline">
+                Control panel →
+              </Link>
+            </div>
           }
         />
         {portfolioRows.length === 0 ? (

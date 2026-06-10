@@ -316,7 +316,13 @@ export default function InsightsPage() {
                   {/* stage bands — refined, with label + count set inside, and an
                       elegant conversion delta on the right of each connector. */}
                   {funnelGeo.map((g) => {
-                    const labelInside = g.w > 132;
+                    const countLabel = g.count.toLocaleString('en-US');
+                    // A band only holds its label inside if it's genuinely wide
+                    // enough — otherwise the count (which can run to THOUSANDS)
+                    // overflows. Narrow bands (e.g. Funded) put their label to
+                    // the RIGHT in ink, so it never gets cramped no matter the
+                    // magnitude.
+                    const labelInside = g.w > 160;
                     return (
                       <g key={g.label} className="group">
                         <rect
@@ -328,7 +334,7 @@ export default function InsightsPage() {
                           fill={g.fill}
                           className="transition-opacity duration-150 group-hover:opacity-90"
                         >
-                          <title>{`${g.label}: ${g.count} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
+                          <title>{`${g.label}: ${countLabel} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
                         </rect>
                         {labelInside ? (
                           <>
@@ -352,24 +358,41 @@ export default function InsightsPage() {
                               fill="#FFFFFF"
                               opacity={0.92}
                             >
-                              {`${g.count} · ${fmtPct(g.sharePct, 0)}`}
+                              {`${countLabel} · ${fmtPct(g.sharePct, 0)}`}
                             </text>
                           </>
                         ) : (
-                          <text
-                            x={FUNNEL_W / 2}
-                            y={g.y + g.bandH / 2 + 4}
-                            textAnchor="middle"
-                            className="numeric pointer-events-none select-none"
-                            fontSize={11.5}
-                            fontWeight={600}
-                            fill="#FFFFFF"
-                          >
-                            {`${g.label} · ${g.count}`}
-                          </text>
+                          <>
+                            {/* count INSIDE the narrow band (short, always fits),
+                                full label in ink to the RIGHT (room to breathe). */}
+                            <text
+                              x={g.x + g.w / 2}
+                              y={g.y + g.bandH / 2 + 4}
+                              textAnchor="middle"
+                              className="numeric pointer-events-none select-none"
+                              fontSize={11.5}
+                              fontWeight={600}
+                              fill="#FFFFFF"
+                            >
+                              {countLabel}
+                            </text>
+                            <text
+                              x={g.x + g.w + 10}
+                              y={g.y + g.bandH / 2 + 4}
+                              textAnchor="start"
+                              className="numeric pointer-events-none select-none"
+                              fontSize={11.5}
+                              fontWeight={600}
+                              fill="#1E293B"
+                            >
+                              {`${g.label} · ${fmtPct(g.sharePct, 0)}`}
+                            </text>
+                          </>
                         )}
-                        {/* conversion delta, centred in the taper gap above this band */}
-                        {g.drop !== null && g.dropPct !== null && (
+                        {/* conversion drop-off, centred in the taper gap above this
+                            band — labelled so it's self-explanatory (Brodie: "not
+                            sure what the light grey numbers represent"). */}
+                        {g.dropPct !== null && (
                           <text
                             x={FUNNEL_W / 2}
                             y={g.y - FUNNEL_GAP / 2 + 4}
@@ -378,9 +401,9 @@ export default function InsightsPage() {
                             fontSize={10}
                             fill="#94A3B8"
                           >
-                            {g.drop === 0
+                            {g.dropPct === 0
                               ? 'no drop-off'
-                              : `−${g.drop} · −${fmtPct(g.dropPct, 0)}`}
+                              : `${fmtPct(g.dropPct, 0)} drop-off`}
                           </text>
                         )}
                       </g>
