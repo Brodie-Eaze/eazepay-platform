@@ -8,6 +8,9 @@
  * MarketplaceLender, PartnerLenderAccess, HighsaleSnapshot, CreditTier).
  */
 import type { BrandCode } from '@eazepay/shared-types';
+// The vertical-level availability gate (master switch from Vertical Lender
+// Setup). SSR-safe: overrideFor returns null when there's no window.
+import { overrideFor } from './vertical-lender-store';
 
 export type CreditTier = 'prime_plus' | 'prime' | 'near_prime' | 'sub_prime' | 'no_match';
 export type MarketplaceProvider = 'engine_tech' | 'in_house' | 'affiliate_network' | 'manual';
@@ -343,18 +346,29 @@ export const partnerAccessOverrides: PartnerAccessOverride[] = [
 ];
 
 /**
- * Effective enabled state for a (partner, lender) pair.
- *  - If a PartnerAccessOverride exists, use its `enabled` value.
- *  - Otherwise, fall through to MarketplaceLender.globallyEnabled.
- *  - And only ever true if the parent Marketplace is `active`.
+ * Effective enabled state for a (partner, lender) pair — the single resolver
+ * for "can this partner route to this lender". Precedence (outermost wins):
+ *   1. marketplace not active            → off  (via 'marketplace-paused')
+ *   2. lender disabled for the VERTICAL  → off  (via 'vertical-disabled')
+ *      (Vertical Lender Setup is the master gate — see vertical-lender-store)
+ *   3. a per-partner PartnerAccessOverride → its enabled value (via 'override')
+ *   4. otherwise                          → MarketplaceLender.globallyEnabled
+ *
+ * `brand` is optional for backward compatibility; pass it to apply the vertical
+ * gate (step 2). This is the documented hierarchy: vertical default →
+ * per-account override. overrideFor() is SSR-safe (returns null with no window).
  */
 export function isLenderEnabledForPartner(
   merchantId: string,
   lender: MarketplaceLenderRow,
   marketplace: MarketplaceRow,
-): { enabled: boolean; via: 'global' | 'override' | 'marketplace-paused' } {
+  brand?: BrandCode,
+): { enabled: boolean; via: 'global' | 'override' | 'marketplace-paused' | 'vertical-disabled' } {
   if (marketplace.status !== 'active') {
     return { enabled: false, via: 'marketplace-paused' };
+  }
+  if (brand && overrideFor(brand, lender.id) === false) {
+    return { enabled: false, via: 'vertical-disabled' };
   }
   const override = partnerAccessOverrides.find(
     (o) => o.merchantId === merchantId && o.marketplaceLenderId === lender.id,

@@ -1,6 +1,6 @@
 'use client';
 import type { ReactNode } from 'react';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import './ae-theme.css';
@@ -88,22 +88,9 @@ function notificationRecipientForBrand(brand: BrandCode): string {
  */
 const masterGroups: NavGroup[] = [
   {
-    // The daily driver — the live application queue is the home screen of
-    // a real lending back office (THE-EDGE: "the work queue is the home").
-    // Added ABOVE Command Center; the Command Center stays put until Brodie
-    // decides which becomes the literal home. Its own group so it reads as
-    // the first thing an operator reaches for, not buried in a section.
-    label: 'Work',
-    items: [
-      // Work is the daily-driver queue ONLY (Brodie's call). The support team
-      // lives here, working deals that get stuck — each carries the full
-      // intake-form detail so they can call the applicant, and the outcome
-      // updates when the lender pushes status back via API. The old "Events"
-      // item moved to Account › Activity (an audit stream, not daily work).
-      { href: '/queue', label: 'Queue', icon: <QueueIcon /> },
-    ],
-  },
-  {
+    // Command Centre leads the nav (Brodie's call): the operator lands on the
+    // analytical home first, then drops into Work. Command Center is the first
+    // item so it's the literal top of the menu.
     label: 'Command Centre',
     items: [
       { href: '/', label: 'Command Center', icon: <GaugeIcon /> },
@@ -115,6 +102,16 @@ const masterGroups: NavGroup[] = [
       // cohort straight into /clients?band=.
       { href: '/clients', label: 'Client Data', icon: <UsersIcon /> },
     ],
+  },
+  {
+    // Work sits directly under Command Centre (Brodie's order: Command Centre →
+    // Work → Partners). The live application queue is the daily driver — the
+    // support team lives here, working deals that get stuck; each carries the
+    // full intake-form detail so they can call the applicant, and the outcome
+    // updates when the lender pushes status back via API. The old "Events" item
+    // moved to Account › Activity (an audit stream, not daily work).
+    label: 'Work',
+    items: [{ href: '/queue', label: 'Queue', icon: <QueueIcon /> }],
   },
   {
     // "Partners" is the front-of-house section for every partner-facing
@@ -641,7 +638,10 @@ export function Shell({ children }: { children: ReactNode }) {
   // nowhere to go "back" to, so no Back there. A detail/sub-page (e.g.
   // /control-panel/p_atlas, /onboarding-pipeline/biz_x, /clients/abc) isn't a
   // nav destination → Back appears so you can climb back out one level.
-  const topLevelPaths = new Set(groups.flatMap((g) => g.items.map((i) => i.href)));
+  const topLevelPaths = useMemo(
+    () => new Set(groups.flatMap((g) => g.items.map((i) => i.href))),
+    [groups],
+  );
   const showBack = !topLevelPaths.has(pathname);
   // Brand block: "EazePay" wordmark over a small tracked-uppercase
   // product line — the A&E "A&E Solutions / INTELLIGENCE" treatment.

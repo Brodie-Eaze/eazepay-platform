@@ -9,6 +9,15 @@
  *
  *     cascade order (here)  →  the waterfall the engine walks per applicant
  *
+ * PRECEDENCE (the two surfaces that both express "don't route here"):
+ *   - Vertical Lender Setup (vertical-lender-store) is the OUTER GATE. A lender
+ *     disabled for the vertical there is off everywhere and CANNOT be re-enabled
+ *     in this cascade (the routing page locks its toggle + shows "Vertical off").
+ *   - This cascade's `disabled` set is a WITHIN-CASCADE skip that only applies to
+ *     lenders the vertical gate left available. So vertical-off ⊇ cascade-off.
+ * At the DB seam these collapse into one vertical config; until then the routing
+ * page reads both and the vertical gate always wins.
+ *
  * The seed default is computed by the page from the registry (tier strength →
  * score floor → name); an override (if present) wins and survives reload.
  * Reordering or disabling here is an OPERATOR action, not a derived view —

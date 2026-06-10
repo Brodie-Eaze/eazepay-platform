@@ -81,6 +81,22 @@ function smsTextFor(args: {
   return `MedPay: ${args.consumerLabel} → ${status}${moneyPart}. ${args.applicationUrl}`;
 }
 
+/**
+ * Normalize a stored consumer phone to E.164 for Twilio. The apply page
+ * strips to bare digits (`intake.phone.replace(/\D+/g, '')`) and the API
+ * enforces 10 US digits, so the canonical stored form is `5551234567`.
+ * Twilio's `to` requires E.164, so prefix the US country code. Returns
+ * undefined for anything that isn't a clean 10- or 11-digit US number so
+ * the caller can skip + log rather than hand Twilio a number it rejects.
+ */
+function toE164US(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const digits = raw.replace(/\D+/g, '');
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return undefined;
+}
+
 function formatMoney(cents: number | null | undefined): string | undefined {
   if (cents == null || Number.isNaN(cents)) return undefined;
   const dollars = cents / 100;
@@ -119,6 +135,7 @@ export async function notifyApplicationOutcome(args: {
         partnerId: applications.partnerId,
         consumerFirst: applications.consumerFirst,
         consumerLast: applications.consumerLast,
+        consumerPhone: applications.consumerPhone,
         amountCents: applications.amountCents,
       })
       .from(applications)
@@ -180,10 +197,29 @@ export async function notifyApplicationOutcome(args: {
       console.warn('[notify-outcome] email send failed:', err);
     }
 
-    /* SMS — only if the partner has a phone column in future and the
-     * Twilio env is wired. For now skipped because partners table has
-     * no phone column; left as a hook for follow-on PR that adds it. */
-    void sendOutcomeSMS; // referenced so the import isn't pruned
+    /* SMS — best effort, mirrors the email path above. Recipient is the
+     * consumer (the borrower receiving their own approved/declined/funded
+     * update); partners table has no phone column, applications does. The
+     * adapter no-ops to { provider: 'mock' } when Twilio env is unset, so
+     * this still fires + logs honestly when SMS isn't configured. */
+    const consumerPhone = toE164US(app.consumerPhone);
+    if (!consumerPhone) {
+      console.info(
+        `[notify-outcome] sms skipped — no valid E.164 phone for application ${applicationId}`,
+      );
+    } else {
+      try {
+        const smsResult = await sendOutcomeSMS({
+          to: consumerPhone,
+          body: smsTextFor({ eventType, decision, consumerLabel, amountLabel, applicationUrl }),
+        });
+        console.info(
+          `[notify-outcome] sms ${smsResult.provider} for application ${applicationId} (${eventType})`,
+        );
+      } catch (err) {
+        console.warn('[notify-outcome] sms send failed:', err);
+      }
+    }
   } catch (err) {
     console.warn('[notify-outcome] orchestrator failed:', err);
   }

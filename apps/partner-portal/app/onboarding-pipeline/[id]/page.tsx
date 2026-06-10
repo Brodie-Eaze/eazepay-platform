@@ -127,8 +127,11 @@ export default function OnboardingBusinessDetail() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const seed = useMemo(() => ONBOARDING_BUSINESSES.find((b) => b.id === id), [id]);
-  if (!seed) notFound();
-  const biz = seed!;
+  if (!seed) {
+    notFound();
+    return null; // notFound() throws; explicit return makes the narrowing test-safe
+  }
+  const biz = seed;
   const invitedByOperator = useInvitedByOperator(biz.primaryContact.email);
 
   // Approve → promote into the directory + flip status, then drop back to

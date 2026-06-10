@@ -230,7 +230,7 @@ function buildSampleBook(axis: MonthBucket[]): MonthBucket[] {
 const monthAxis = buildSampleBook(buildTrailing12Axis());
 
 /** One short honest provenance line — every month here is representative sample. */
-const sampleNote = 'Representative monthly book · sample · live per-application data pending.';
+const sampleNote = 'Illustrative placeholder · sample · live per-application data pending.';
 const maxMonthApps = Math.max(1, ...monthAxis.map((b) => b.apps));
 const maxMonthFunded = Math.max(1, ...monthAxis.map((b) => b.fundedCents));
 

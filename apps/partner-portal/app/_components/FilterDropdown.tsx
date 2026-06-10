@@ -39,6 +39,8 @@ export function FilterDropdown({
   const [activeIndex, setActiveIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const prevOpen = useRef(false);
   const listboxId = useId();
 
   const selected = options.find((o) => o.value === value) ?? options[0];
@@ -60,12 +62,17 @@ export function FilterDropdown({
   }, [open]);
 
   /* Opening seeds the highlight on the current selection and focuses the
-   * list so arrow keys work immediately. */
+   * list so arrow keys work immediately. Closing returns focus to the trigger
+   * (WAI-ARIA listbox pattern) — guarded by prevOpen so we never steal focus
+   * on the initial mount. */
   useEffect(() => {
     if (open) {
       setActiveIndex(selectedIndex);
       listRef.current?.focus();
+    } else if (prevOpen.current) {
+      triggerRef.current?.focus();
     }
+    prevOpen.current = open;
   }, [open, selectedIndex]);
 
   function commit(index: number) {
@@ -117,6 +124,7 @@ export function FilterDropdown({
   return (
     <div ref={rootRef} className={cn('relative', className)}>
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}

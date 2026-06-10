@@ -15,6 +15,12 @@ import {
   serverSnapshot as cascadeServerSnapshot,
 } from '../../lib/routing-cascade-store';
 import {
+  overrideFor as verticalOverrideFor,
+  subscribe as subscribeVertical,
+  snapshot as verticalSnapshot,
+  serverSnapshot as verticalServerSnapshot,
+} from '../../lib/vertical-lender-store';
+import {
   fetchAdminApplicationsPage,
   type ApiApplicationRow,
 } from '../../lib/applications-client';
@@ -558,6 +564,11 @@ function WaterfallCard({
   // Subscribe to the cascade store so reorder/toggle re-render live and
   // survive reload. snapshot identity is stable until a write changes it.
   useSyncExternalStore(subscribeCascade, cascadeSnapshot, cascadeServerSnapshot);
+  // Also subscribe to the VERTICAL availability store: disabling a lender for
+  // this vertical in Vertical Lender Setup is the master gate — it forces the
+  // lender off here too, regardless of the cascade toggle. This is the wire
+  // that makes the two surfaces talk (vertical default → routing).
+  useSyncExternalStore(subscribeVertical, verticalSnapshot, verticalServerSnapshot);
 
   /* The DERIVED default order: lenders that serve this vertical, ordered by
    * tier strength (prime first), then score floor (higher bar first), then
@@ -631,7 +642,11 @@ function WaterfallCard({
         )}
         {cascade.map((l, idx) => {
           const pending = !!l.pendingIntegration;
-          const off = isCascadeDisabled(brand, l.id);
+          // Vertical gate (master switch from Vertical Lender Setup) is upstream
+          // of the cascade toggle: if the lender is disabled for this vertical,
+          // it's off here and the cascade toggle is locked.
+          const verticalOff = verticalOverrideFor(brand, l.id) === false;
+          const off = verticalOff || isCascadeDisabled(brand, l.id);
           const first = idx === 0;
           const last = idx === cascade.length - 1;
           return (
@@ -675,7 +690,15 @@ function WaterfallCard({
                   {l.minScore != null ? `${l.minScore}+ score` : 'no score floor'}
                 </span>
               </span>
-              {pending && (
+              {verticalOff && (
+                <span
+                  className="inline-flex items-center rounded-md bg-line2 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shrink-0"
+                  title={`Disabled for the ${BRANDS[brand].name} vertical in Vertical Lender Setup — the master gate. Re-enable it there to route to it.`}
+                >
+                  Vertical off
+                </span>
+              )}
+              {pending && !verticalOff && (
                 <span
                   className="inline-flex items-center rounded-md bg-line2 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shrink-0"
                   title={l.pendingIntegration?.note}
@@ -684,9 +707,11 @@ function WaterfallCard({
                 </span>
               )}
               {/* On/off toggle — navy fill on, hairline off (matches the
-                  vertical-lender setup page; no traffic-light colours). */}
+                  vertical-lender setup page; no traffic-light colours). When the
+                  vertical gate is off, the toggle is LOCKED (gate is upstream). */}
               <CascadeToggle
                 on={!off}
+                disabled={verticalOff}
                 onChange={() => setCascadeDisabled(brand, l.id, !off)}
                 label={`${off ? 'Enable' : 'Disable'} ${lenderName(l)} in the ${BRANDS[brand].name} cascade`}
               />
@@ -731,17 +756,25 @@ function CascadeToggle({
   on,
   onChange,
   label,
+  disabled = false,
 }: {
   on: boolean;
   onChange: () => void;
   label: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="relative inline-flex cursor-pointer items-center shrink-0" title={label}>
+    <label
+      className={`relative inline-flex items-center shrink-0 ${
+        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+      }`}
+      title={label}
+    >
       <input
         type="checkbox"
         checked={on}
         onChange={onChange}
+        disabled={disabled}
         className="peer sr-only"
         aria-label={label}
       />

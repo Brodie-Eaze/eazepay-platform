@@ -85,6 +85,16 @@ const EnvSchema = z
     OBJECT_STORAGE: z.enum(['local-fs', 's3']).default('local-fs'),
     /** Bucket id for compliance documents. */
     COMPLIANCE_DOC_BUCKET: z.string().default('eazepay-compliance-docs-dev'),
+    /** AWS region for OBJECT_STORAGE=s3 (bucket lives here — see
+     *  infra/terraform/modules/s3-bucket). Required when s3 is selected;
+     *  enforced by the superRefine() below. */
+    AWS_REGION: z.string().optional(),
+    /** Optional KMS CMK id/arn for S3 SSE. Absent → the bucket's default
+     *  KMS key applies. The bucket enforces aws:kms regardless. */
+    S3_KMS_KEY_ID: z.string().optional(),
+    /** Optional S3 endpoint override for LocalStack / MinIO. Never set in
+     *  production. */
+    S3_ENDPOINT: z.string().url().optional(),
     /** Root dir when OBJECT_STORAGE=local-fs. */
     LOCAL_FS_STORAGE_ROOT: z.string().default('./tmp/object-storage'),
     /** HMAC secret for LocalFs presigned URLs (dev only). */
@@ -277,6 +287,18 @@ const EnvSchema = z
     // data shape and frequently mirror real partner credentials, so
     // the lockdown must match prod.
     const isHardened = env.NODE_ENV === 'production' || env.NODE_ENV === 'staging';
+
+    // OBJECT_STORAGE=s3 needs a region to address the bucket. Checked in
+    // ALL envs (s3 in dev/test still needs a region) — fail at boot
+    // rather than on the first document upload.
+    if (env.OBJECT_STORAGE === 's3' && !env.AWS_REGION) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['AWS_REGION'],
+        message: 'AWS_REGION is required when OBJECT_STORAGE=s3.',
+      });
+    }
+
     if (!isHardened) return;
 
     // SEC-031: a mock e-sign provider in production would let anyone
