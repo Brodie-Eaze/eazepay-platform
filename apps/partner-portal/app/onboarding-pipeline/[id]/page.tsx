@@ -10,27 +10,17 @@ import {
   CardBody,
   Button,
   StatusPill,
-  Banner,
-  ArrowRightIcon,
   CheckIcon,
   ClockIcon,
-  AlertIcon,
   ShieldIcon,
   DocIcon,
   SendIcon,
-  PhoneIcon,
   CardIcon as ProcessingIcon,
-  RouteIcon,
   UsersIcon,
   CopyIcon,
 } from '@eazepay/ui/web';
-import { BRANDS } from '@eazepay/shared-types';
 import {
   ONBOARDING_BUSINESSES,
-  STATUS_LABEL,
-  KYB_LABEL,
-  INTEGRATION_LABEL,
-  checkLabel,
   integrationStateLabel,
   seedAgo,
   type CheckState,
@@ -42,14 +32,16 @@ import {
  *
  * Single page that wires every action an operator needs while a
  * business is moving through configuration:
- *   1. Status header with approve / decline / request-info actions
- *   2. KYB tracker (6 checks) with re-run individual control
- *   3. Integration tracker (Highsale / MyCAMP / EZ Check / Processing
- *      / DialerPay) showing where they are stuck
- *   4. Document request panel — request + receive + approve
- *   5. Comms composer — push / email / SMS to the business
- *   6. Communication + activity timelines (mirror Lovable's "Activity"
- *      feed for full audit lineage)
+ *   1. Header — business details box + approve / decline / compliance
+ *      actions (no status-bubble strip; state lives in the sections)
+ *   2. KYB — ONE outcome (Pass / Needs review / Pending) webhooked from
+ *      the KYB software, not six per-control rows
+ *   3. Integration onboarding — the real provider funnels only
+ *      (Highsale / MiCamp / EZ Check) showing where they are stuck
+ *   4. Business documents — request + receive + approve
+ *   5. Comms composer — Email / SMS to the business (no PUSH during
+ *      onboarding; the business has no partner portal yet)
+ *   6. Activity timeline — onboarding lineage for full audit trail
  *   7. Internal notes
  *   8. Throttle controls (rate limits, manual review toggle)
  */
@@ -57,17 +49,6 @@ import {
 const ago = seedAgo;
 
 const OPERATOR_EMAIL = 'brodie@amalafinance.com.au';
-
-const checkTone = (s: CheckState): 'success' | 'warning' | 'neutral' | 'info' =>
-  s === 'pass'
-    ? 'success'
-    : s === 'fail'
-      ? 'warning'
-      : s === 'running'
-        ? 'info'
-        : s === 'review'
-          ? 'warning'
-          : 'neutral';
 
 /** Pulls the operator's invite list and checks whether the business
  * on this page was opened from one of them (by contact email match).
@@ -136,25 +117,16 @@ export default function OnboardingBusinessDetail() {
             <Button size="sm">Approve · go live</Button>
           </div>
         }
-        meta={
-          <>
-            <StatusPill tone="accent">{STATUS_LABEL[biz.status]}</StatusPill>
-            {biz.brands.map((br) => (
-              <StatusPill key={br} tone="neutral">
-                {BRANDS[br].name}
-              </StatusPill>
-            ))}
-            {invitedByOperator && <StatusPill tone="info">Your invite</StatusPill>}
-            <StatusPill tone="neutral">Last activity {ago(biz.lastActivityAt)}</StatusPill>
-          </>
-        }
+        // No status-bubble meta row here — it doubled up the contact box
+        // below and read cheap. State lives in the body sections (KYB,
+        // integrations, timeline), not as a strip of pills under the name.
       />
 
       <PageBody>
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           {/* ─── Left column ─── */}
           <div className="xl:col-span-2 space-y-4">
-            <BusinessSnapshot biz={biz} />
+            <BusinessSnapshot biz={biz} invitedByOperator={invitedByOperator} />
             <KybTrackerCard biz={biz} />
             <IntegrationsTrackerCard biz={biz} />
             <DocumentsCard biz={biz} />
@@ -176,7 +148,22 @@ export default function OnboardingBusinessDetail() {
 
 // ─── Sub-components ──────────────────────────────────────────────
 
-function BusinessSnapshot({ biz }: { biz: OnboardingBusiness }) {
+/**
+ * Contact + business details box.
+ *
+ * TODO (wiring): source these fields from the actual onboarding FORM
+ * submission per vertical (MedPay / TradePay / CoachPay / VetPay) —
+ * primary contact, email, phone, invited-by/date, EIN, state, DBA all
+ * come off the business's onboarding form, not seed. Until that form is
+ * wired they render from `ONBOARDING_BUSINESSES` seed.
+ */
+function BusinessSnapshot({
+  biz,
+  invitedByOperator,
+}: {
+  biz: OnboardingBusiness;
+  invitedByOperator: boolean | null;
+}) {
   const initials = biz.legalName
     .split(/\s+/)
     .map((p) => p[0])
@@ -206,6 +193,13 @@ function BusinessSnapshot({ biz }: { biz: OnboardingBusiness }) {
             <Snapshot label="State" value={biz.state} />
             <Snapshot label="DBA" value={biz.dba ?? '—'} />
           </div>
+          {/* Real signal from /api/onboarding/invite — flags businesses
+              the current operator personally invited. */}
+          {invitedByOperator && (
+            <span className="shrink-0">
+              <StatusPill tone="info">Your invite</StatusPill>
+            </span>
+          )}
         </div>
       </CardBody>
     </Card>
@@ -245,70 +239,98 @@ function Snapshot({
   );
 }
 
+/** The KYB provider we webhook the single outcome from. Swap when the
+ * vendor is chosen. */
+const KYB_PROVIDER = 'KYB provider';
+
+/**
+ * KYB is ONE thing, not six. A KYB/sanctions/BOI vendor plugs into
+ * onboarding and we webhook the single overall outcome in — it's a
+ * checklist line, not a wall of per-control re-run buttons.
+ *
+ * Until the provider is wired this collapses the seed's per-check states
+ * into one honest verdict (no fabricated "Pass"):
+ *   · any fail/review  → Needs review
+ *   · any pending/run  → Pending  (honest empty until webhook lands)
+ *   · all pass         → Pass
+ *
+ * TODO (wiring): replace this derivation with the real KYB outcome
+ * delivered by the provider webhook (single pass/needs-review/pending
+ * result + provider reference). Do NOT re-introduce the per-control rows.
+ */
+function kybOutcome(kyb: OnboardingBusiness['kyb']): {
+  label: 'Pass' | 'Needs review' | 'Pending';
+  tone: 'success' | 'warning' | 'neutral';
+  note: string;
+} {
+  const states = Object.values(kyb) as CheckState[];
+  if (states.some((s) => s === 'fail' || s === 'review'))
+    return { label: 'Needs review', tone: 'warning', note: 'One or more findings need a decision before approval.' };
+  if (states.some((s) => s === 'pending' || s === 'running'))
+    return { label: 'Pending', tone: 'neutral', note: 'Awaiting outcome — no result received from the provider yet.' };
+  return { label: 'Pass', tone: 'success', note: 'Cleared — no findings.' };
+}
+
 function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
-  const entries = Object.entries(biz.kyb) as Array<[keyof OnboardingBusiness['kyb'], CheckState]>;
-  const failing = entries.filter(([, s]) => s === 'fail' || s === 'review');
+  const outcome = kybOutcome(biz.kyb);
   return (
     <Card>
       <CardHeader
         title="KYB · sanctions · BOI"
-        description="BSA / FinCEN-aligned pulls. Re-run any control on demand."
+        description="Single outcome from the KYB software, webhooked into onboarding."
         action={
           <Button size="sm" variant="ghost">
-            Re-run all
+            Re-run
           </Button>
         }
       />
-      <CardBody className="p-0">
-        {failing.length > 0 && (
-          <div className="px-5 pt-1 pb-3">
-            <Banner intent="warning">
-              {failing.length} {failing.length === 1 ? 'control' : 'controls'} need attention.
-              Resolve before approval.
-            </Banner>
+      <CardBody>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <ShieldIcon size={14} className="text-fg-muted shrink-0" />
+              <StatusPill tone={outcome.tone}>{outcome.label}</StatusPill>
+              <span className="text-[11px] text-fg-muted">
+                via {KYB_PROVIDER} · webhook
+              </span>
+            </div>
+            <p className="text-[12px] text-fg-muted mt-1.5">{outcome.note}</p>
           </div>
-        )}
-        <ul className="divide-y divide-border">
-          {entries.map(([k, state]) => (
-            <li key={k} className="grid grid-cols-12 items-center px-5 py-3 hover:bg-bg-muted/40">
-              <span className="col-span-5 text-[13px] font-medium text-fg">{KYB_LABEL[k]}</span>
-              <span className="col-span-3">
-                <StatusPill tone={checkTone(state)}>{checkLabel(state)}</StatusPill>
-              </span>
-              <span className="col-span-2 text-[11px] text-fg-muted">
-                {state === 'pass' ? 'cleared' : state === 'pending' ? '—' : 'requires review'}
-              </span>
-              <span className="col-span-2 text-right">
-                <Button size="sm" variant="ghost">
-                  {state === 'fail' || state === 'review' ? 'Resolve' : 'Re-run'}
-                </Button>
-              </span>
-            </li>
-          ))}
-        </ul>
+        </div>
       </CardBody>
     </Card>
   );
 }
 
+/**
+ * The real provider funnels we track during onboarding. EazePay
+ * Processing and DialerPay rows were theater and have been dropped.
+ * Keep this list as the single source of which providers render — add
+ * or remove a key here to change the funnel set:
+ *   · highsale → Lender Marketplace
+ *   · mycamp   → MiCamp        (seed key is `mycamp`; label is "MiCamp")
+ *   · ezCheck  → EZ Check soft-pull
+ */
+const INTEGRATION_PROVIDERS: Array<{
+  key: keyof OnboardingBusiness['integrations'];
+  label: string;
+}> = [
+  { key: 'highsale', label: 'Highsale · Lender Marketplace' },
+  { key: 'mycamp', label: 'MiCamp' },
+  { key: 'ezCheck', label: 'EZ Check' },
+];
+
 function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
-  const entries = Object.entries(biz.integrations) as Array<
-    [
-      keyof OnboardingBusiness['integrations'],
-      OnboardingBusiness['integrations'][keyof OnboardingBusiness['integrations']],
-    ]
-  >;
+  const entries = INTEGRATION_PROVIDERS.map(
+    (p) => [p.key, p.label, biz.integrations[p.key]] as const,
+  );
   const iconFor = (k: keyof OnboardingBusiness['integrations']) =>
     k === 'highsale' ? (
       <ShieldIcon size={14} />
     ) : k === 'mycamp' ? (
       <ProcessingIcon size={14} />
-    ) : k === 'ezCheck' ? (
-      <ShieldIcon size={14} />
-    ) : k === 'processing' ? (
-      <ProcessingIcon size={14} />
     ) : (
-      <PhoneIcon size={14} />
+      <ShieldIcon size={14} />
     );
   return (
     <Card>
@@ -318,7 +340,7 @@ function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
       />
       <CardBody className="p-0">
         <ul className="divide-y divide-border">
-          {entries.map(([k, state]) => {
+          {entries.map(([k, label, state]) => {
             const blocked = state === 'blocked';
             const notStarted = state === 'not_started';
             return (
@@ -330,7 +352,7 @@ function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
                   <span className="size-7 rounded-md bg-bg-muted text-fg-secondary flex items-center justify-center">
                     {iconFor(k)}
                   </span>
-                  {INTEGRATION_LABEL[k]}
+                  {label}
                 </span>
                 <span className="col-span-3">
                   <StatusPill
@@ -397,13 +419,17 @@ function DocumentsCard({ biz }: { biz: OnboardingBusiness }) {
   return (
     <Card>
       <CardHeader
-        title="Documents"
-        description="Request additional documentation. The business sees these as required uploads in their portal."
+        title="Business documents"
+        description="Request business documents — bank statements, IDs, tax returns. The business sees these as required uploads in their portal."
       />
+      {/* Examples are BUSINESS docs (bank statements · IDs · tax returns),
+          not "voided check / operating agreement". Seed doc names still
+          live in lib/onboarding-data.ts; rename those to the same
+          business-doc set when that file is next touched. */}
       <CardBody>
         <form onSubmit={requestDoc} className="flex gap-2 mb-4">
           <input
-            placeholder="e.g. Voided check, Operating agreement…"
+            placeholder="e.g. Bank statements, IDs, tax returns…"
             value={newDoc}
             onChange={(e) => setNewDoc(e.target.value)}
             className="flex-1 h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px]"
@@ -453,6 +479,10 @@ function DocumentsCard({ biz }: { biz: OnboardingBusiness }) {
 }
 
 function ActivityTimelineCard({ biz }: { biz: OnboardingBusiness }) {
+  // TODO (wiring): read REAL onboarding lineage events — the
+  // hash-chained activity log for this business (invite, wizard, KYB
+  // webhook, doc requests, comms via Resend/Twilio, approvals). Currently
+  // this merges `biz.timeline` + `biz.comms` seed.
   const sorted = useMemo(
     () =>
       [
@@ -508,49 +538,61 @@ function ActivityTimelineCard({ biz }: { biz: OnboardingBusiness }) {
   );
 }
 
+/**
+ * Quick templates. Clicking one populates the composer's subject + body
+ * (real interaction). Only Email + SMS during onboarding — the business
+ * has no partner portal yet, so PUSH does not apply here.
+ * "MyCAMP" → "MiCamp". The settlement-bank template was dropped.
+ */
+const COMMS_TEMPLATES: Record<'email' | 'sms', Array<{ subject?: string; body: string }>> = {
+  email: [
+    {
+      subject: 'Additional KYB documentation needed',
+      body: 'Hi — to finish your KYB review we need a few additional documents. Please upload them in your portal at your earliest convenience.',
+    },
+    {
+      subject: 'Highsale onboarding incomplete — reminder',
+      body: 'Hi — your Highsale (Lender Marketplace) onboarding is still incomplete. Please finish the remaining steps so we can move forward.',
+    },
+    {
+      subject: 'MiCamp onboarding incomplete — reminder',
+      body: 'Hi — your MiCamp onboarding is still incomplete. Please complete the remaining steps to continue.',
+    },
+  ],
+  sms: [
+    { body: 'Reminder: a few onboarding steps are still outstanding. Tap the link we emailed to finish.' },
+    { body: 'Quick check-in — anything blocking you on onboarding? Reply here and we’ll help.' },
+  ],
+};
+
 function CommsComposerCard({ biz }: { biz: OnboardingBusiness }) {
-  const [channel, setChannel] = useState<'push' | 'email' | 'sms'>('email');
+  // Onboarding comms: Email + SMS only. No PUSH — the business has no
+  // partner portal yet during onboarding.
+  const [channel, setChannel] = useState<'email' | 'sms'>('email');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
-  const [sent, setSent] = useState<string | null>(null);
 
-  const presets: Record<typeof channel, string[]> = {
-    email: [
-      'Request additional KYB documentation',
-      'Highsale onboarding incomplete — reminder',
-      'MyCAMP onboarding incomplete — reminder',
-      'Final review — confirm settlement bank',
-    ],
-    sms: ['Reminder: complete EazePay configuration', 'Quick check-in — anything blocking you?'],
-    push: [
-      'Action needed — upload remaining documents',
-      'Tap to resume your EazePay configuration',
-    ],
-  };
-
+  // TODO (wiring): send is delivered via Resend (email) + Twilio (SMS),
+  // then logged to the activity timeline. Until those are wired this is
+  // compose-only — we do NOT fake a "sent" confirmation.
   const send = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!body.trim()) return;
-    setSent(`${channel.toUpperCase()} sent to ${biz.primaryContact.name}`);
-    setSubject('');
-    setBody('');
-    setTimeout(() => setSent(null), 3500);
+  };
+
+  const applyTemplate = (t: { subject?: string; body: string }) => {
+    if (channel === 'email' && t.subject) setSubject(t.subject);
+    setBody(t.body);
   };
 
   return (
     <Card>
       <CardHeader
         title="Send a message"
-        description="Push notification, email, or SMS — all logged to the activity timeline."
+        description="Email or SMS to the business during onboarding."
       />
       <CardBody>
-        {sent && (
-          <Banner intent="success" className="mb-3">
-            {sent}
-          </Banner>
-        )}
         <div className="flex gap-1 mb-3">
-          {(['email', 'sms', 'push'] as const).map((c) => (
+          {(['email', 'sms'] as const).map((c) => (
             <button
               key={c}
               type="button"
@@ -577,23 +619,13 @@ function CommsComposerCard({ biz }: { biz: OnboardingBusiness }) {
             />
           )}
           <textarea
-            placeholder={
-              channel === 'push'
-                ? 'Notification body — keep under 120 characters'
-                : channel === 'sms'
-                  ? '160 character SMS body'
-                  : 'Email body'
-            }
+            placeholder={channel === 'sms' ? '160 character SMS body' : 'Email body'}
             value={body}
             onChange={(e) => setBody(e.target.value)}
             rows={channel === 'email' ? 5 : 3}
             className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
           />
-          <div className="flex items-center justify-between">
-            <p className="text-[10px] text-fg-muted">
-              Logged to timeline + audit chain. {biz.primaryContact.email} ·{' '}
-              {biz.primaryContact.phone}
-            </p>
+          <div className="flex items-center justify-end">
             <Button size="sm" type="submit" disabled={!body.trim()}>
               <SendIcon size={13} /> Send
             </Button>
@@ -605,14 +637,14 @@ function CommsComposerCard({ biz }: { biz: OnboardingBusiness }) {
             Quick templates
           </p>
           <ul className="space-y-1">
-            {presets[channel].map((p) => (
-              <li key={p}>
+            {COMMS_TEMPLATES[channel].map((t) => (
+              <li key={t.subject ?? t.body}>
                 <button
                   type="button"
-                  onClick={() => setBody(p)}
+                  onClick={() => applyTemplate(t)}
                   className="text-left w-full text-[12px] text-fg-secondary hover:text-fg hover:bg-bg-muted/60 px-2 py-1 rounded"
                 >
-                  {p}
+                  {t.subject ?? t.body}
                 </button>
               </li>
             ))}
@@ -624,6 +656,10 @@ function CommsComposerCard({ biz }: { biz: OnboardingBusiness }) {
 }
 
 function NotesCard({ biz }: { biz: OnboardingBusiness }) {
+  // TODO (wiring): notes must persist to a real store — a per-business
+  // notes table (note_id, business_id, author, body, created_at),
+  // tenant-scoped + audit-logged. Right now adds are local-only state
+  // and are lost on reload.
   const [notes, setNotes] = useState(biz.notes);
   const [draft, setDraft] = useState('');
 
