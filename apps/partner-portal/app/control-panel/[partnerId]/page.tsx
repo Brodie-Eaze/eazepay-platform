@@ -970,10 +970,9 @@ function SendMessageCard({
 
   return (
     <Panel>
-      <PanelHeader
-        title="Send a message"
-        description="Email, SMS, or push to this merchant. Push appears in their portal's notification bell and emails them."
-      />
+      {/* No description — this is a daily-use operator tool, not a page
+          that needs explaining to our own team. Just the title. */}
+      <PanelHeader title="Send a message" />
       <PanelBody>
         {result && (
           <div
