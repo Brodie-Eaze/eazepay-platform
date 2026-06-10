@@ -142,6 +142,7 @@ const masterGroups: NavGroup[] = [
     items: [
       { href: '/lender-marketplace', label: 'Lender Network', icon: <BankIcon /> },
       { href: '/lender-marketplace/access', label: 'Partner Access', icon: <KeyIcon /> },
+      { href: '/routing', label: 'Routing', icon: <RouteIcon /> },
     ],
   },
   {
