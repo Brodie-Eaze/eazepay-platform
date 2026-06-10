@@ -224,20 +224,6 @@ export default function OnboardingPipelinePage() {
             </Button>
           </div>
         }
-        meta={
-          <>
-            <StatusPill tone="neutral">{counts.all} in flight</StatusPill>
-            <StatusPill tone="accent">{counts.review} ready for review</StatusPill>
-            <StatusPill tone="warning">
-              {counts.docs_pending + counts.info_pending} waiting on customer
-            </StatusPill>
-            {invites.length > 0 && (
-              <StatusPill tone="info">
-                {invites.filter((i) => i.status === 'active').length} active invites
-              </StatusPill>
-            )}
-          </>
-        }
       />
 
       <PageBody>
@@ -375,27 +361,6 @@ export default function OnboardingPipelinePage() {
               </CardBody>
             </Card>
           )}
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-          <StatCard
-            icon={<UsersIcon size={14} />}
-            label="Total invites sent (30d)"
-            value="42"
-            sub="+8 vs. previous 30d"
-          />
-          <StatCard
-            icon={<CheckIcon size={14} />}
-            label="Median time to approve"
-            value="9 days"
-            sub="P90: 14 days"
-          />
-          <StatCard
-            icon={<AlertIcon size={14} />}
-            label="Stuck > 7 days"
-            value="3"
-            sub="Owner: Cole · Maya"
-          />
         </div>
       </PageBody>
     </>
@@ -1068,34 +1033,9 @@ function InviteRowItem({ inv }: { inv: InviteRow }) {
   );
 }
 
-function StatCard({
-  icon,
-  label,
-  value,
-  sub,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  sub: string;
-}) {
-  return (
-    <Card>
-      <CardBody className="py-3">
-        <div className="flex items-center justify-between mb-1">
-          <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted">
-            {label}
-          </p>
-          <span className="text-fg-muted">{icon}</span>
-        </div>
-        <p className="text-[20px] font-semibold text-fg leading-none">{value}</p>
-        <p className="text-[11px] text-fg-muted mt-1.5">{sub}</p>
-      </CardBody>
-    </Card>
-  );
-}
-
 /* Silence unused-import warnings for icons reserved for future surfaces
  * (the original page imported these for now-unused panels). */
 void ClockIcon;
 void OPERATOR_ID;
+void AlertIcon;
+void UsersIcon;
