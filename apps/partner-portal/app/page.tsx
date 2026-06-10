@@ -8,12 +8,8 @@ import {
 } from '../lib/partner-health';
 import { MonthlyChart, type MonthPoint } from './_command-center/MonthlyChart';
 import { CreditDonut, type DonutSegment } from './_command-center/CreditDonut';
-import {
-  HeroBand,
-  type PeriodKey,
-  type PeriodMetrics,
-  type HeroDelta,
-} from './_command-center/HeroBand';
+import { HeroBand } from './_command-center/HeroBand';
+import { deriveCommandHero, DEFAULT_PERIOD } from '../lib/command-hero';
 import { ApprovalTrendLine, type TrendPoint } from './_command-center/ApprovalTrendLine';
 
 /**
@@ -80,20 +76,6 @@ function fmtDay(iso: string | undefined): string {
   return `${MONTH_FULL[Number(m) - 1] ?? ''} ${Number(d)}, ${y}`;
 }
 
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const MONTH_TITLE = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
-/** Date → "Tuesday, June 10" for the hero eyebrow. */
-function fmtEyebrowDate(d: Date): string {
-  return `${WEEKDAYS[d.getUTCDay()]}, ${MONTH_TITLE[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-/** Date → "May 9" — for compact window labels. */
-function fmtShortDay(d: Date): string {
-  return `${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
 /* ----------------------------------------------------------------------- */
 /*  The "now" anchor — the records date, so the demo data is always live.    */
 /*                                                                          */
@@ -105,7 +87,6 @@ function fmtShortDay(d: Date): string {
 /* ----------------------------------------------------------------------- */
 
 const sortedDates = applications.map((a) => a.date).sort();
-const firstDate = sortedDates[0];
 const lastDate = sortedDates[sortedDates.length - 1];
 
 const NOW = lastDate ? new Date(`${lastDate}T00:00:00Z`) : new Date('2026-05-09T00:00:00Z');
@@ -116,160 +97,16 @@ function parseDay(iso: string): Date {
 }
 
 /* ----------------------------------------------------------------------- */
-/*  Period windows — derived from the real application dates (Brodie ask #1) */
+/*  Period windows — the seven hero buckets (Brodie ask #1).                */
 /*                                                                          */
-/*  Each period resolves to an inclusive [start, end] UTC window relative   */
-/*  to NOW (the records anchor). The server slices applications[] per window */
-/*  and computes a full metrics bucket; the client HeroBand switches between */
-/*  them. A window with no applications yields 0 / "—" — honest, never faked. */
+/*  This derivation now lives in lib/command-hero.ts so the Command Center  */
+/*  and /insights heroes are ONE shared treatment, not two copies that      */
+/*  drift. deriveCommandHero(applications) anchors "now" to the latest       */
+/*  record date and computes every period bucket (a window with no records   */
+/*  yields 0 / "—" — honest, never faked); HeroBand switches between them.   */
 /* ----------------------------------------------------------------------- */
 
-function startOfWeek(d: Date): Date {
-  // Week starts Monday (ISO-ish): back up to the most recent Monday.
-  const day = d.getUTCDay(); // 0 = Sun
-  const diff = (day + 6) % 7; // days since Monday
-  const s = new Date(d);
-  s.setUTCDate(d.getUTCDate() - diff);
-  return s;
-}
-function startOfQuarter(d: Date): Date {
-  const qStartMonth = Math.floor(d.getUTCMonth() / 3) * 3;
-  return new Date(Date.UTC(d.getUTCFullYear(), qStartMonth, 1));
-}
-function monthsBack(d: Date, n: number): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - n, d.getUTCDate()));
-}
-
-function periodWindow(key: PeriodKey): { start: Date; end: Date } {
-  const end = NOW;
-  switch (key) {
-    case 'today':
-      return { start: NOW, end };
-    case 'wtd':
-      return { start: startOfWeek(NOW), end };
-    case 'mtd':
-      return { start: new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1)), end };
-    case 'qtd':
-      return { start: startOfQuarter(NOW), end };
-    case 'ytd':
-      return { start: new Date(Date.UTC(NOW.getUTCFullYear(), 0, 1)), end };
-    case 't12':
-      return { start: monthsBack(NOW, 12), end };
-    case 'all':
-    default:
-      return { start: firstDate ? parseDay(firstDate) : new Date('1970-01-01T00:00:00Z'), end };
-  }
-}
-
-interface RawMetrics {
-  total: number;
-  approvedPlus: number;
-  declined: number;
-  decided: number;
-  fundedCount: number;
-  fundedCents: number;
-  approvalRate: number | null;
-  avgDealCents: number | null;
-  pullThrough: number | null;
-  start: Date;
-  end: Date;
-}
-
-function metricsForWindow(start: Date, end: Date): RawMetrics {
-  const rows = applications.filter((a) => {
-    const d = parseDay(a.date);
-    return d >= start && d <= end;
-  });
-  const funded = rows.filter((a) => a.status === 'funded');
-  const fundedCount = funded.length;
-  const fundedCents = funded.reduce((s, a) => s + a.amountCents, 0);
-  const approvedPlus = rows.filter((a) => a.status === 'approved' || a.status === 'funded').length;
-  const declined = rows.filter((a) => a.status === 'declined').length;
-  const decided = approvedPlus + declined;
-  return {
-    total: rows.length,
-    approvedPlus,
-    declined,
-    decided,
-    fundedCount,
-    fundedCents,
-    approvalRate: decided > 0 ? approvedPlus / decided : null,
-    avgDealCents: fundedCount > 0 ? Math.round(fundedCents / fundedCount) : null,
-    pullThrough: rows.length > 0 ? fundedCount / rows.length : null,
-    start,
-    end,
-  };
-}
-
-/* Build the six KPI columns Brodie named, in display order, for a window:
-   Applications received · Approval rate · Funded loans · Avg deal ·
-   Pull-through · Declined. Deltas pass undefined (no prior period on record). */
-function buildKpis(m: RawMetrics): PeriodMetrics['kpis'] {
-  const noDelta: HeroDelta | null = null; // seam for real prior-period history.
-  return [
-    {
-      label: 'Applications received',
-      value: String(m.total),
-      sub: m.total === 1 ? '1 record in period' : `${m.total} records in period`,
-      delta: noDelta,
-    },
-    {
-      label: 'Approval rate',
-      value: m.approvalRate !== null ? fmtPct(m.approvalRate) : '—',
-      sub: m.decided > 0 ? `${m.approvedPlus} of ${m.decided} decided` : 'no decided apps',
-      delta: noDelta,
-    },
-    {
-      label: 'Funded loans',
-      value: String(m.fundedCount),
-      sub: 'status = funded',
-      delta: noDelta,
-    },
-    {
-      label: 'Avg deal',
-      value: m.avgDealCents !== null ? fmtUsd(m.avgDealCents) : '—',
-      sub: 'per funded loan',
-      delta: noDelta,
-    },
-    {
-      label: 'Pull-through',
-      value: m.pullThrough !== null ? fmtPct(m.pullThrough) : '—',
-      sub: `${m.fundedCount} funded of ${m.total} received`,
-      delta: noDelta,
-    },
-    {
-      label: 'Declined',
-      value: String(m.declined),
-      sub: m.decided > 0 ? `${fmtPct(m.decided > 0 ? m.declined / m.decided : 0, 0)} of decided` : 'none decided',
-      delta: noDelta,
-    },
-  ];
-}
-
-function windowLabel(m: RawMetrics, key: PeriodKey): string {
-  if (m.total === 0) return 'no records in this period';
-  const loans = `${m.fundedCount} ${m.fundedCount === 1 ? 'loan' : 'loans'}`;
-  if (key === 'today') return `${fmtShortDay(m.end)} · ${loans}`;
-  return `${fmtShortDay(m.start)} – ${fmtShortDay(m.end)} · ${loans}`;
-}
-
-const PERIOD_KEYS: PeriodKey[] = ['today', 'wtd', 'mtd', 'qtd', 'ytd', 't12', 'all'];
-
-const periodBuckets = PERIOD_KEYS.reduce((acc, key) => {
-  const { start, end } = periodWindow(key);
-  const m = metricsForWindow(start, end);
-  acc[key] = {
-    windowLabel: windowLabel(m, key),
-    fundedVolume: fmtUsd(m.fundedCents),
-    kpis: buildKpis(m),
-  };
-  return acc;
-}, {} as Record<PeriodKey, PeriodMetrics>);
-
-/* Default to the period that actually shows the demo data. The records sit in
-   the trailing 12 months, so default = T12 (never empty on load); every other
-   selector still functions and is honest. */
-const DEFAULT_PERIOD: PeriodKey = 't12';
+const { eyebrowDate, buckets: periodBuckets } = deriveCommandHero(applications);
 
 /* ----------------------------------------------------------------------- */
 /*  All-time totals — still used by the panel chrome counts below.          */
@@ -520,7 +357,7 @@ export default function CommandCenter() {
       {/* Hero band (#1) — compact navy band, working period control, six KPI
           columns. Server derives every period bucket; client switches. */}
       <HeroBand
-        eyebrowDate={fmtEyebrowDate(NOW)}
+        eyebrowDate={eyebrowDate}
         buckets={periodBuckets}
         defaultPeriod={DEFAULT_PERIOD}
       />

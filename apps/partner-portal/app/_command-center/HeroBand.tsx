@@ -74,11 +74,18 @@ export function HeroBand({
   eyebrowDate,
   buckets,
   defaultPeriod = 't12',
+  context = 'MASTER',
+  subtitle = (phrase) => `Total funded ${phrase} — across all verticals`,
 }: {
   /** "Tuesday, June 10" — the records date / current date, formatted server-side. */
   eyebrowDate: string;
   buckets: Record<PeriodKey, PeriodMetrics>;
   defaultPeriod?: PeriodKey;
+  /** Middle segment of the eyebrow — "EAZEPAY · <context> · <date>". */
+  context?: string;
+  /** Thin subtitle under the eyebrow; receives the active period phrase so the
+      copy can vary per page while the LAYOUT stays identical. */
+  subtitle?: (periodPhrase: string) => string;
 }) {
   const [period, setPeriod] = useState<PeriodKey>(defaultPeriod);
   const active = buckets[period];
@@ -108,10 +115,10 @@ export function HeroBand({
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
-              EAZEPAY · MASTER · {eyebrowDate}
+              EAZEPAY · {context} · {eyebrowDate}
             </p>
             <p className="mt-1 text-[12px] text-white/60">
-              Total funded {PERIOD_PHRASE[period]} — across all verticals
+              {subtitle(PERIOD_PHRASE[period])}
             </p>
             <p className="numeric mt-1.5 text-[31px] font-bold leading-none tracking-tight">
               {active.fundedVolume}

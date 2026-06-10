@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { Panel, PanelHeader, PanelBody } from '../../components/ae-panel';
 import { applications, partners } from '../../lib/master-data';
+import { HeroBand } from '../_command-center/HeroBand';
+import { deriveCommandHero, DEFAULT_PERIOD } from '../../lib/command-hero';
 
 /**
  * Master Insights — the daily-driver intelligence page, A&E command-center
@@ -56,6 +58,12 @@ const pullThrough = totalApps > 0 ? fundedCount / totalApps : null;
 /* Actual record window — derived from the data, never an invented period. */
 const sortedDates = applications.map((a) => a.date).sort();
 const recordWindow = `${fmtDay(sortedDates[0])} – ${fmtDay(sortedDates[sortedDates.length - 1])}`;
+
+/* Hero band — the SAME shared treatment as the Master Command Center. The
+   seven period buckets come from the one source (lib/command-hero.ts) so the
+   two heroes can never drift; only the eyebrow context + subtitle copy below
+   differ, the layout / period selector / six KPI columns are identical. */
+const { eyebrowDate, buckets: heroBuckets } = deriveCommandHero(applications);
 
 /* Funnel — cumulative "reached at least this stage" from status counts. */
 const funnelStages = [
@@ -186,16 +194,6 @@ const TBL_HEAD =
   'grid grid-cols-12 px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2';
 const TBL_ROW = 'grid grid-cols-12 items-center px-5 py-3 text-[12px] border-b border-line2 last:border-b-0 hover:bg-paper/70';
 
-function HeroKpi({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
-  return (
-    <div>
-      <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/45">{label}</p>
-      <p className="numeric mt-0.5 text-[15px] font-semibold tracking-tight">{value}</p>
-      {hint && <p className="text-[10px] leading-tight text-white/40">{hint}</p>}
-    </div>
-  );
-}
-
 /* ----------------------------------------------------------------------- */
 /*  Page                                                                    */
 /* ----------------------------------------------------------------------- */
@@ -215,68 +213,17 @@ export default function InsightsPage() {
         <span aria-current="page">Insights</span>
       </nav>
 
-      {/* Navy hero band — the A&E mission-control signature. */}
-      <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] p-4 text-white lg:p-5">
-        {/* ambient grid */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 opacity-[0.06]"
-          style={{
-            backgroundImage:
-              'linear-gradient(rgba(255,255,255,0.4) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.4) 1px, transparent 1px)',
-            backgroundSize: '32px 32px',
-          }}
-        />
-        {/* glow blob */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -right-24 -top-24 h-[300px] w-[300px] rounded-full opacity-25"
-          style={{
-            background: 'radial-gradient(circle, rgba(96,165,250,0.7) 0%, rgba(96,165,250,0) 70%)',
-          }}
-        />
-        <div className="relative">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
-            INSIGHTS · PIPELINE &amp; FUNDING · RECORDS {recordWindow}
-          </p>
-          <h1 className="mt-1.5 text-[15px] font-semibold tracking-tight">Pipeline &amp; funding</h1>
-          <p className="numeric mt-2 text-[30px] font-bold leading-none tracking-tight">
-            {fmtUsd(fundedCents)}
-          </p>
-          <p className="mt-1.5 text-[11px] text-white/40">
-            total funded · sum of funded applications&apos; amounts · {fundedCount} loans
-          </p>
-
-          {/* KPI rail — five numbers, each with its derivation. */}
-          <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/10 pt-3 md:grid-cols-3 lg:grid-cols-5">
-            <HeroKpi
-              label="Applications received"
-              value={String(totalApps)}
-              hint="all application records"
-            />
-            <HeroKpi
-              label="Approval rate"
-              value={approvalRate !== null ? fmtPct(approvalRate) : '—'}
-              hint={
-                decidedCount > 0
-                  ? `${approvedPlus} of ${decidedCount} decided`
-                  : 'no decided applications'
-              }
-            />
-            <HeroKpi label="Funded loans" value={String(fundedCount)} hint="status = funded" />
-            <HeroKpi
-              label="Avg deal"
-              value={avgDealCents !== null ? fmtUsd(avgDealCents) : '—'}
-              hint="per funded loan"
-            />
-            <HeroKpi
-              label="Pull-through"
-              value={pullThrough !== null ? fmtPct(pullThrough) : '—'}
-              hint={`${fundedCount} funded of ${totalApps} received`}
-            />
-          </div>
-        </div>
-      </section>
+      {/* Hero band — IDENTICAL shared treatment to the Master Command Center
+          (same compact navy band, Today · WTD · MTD · QTD · YTD · T12 · All
+          selector that recomputes the six KPI columns, all real-derived). Only
+          the eyebrow context + subtitle copy are page-specific. */}
+      <HeroBand
+        eyebrowDate={eyebrowDate}
+        buckets={heroBuckets}
+        defaultPeriod={DEFAULT_PERIOD}
+        context="INSIGHTS"
+        subtitle={(phrase) => `Pipeline & funding ${phrase}`}
+      />
 
       {/* Row 1 — funnel + decline insight. items-start so the shorter
           funnel panel sizes to its own content instead of stretching to
