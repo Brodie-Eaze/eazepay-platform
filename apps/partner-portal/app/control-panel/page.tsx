@@ -4,10 +4,7 @@ import Link from 'next/link';
 import {
   PageHeader,
   PageBody,
-  Card,
-  CardBody,
   Button as _Button,
-  StatusPill,
   Money,
   ArrowRightIcon,
   SearchIcon,
@@ -17,9 +14,9 @@ import {
   AlertIcon,
   type ButtonVariant,
   type ButtonSize,
-  type StatusTone,
 } from '@eazepay/ui/web';
 import { Modal, ErrorBanner } from '../../components/a11y';
+import { KpiTile, HealthBar, STATUS_PILL_CLASS } from '../../components/ae-panel';
 
 /* Local typed re-export — the upstream Button declares its props via a
  * destructured function signature, which strict TS JSX inference doesn't
@@ -45,34 +42,27 @@ import {
 import {
   computeHealthScore,
   invoiceHealthFromOverrides,
-  BAND_TEXT_CLASS,
   type PartnerHealth,
 } from '../../lib/partner-health';
 import { readInvoiceOverrides, type InvoiceOverride } from '../../lib/invoicing';
-import { HealthRing } from '../../components/health-ring';
 
 /**
- * Control Panel — operational list of every partner on the platform.
+ * Control Panel — operational list of every partner on the platform,
+ * rendered as the A&E Solutions Intelligence business-card grid.
  *
  *  - Real master roster from lib/master-data.ts (no more 3-row stub).
- *  - Rows are clickable Links to /control-panel/[partnerId].
- *  - Each row has a kebab popover with quick actions (Suspend, Reactivate,
+ *  - Cards are clickable Links to /control-panel/[partnerId].
+ *  - Each card has a kebab popover with quick actions (Suspend, Reactivate,
  *    View applications, View payouts, Lender access).
  *  - "Add Partner" modal — optimistic state push (engineer wires backend later).
  *  - "Refresh" button shuffles the visible order deterministically so the
  *    page feels live; useful for showing reactivity.
- *  - Stats bar at the top: total partners, active, suspended, funded volume.
+ *  - KPI strip at the top: total partners, active, suspended, funded volume.
  */
 
 type LocalPartner = PartnerSummary & {
   /** Allow status to expand beyond the master tristate so we can flag suspended UI-side. */
   uiStatus: 'Approved' | 'Pending' | 'Suspended';
-};
-
-const statusTone: Record<LocalPartner['uiStatus'], StatusTone> = {
-  Approved: 'success',
-  Pending: 'warning',
-  Suspended: 'danger',
 };
 
 const nicheLabel: Record<Niche, string> = {
@@ -81,13 +71,6 @@ const nicheLabel: Record<Niche, string> = {
   trades: 'Trades',
   dental: 'Dental',
   consumer: 'Consumer',
-};
-
-const brandTone: Record<ProductBrand, StatusTone> = {
-  MedPay: 'info',
-  TradePay: 'accent',
-  CoachPay: 'success',
-  'Multi-brand': 'neutral',
 };
 
 /* Hydrate the master roster into local state shape. */
@@ -100,6 +83,16 @@ function seed(): LocalPartner[] {
         ? 'Pending'
         : 'Suspended') as LocalPartner['uiStatus'],
   }));
+}
+
+/** Decided-application approval rate — '—' when nothing has been decided. */
+function approvalRateLabel(partnerId: string): string {
+  const decided = applicationsForPartner(partnerId).filter(
+    (a) => a.status === 'approved' || a.status === 'funded' || a.status === 'declined',
+  );
+  if (decided.length === 0) return '—';
+  const positives = decided.filter((a) => a.status !== 'declined').length;
+  return `${Math.round((positives / decided.length) * 100)}%`;
 }
 
 export default function ControlPanelPage() {
@@ -197,6 +190,12 @@ export default function ControlPanelPage() {
     flash(`Partner "${p.legalName}" added`);
   }
 
+  function clearFilters() {
+    setSearch('');
+    setNiche('');
+    setStatus('');
+  }
+
   return (
     <>
       <PageHeader
@@ -222,22 +221,12 @@ export default function ControlPanelPage() {
         }
       />
       <PageBody>
-        {/* Stats bar */}
+        {/* KPI strip — A&E metric tiles: eyebrow, big navy number, muted sub. */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-          <StatTile label="Total partners" value={String(stats.total)} hint="across all brands" />
-          <StatTile
-            label="Active"
-            value={String(stats.active)}
-            hint="approved & live"
-            tone="success"
-          />
-          <StatTile
-            label="Suspended"
-            value={String(stats.suspended)}
-            hint="blocked from intake"
-            tone={stats.suspended > 0 ? 'danger' : 'neutral'}
-          />
-          <StatTile
+          <KpiTile label="Total partners" value={String(stats.total)} hint="across all brands" />
+          <KpiTile label="Active" value={String(stats.active)} hint="approved & live" />
+          <KpiTile label="Suspended" value={String(stats.suspended)} hint="blocked from intake" />
+          <KpiTile
             label="Funded volume"
             value={<Money cents={stats.totalFunded} compact />}
             hint="all-time net"
@@ -250,22 +239,22 @@ export default function ControlPanelPage() {
           role="search"
           aria-label="Filter partners"
         >
-          <label className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated px-3 h-10 flex-1 min-w-[220px] sm:min-w-[260px] max-w-md focus-within:border-border-strong focus-within:ring-2 focus-within:ring-border-focus/30">
-            <SearchIcon size={14} className="text-fg-muted" aria-hidden />
+          <label className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 h-10 flex-1 min-w-[220px] sm:min-w-[260px] max-w-md focus-within:border-soft focus-within:ring-2 focus-within:ring-border-focus/30">
+            <SearchIcon size={14} className="text-soft" aria-hidden />
             <span className="sr-only">Search partners</span>
             <input
               placeholder="Search by partner name or email…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label="Search partners by name or email"
-              className="flex-1 bg-transparent outline-none text-[13px] text-fg placeholder:text-fg-muted/80"
+              className="flex-1 bg-transparent outline-none text-[13px] text-ink placeholder:text-soft"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
                 aria-label="Clear search"
-                className="inline-flex items-center justify-center h-7 w-7 -mr-1.5 rounded text-fg-muted hover:text-fg hover:bg-bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                className="inline-flex items-center justify-center h-7 w-7 -mr-1.5 rounded text-soft hover:text-ink hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
               >
                 <XIcon size={12} />
               </button>
@@ -279,7 +268,7 @@ export default function ControlPanelPage() {
             value={niche}
             onChange={(e) => setNiche(e.target.value as Niche | '')}
             aria-label="Filter by niche"
-            className="h-10 rounded-lg border border-border bg-bg-elevated px-3 text-[13px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong flex-1 sm:flex-none min-w-[140px]"
+            className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft flex-1 sm:flex-none min-w-[140px]"
           >
             <option value="">All niches</option>
             <option value="medical">Medical</option>
@@ -296,7 +285,7 @@ export default function ControlPanelPage() {
             value={status}
             onChange={(e) => setStatus(e.target.value as LocalPartner['uiStatus'] | '')}
             aria-label="Filter by status"
-            className="h-10 rounded-lg border border-border bg-bg-elevated px-3 text-[13px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong flex-1 sm:flex-none min-w-[140px]"
+            className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft flex-1 sm:flex-none min-w-[140px]"
           >
             <option value="">All statuses</option>
             <option value="Approved">Approved</option>
@@ -305,214 +294,192 @@ export default function ControlPanelPage() {
           </select>
         </div>
 
-        <p className="text-[12px] text-fg-muted mb-3" role="status" aria-live="polite">
+        <p className="text-[12px] text-muted mb-4" role="status" aria-live="polite">
           {filtered.length} partner{filtered.length === 1 ? '' : 's'} found
           {(search || niche || status) && (
             <button
               type="button"
-              onClick={() => {
-                setSearch('');
-                setNiche('');
-                setStatus('');
-              }}
-              className="ml-2 text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
+              onClick={clearFilters}
+              className="ml-2 text-blue-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
             >
               Clear filters
             </button>
           )}
         </p>
 
-        <Card>
-          <CardBody className="p-0">
-            {filtered.length === 0 ? (
-              <div role="status" className="py-10 px-5 text-center text-[13px] text-fg-muted">
-                No partners match the current filters.{' '}
-                {(search || niche || status) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearch('');
-                      setNiche('');
-                      setStatus('');
-                    }}
-                    className="ml-1 text-accent font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
-                  >
-                    Clear filters
-                  </button>
-                )}
-              </div>
-            ) : (
-              <ul className="divide-y divide-border" aria-label={`${filtered.length} partners`}>
-                {filtered.map((p) => {
-                  const health = healthById.get(p.id);
-                  return (
-                    <li
-                      key={p.id}
-                      className="relative grid grid-cols-1 md:grid-cols-12 items-start md:items-center gap-2 md:gap-3 px-4 sm:px-5 py-3.5 hover:bg-bg-muted/30"
-                    >
+        {/* Section header — A&E "ALL BUSINESSES · 9 OPERATING" treatment. */}
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">
+            All partners · {stats.active} active
+          </h2>
+          <span className="numeric text-[11px] text-soft">{filtered.length} shown</span>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div role="status" className="py-14 text-center text-[13px] text-muted">
+            No partners match —{' '}
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-blue-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
+            >
+              clear filters
+            </button>
+          </div>
+        ) : (
+          <ul
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 list-none p-0 m-0"
+            aria-label={`${filtered.length} partners`}
+          >
+            {filtered.map((p) => {
+              const health = healthById.get(p.id);
+              return (
+                <li
+                  key={p.id}
+                  className="card relative p-4 transition hover:ring-1 hover:ring-blue-500"
+                >
+                  {/* Name + eyebrow; the link stretches across the card. */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
                       <Link
                         href={`/control-panel/${p.id}`}
-                        className="md:col-span-4 flex items-center gap-3 min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded-md"
+                        className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded after:absolute after:inset-0 after:rounded-xl"
                       >
-                        <span
-                          className="size-10 rounded-full bg-bg-muted text-fg-secondary flex items-center justify-center font-semibold text-[12px] shrink-0"
-                          aria-hidden
-                        >
-                          {p.initials}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[13px] font-semibold text-fg truncate group-hover:underline">
-                            {p.legalName}
-                          </p>
-                          <p className="text-[11px] text-fg-muted truncate">
-                            {p.email} {p.phone && <span>· {p.phone}</span>}
-                          </p>
-                        </div>
+                        <p className="text-[15px] font-semibold leading-tight text-ink truncate">
+                          {p.legalName}
+                        </p>
                       </Link>
-                      <div className="md:col-span-1 flex md:block items-center gap-2">
-                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                          Brand
-                        </span>
-                        <StatusPill tone={brandTone[p.product]}>{p.product}</StatusPill>
-                      </div>
-                      <div className="md:col-span-1 text-[12px] text-fg-secondary capitalize flex md:block items-center gap-2">
-                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                          Niche
-                        </span>
-                        {nicheLabel[p.niche]}
-                      </div>
-                      <div className="md:col-span-2 flex md:block items-baseline gap-2 md:gap-0 md:text-right">
-                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                          Funded
-                        </span>
-                        <p className="text-[12px] font-semibold text-fg tabular-nums">
-                          <Money cents={p.netCents} compact />
-                        </p>
-                        <p className="text-[10px] text-fg-muted tabular-nums md:mt-0 ml-2 md:ml-0">
-                          {p.fundedCount} funded
-                        </p>
-                      </div>
-                      <div className="md:col-span-1 flex md:justify-center items-center gap-2">
-                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                          Health
-                        </span>
-                        {health && (
-                          <span
-                            className="inline-flex items-center gap-1.5"
-                            title={health.reasons[0] ?? 'No active risk factors'}
+                      <p className="eyebrow mt-1">
+                        {p.product} · {nicheLabel[p.niche]}
+                      </p>
+                    </div>
+                    <div className="relative z-10 flex items-center gap-1.5 shrink-0">
+                      <span className={STATUS_PILL_CLASS[p.uiStatus]}>{p.uiStatus}</span>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label={`Quick actions for ${p.legalName}`}
+                          aria-haspopup="menu"
+                          aria-expanded={openKebab === p.id}
+                          onClick={() => setOpenKebab((k) => (k === p.id ? null : p.id))}
+                          className="h-7 w-7 rounded-md text-soft hover:text-ink hover:bg-paper inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            aria-hidden
                           >
-                            <HealthRing score={health.score} band={health.band} />
-                            <span
-                              className={`text-[12px] font-semibold tabular-nums ${BAND_TEXT_CLASS[health.band]}`}
+                            <circle cx="5" cy="12" r="1.6" />
+                            <circle cx="12" cy="12" r="1.6" />
+                            <circle cx="19" cy="12" r="1.6" />
+                          </svg>
+                        </button>
+                        {openKebab === p.id && (
+                          <>
+                            <button
+                              type="button"
+                              className="fixed inset-0 z-20"
+                              aria-label="Close menu"
+                              onClick={() => setOpenKebab(null)}
+                            />
+                            <div
+                              role="menu"
+                              aria-label={`Actions for ${p.legalName}`}
+                              className="absolute right-0 top-8 z-30 w-56 rounded-lg border border-line bg-surface shadow-lg py-1 text-[12px]"
                             >
-                              {health.score}
-                            </span>
-                          </span>
+                              {p.uiStatus !== 'Suspended' && (
+                                <KebabItem
+                                  onClick={() => toggleStatus(p.id, 'Suspended')}
+                                  icon={<AlertIcon size={12} />}
+                                  danger
+                                >
+                                  Suspend
+                                </KebabItem>
+                              )}
+                              {p.uiStatus === 'Suspended' && (
+                                <KebabItem
+                                  onClick={() => toggleStatus(p.id, 'Approved')}
+                                  icon={<CheckIcon size={12} />}
+                                >
+                                  Reactivate
+                                </KebabItem>
+                              )}
+                              <KebabLink
+                                href={`/applications/${p.id}`}
+                                icon={<ExternalIcon size={12} />}
+                              >
+                                View applications
+                              </KebabLink>
+                              <KebabLink
+                                href={`/payouts/${p.id}`}
+                                icon={<ExternalIcon size={12} />}
+                              >
+                                View payouts
+                              </KebabLink>
+                              <KebabLink
+                                href="/lender-marketplace/access"
+                                icon={<ExternalIcon size={12} />}
+                              >
+                                Lender access
+                              </KebabLink>
+                              <div className="border-t border-line2 my-1" role="separator" />
+                              <KebabLink
+                                href={`/control-panel/${p.id}`}
+                                icon={<ArrowRightIcon size={12} />}
+                              >
+                                Open detail page
+                              </KebabLink>
+                            </div>
+                          </>
                         )}
                       </div>
-                      <div className="md:col-span-1 flex md:block items-center gap-2">
-                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                          Status
-                        </span>
-                        <StatusPill tone={statusTone[p.uiStatus]} dot>
-                          {p.uiStatus}
-                        </StatusPill>
-                      </div>
-                      <div className="md:col-span-2 flex items-center md:justify-end gap-1.5 mt-1 md:mt-0">
-                        <Link
-                          href={`/control-panel/${p.id}`}
-                          className="inline-flex items-center justify-center gap-1.5 h-9 min-w-[44px] rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
-                        >
-                          Open <ArrowRightIcon size={11} />
-                        </Link>
-                        <div className="relative">
-                          <button
-                            type="button"
-                            aria-label={`Quick actions for ${p.legalName}`}
-                            aria-haspopup="menu"
-                            aria-expanded={openKebab === p.id}
-                            onClick={() => setOpenKebab((k) => (k === p.id ? null : p.id))}
-                            className="h-9 w-11 rounded-md border border-border bg-bg-elevated text-fg-secondary hover:bg-bg-muted inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
-                          >
-                            <svg
-                              width="14"
-                              height="14"
-                              viewBox="0 0 24 24"
-                              fill="currentColor"
-                              aria-hidden
-                            >
-                              <circle cx="5" cy="12" r="1.6" />
-                              <circle cx="12" cy="12" r="1.6" />
-                              <circle cx="19" cy="12" r="1.6" />
-                            </svg>
-                          </button>
-                          {openKebab === p.id && (
-                            <>
-                              <button
-                                type="button"
-                                className="fixed inset-0 z-20"
-                                aria-label="Close menu"
-                                onClick={() => setOpenKebab(null)}
-                              />
-                              <div
-                                role="menu"
-                                aria-label={`Actions for ${p.legalName}`}
-                                className="absolute right-0 top-10 z-30 w-56 rounded-lg border border-border bg-bg-elevated shadow-lg py-1 text-[12px]"
-                              >
-                                {p.uiStatus !== 'Suspended' && (
-                                  <KebabItem
-                                    onClick={() => toggleStatus(p.id, 'Suspended')}
-                                    icon={<AlertIcon size={12} />}
-                                    danger
-                                  >
-                                    Suspend
-                                  </KebabItem>
-                                )}
-                                {p.uiStatus === 'Suspended' && (
-                                  <KebabItem
-                                    onClick={() => toggleStatus(p.id, 'Approved')}
-                                    icon={<CheckIcon size={12} />}
-                                  >
-                                    Reactivate
-                                  </KebabItem>
-                                )}
-                                <KebabLink
-                                  href={`/applications/${p.id}`}
-                                  icon={<ExternalIcon size={12} />}
-                                >
-                                  View applications
-                                </KebabLink>
-                                <KebabLink
-                                  href={`/payouts/${p.id}`}
-                                  icon={<ExternalIcon size={12} />}
-                                >
-                                  View payouts
-                                </KebabLink>
-                                <KebabLink
-                                  href="/lender-marketplace/access"
-                                  icon={<ExternalIcon size={12} />}
-                                >
-                                  Lender access
-                                </KebabLink>
-                                <div className="border-t border-border my-1" role="separator" />
-                                <KebabLink
-                                  href={`/control-panel/${p.id}`}
-                                  icon={<ArrowRightIcon size={12} />}
-                                >
-                                  Open detail page
-                                </KebabLink>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </CardBody>
-        </Card>
+                    </div>
+                  </div>
+
+                  {/* Big net-funded figure — navy, tabular. */}
+                  <p className="numeric mt-2.5 text-[20px] font-bold tracking-tight leading-none text-ink">
+                    <Money cents={p.netCents} compact />
+                  </p>
+                  <p className="eyebrow mt-1">net funded · all-time</p>
+
+                  {/* Mini-stat rail. */}
+                  <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                    <div>
+                      <p className="eyebrow">Funded</p>
+                      <p className="numeric text-[11px] text-ink2">{p.fundedCount}</p>
+                    </div>
+                    <div>
+                      <p className="eyebrow">Approval</p>
+                      <p className="numeric text-[11px] text-ink2">{approvalRateLabel(p.id)}</p>
+                    </div>
+                    <div>
+                      <p className="eyebrow">Avg deal</p>
+                      <p className="numeric text-[11px] text-ink2">
+                        {p.fundedCount > 0 ? (
+                          <Money cents={Math.round(p.netCents / p.fundedCount)} compact />
+                        ) : (
+                          '—'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Score bar — the A&E 80/89/90/91 form. */}
+                  {health && (
+                    <div
+                      className="mt-3 border-t border-line2 pt-2.5"
+                      title={health.reasons[0] ?? 'No active risk factors'}
+                    >
+                      <HealthBar score={health.score} band={health.band} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </PageBody>
 
       {showAdd && <AddPartnerModal onClose={() => setShowAdd(false)} onAdd={addPartner} />}
@@ -524,36 +491,6 @@ export default function ControlPanelPage() {
 /* ----------------------------------------------------------------------- */
 /*  Sub-components                                                          */
 /* ----------------------------------------------------------------------- */
-
-function StatTile({
-  label,
-  value,
-  hint,
-  tone = 'neutral',
-}: {
-  label: string;
-  value: React.ReactNode;
-  hint?: string;
-  tone?: StatusTone;
-}) {
-  const accent =
-    tone === 'success'
-      ? 'text-success'
-      : tone === 'danger'
-        ? 'text-danger'
-        : tone === 'warning'
-          ? 'text-warning'
-          : 'text-fg';
-  return (
-    <div className="rounded-xl border border-border bg-bg-elevated px-4 py-3">
-      <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted">{label}</p>
-      <p className={`mt-1.5 text-[22px] font-bold tracking-tight leading-none ${accent}`}>
-        {value}
-      </p>
-      {hint && <p className="text-[10px] text-fg-muted mt-1.5">{hint}</p>}
-    </div>
-  );
-}
 
 function KebabItem({
   onClick,
@@ -571,7 +508,7 @@ function KebabItem({
       type="button"
       role="menuitem"
       onClick={onClick}
-      className={`w-full text-left px-3 py-2 flex items-center gap-2 focus-visible:outline-none focus-visible:bg-bg-muted ${danger ? 'text-danger hover:bg-danger/5' : 'text-fg-secondary hover:bg-bg-muted hover:text-fg'}`}
+      className={`w-full text-left px-3 py-2 flex items-center gap-2 focus-visible:outline-none focus-visible:bg-paper ${danger ? 'text-ink font-medium hover:bg-paper' : 'text-ink2 hover:bg-paper hover:text-ink'}`}
     >
       <span aria-hidden>{icon}</span>
       {children}
@@ -592,7 +529,7 @@ function KebabLink({
     <Link
       href={href}
       role="menuitem"
-      className="w-full text-left px-3 py-2 flex items-center gap-2 text-fg-secondary hover:bg-bg-muted hover:text-fg focus-visible:outline-none focus-visible:bg-bg-muted"
+      className="w-full text-left px-3 py-2 flex items-center gap-2 text-ink2 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:bg-paper"
     >
       <span aria-hidden>{icon}</span>
       {children}
@@ -656,13 +593,13 @@ function AddPartnerModal({
         <Field label="Contact email" value={email} onChange={setEmail} type="email" required />
         <Field label="Phone" value={phone} onChange={setPhone} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="block text-[12px] font-medium text-fg-secondary">
+          <label className="block text-[12px] font-medium text-ink2">
             Niche
             <select
               value={niche}
               onChange={(e) => setNiche(e.target.value as Niche)}
               aria-label="Niche"
-              className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+              className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
             >
               <option value="medical">Medical</option>
               <option value="trades">Trades</option>
@@ -671,13 +608,13 @@ function AddPartnerModal({
               <option value="consumer">Consumer</option>
             </select>
           </label>
-          <label className="block text-[12px] font-medium text-fg-secondary">
+          <label className="block text-[12px] font-medium text-ink2">
             Initial brand
             <select
               value={product}
               onChange={(e) => setProduct(e.target.value as ProductBrand)}
               aria-label="Initial brand"
-              className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+              className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
             >
               <option value="MedPay">MedPay</option>
               <option value="TradePay">TradePay</option>
@@ -686,7 +623,7 @@ function AddPartnerModal({
             </select>
           </label>
         </div>
-        <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-line2">
           <Button size="sm" variant="secondary" type="button" onClick={onClose}>
             Cancel
           </Button>
@@ -718,12 +655,12 @@ function Field({
   required?: boolean;
 }) {
   return (
-    <label className="block text-[12px] font-medium text-fg-secondary">
+    <label className="block text-[12px] font-medium text-ink2">
       <span>
         {label}
         {required && (
           <>
-            <span className="text-danger ml-0.5" aria-hidden>
+            <span className="text-muted ml-0.5" aria-hidden>
               *
             </span>
             <span className="sr-only"> (required)</span>
@@ -736,7 +673,7 @@ function Field({
         onChange={(e) => onChange(e.target.value)}
         required={required}
         aria-required={required}
-        className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+        className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
       />
     </label>
   );
@@ -748,7 +685,7 @@ function Toast({ message }: { message: string }) {
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-lg border border-border bg-fg text-white px-4 py-2 text-[12px] shadow-lg flex items-center gap-2"
+      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-ink text-white px-4 py-2 text-[12px] shadow-lg flex items-center gap-2"
     >
       <CheckIcon size={14} aria-hidden />
       {message}

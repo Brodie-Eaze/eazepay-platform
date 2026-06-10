@@ -3,30 +3,24 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams, notFound } from 'next/navigation';
 import {
-  PageHeader,
   PageBody,
-  Card,
-  CardBody,
-  CardHeader,
   Button as _Button,
   StatusPill,
   Money,
   Tabs,
   ArrowRightIcon,
   CheckIcon,
-  XIcon,
   AlertIcon,
   ExternalIcon,
   ClockIcon,
   PhoneIcon,
   SendIcon,
   ShieldIcon,
-  Skeleton,
   type ButtonVariant,
   type ButtonSize,
-  type StatusTone,
 } from '@eazepay/ui/web';
-import { Modal, ErrorBanner } from '../../../components/a11y';
+import { Modal } from '../../../components/a11y';
+import { Panel, PanelHeader, PanelBody, KpiTile, HealthBar } from '../../../components/ae-panel';
 
 /* Locally-typed Button wrapper to sidestep the codebase-wide
  * upstream-Button JSX-children inference issue. */
@@ -51,10 +45,8 @@ import {
   computeHealthScore,
   invoiceHealthFromOverrides,
   BAND_LABEL,
-  BAND_TEXT_CLASS,
 } from '../../../lib/partner-health';
 import type { InvoiceOverride } from '../../../lib/invoicing';
-import { HealthRing } from '../../../components/health-ring';
 import {
   marketplaces,
   marketplaceLenders,
@@ -67,6 +59,10 @@ import {
  * partner. Seven tabs (Overview, Users & Roles, Applications, Payouts,
  * Lender Access, Activity, Settings) — all editable with optimistic
  * React state. Backend wiring lands later.
+ *
+ * Header is the A&E Solutions Intelligence navy hero band: eyebrow line,
+ * one huge net-funded figure, and an inline KPI rail — every value is
+ * already computed on this page (no invented period filtering).
  */
 
 type TabKey =
@@ -319,13 +315,6 @@ function seedPayouts(partnerId: string): PayoutStub[] {
   });
 }
 
-const brandTone: Record<ProductBrand, StatusTone> = {
-  MedPay: 'info',
-  TradePay: 'accent',
-  CoachPay: 'success',
-  'Multi-brand': 'neutral',
-};
-
 /* ----------------------------------------------------------------------- */
 /*  Page                                                                    */
 /* ----------------------------------------------------------------------- */
@@ -342,6 +331,28 @@ const PLACEHOLDER_PARTNER = {
   niche: '',
   product: 'MedPay' as ProductBrand,
 };
+
+/** '2026-04-02' → '04/02/2026' for the hero eyebrow. */
+function fmtApprovedOn(iso?: string): string | null {
+  if (!iso) return null;
+  const [y, m, d] = iso.split('-');
+  if (!y || !m || !d) return null;
+  return `${m}/${d}/${y}`;
+}
+
+/** Ghost button on the navy hero band. */
+const HERO_BTN =
+  'inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-white/15 text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60';
+
+function HeroKpi({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
+  return (
+    <div>
+      <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/45">{label}</p>
+      <p className="numeric mt-0.5 text-[15px] font-semibold tracking-tight">{value}</p>
+      {hint && <p className="text-[10px] leading-tight text-white/40">{hint}</p>}
+    </div>
+  );
+}
 
 export default function PartnerDetailPage() {
   const params = useParams<{ partnerId: string }>();
@@ -407,118 +418,220 @@ export default function PartnerDetailPage() {
     setTimeout(() => setToast(null), 3000);
   }
 
-  const headerStatusTone: StatusTone =
-    partner.status === 'Approved'
-      ? 'success'
-      : partner.status === 'Suspended'
-        ? 'danger'
-        : 'warning';
+  /* Hero KPI inputs — every figure is already on this page (roster row,
+   * application rows, live settings state). No invented period filtering:
+   * the page has no period state, so there is no period selector. */
+  const decidedApps = applicationsForPartner(base.id).filter(
+    (a) => a.status === 'approved' || a.status === 'funded' || a.status === 'declined',
+  );
+  const approvedApps = decidedApps.filter((a) => a.status !== 'declined').length;
+  const approvalRate =
+    decidedApps.length > 0 ? `${Math.round((approvedApps / decidedApps.length) * 100)}%` : '—';
+  const avgDealCents = base.fundedCount > 0 ? Math.round(base.netCents / base.fundedCount) : null;
+  const approvedOn = fmtApprovedOn(base.approvedOn);
+  const heroEyebrow = [
+    'Partner',
+    partner.brand,
+    partner.niche,
+    approvedOn ? `Approved ${approvedOn}` : partner.status,
+  ]
+    .join(' · ')
+    .toUpperCase();
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[
-          { label: 'Master' },
-          { label: 'Control Panel', href: '/control-panel' },
-          { label: partner.legalName },
-        ]}
-        title={
-          <span className="inline-flex items-center gap-3">
-            <span className="size-9 rounded-full bg-bg-muted text-fg-secondary inline-flex items-center justify-center font-bold text-[13px]">
-              {base.initials}
-            </span>
-            {partner.legalName}
-            <StatusPill tone={headerStatusTone} dot>
-              {partner.status}
-            </StatusPill>
-            <StatusPill tone={brandTone[partner.brand]}>{partner.brand}</StatusPill>
-            {health && (
-              <span
-                className="inline-flex items-center gap-1.5"
-                title={health.reasons[0] ?? 'No active risk factors'}
-              >
-                <HealthRing score={health.score} band={health.band} />
-                <span
-                  className={`text-[13px] font-bold tabular-nums ${BAND_TEXT_CLASS[health.band]}`}
-                >
-                  {health.score}
-                </span>
-              </span>
-            )}
+      <div className="px-4 sm:px-7 pt-5">
+        {/* Breadcrumbs */}
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-muted font-semibold mb-3 flex-wrap"
+        >
+          <span>Master</span>
+          <span className="text-soft" aria-hidden>
+            /
           </span>
-        }
-        description={`${partner.email} · ${partner.phone || 'no phone on file'} · partner id ${base.id}`}
-        actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            {partner.status !== 'Suspended' ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setPartner((p) => ({ ...p, status: 'Suspended' }));
-                  flash('Partner suspended');
-                }}
-              >
-                <AlertIcon size={12} aria-hidden /> Suspend
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setPartner((p) => ({ ...p, status: 'Approved' }));
-                  flash('Partner reactivated');
-                }}
-              >
-                <CheckIcon size={12} aria-hidden /> Reactivate
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => flash('Impersonation token issued (audited)')}
-            >
-              <ShieldIcon size={12} aria-hidden /> View as partner
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => flash(`Email drafted to ${partner.email}`)}
-            >
-              <SendIcon size={12} aria-hidden /> Email
-            </Button>
-            {partner.phone && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => flash(`Calling ${partner.phone}`)}
-              >
-                <PhoneIcon size={12} aria-hidden /> Phone
-              </Button>
-            )}
-          </div>
-        }
-      />
+          <Link
+            href="/control-panel"
+            className="hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded-sm"
+          >
+            Control Panel
+          </Link>
+          <span className="text-soft" aria-hidden>
+            /
+          </span>
+          <span aria-current="page">{partner.legalName}</span>
+        </nav>
 
-      <div className="px-4 sm:px-7">
-        {health && health.reasons.length > 0 && (
-          <p className="text-[11px] text-fg-muted mb-2">
-            <span className={`font-semibold ${BAND_TEXT_CLASS[health.band]}`}>
-              {BAND_LABEL[health.band]}
+        {/* Navy hero band — the A&E mission-control signature. */}
+        <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] p-4 text-white lg:p-5">
+          {/* ambient grid */}
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 opacity-[0.06]"
+            style={{
+              backgroundImage:
+                'linear-gradient(rgba(255,255,255,0.4) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.4) 1px, transparent 1px)',
+              backgroundSize: '32px 32px',
+            }}
+          />
+          {/* glow blob */}
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -right-24 -top-24 h-[300px] w-[300px] rounded-full opacity-25"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(96,165,250,0.7) 0%, rgba(96,165,250,0) 70%)',
+            }}
+          />
+          <div className="relative">
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
+                  {heroEyebrow}
+                </p>
+                <p className="mt-1.5 flex items-center gap-2.5 flex-wrap">
+                  <span
+                    className="size-7 rounded-md bg-white/10 inline-flex items-center justify-center font-semibold text-[11px]"
+                    aria-hidden
+                  >
+                    {base.initials}
+                  </span>
+                  <span className="text-[15px] font-semibold tracking-tight">
+                    {partner.legalName}
+                  </span>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight ${
+                      partner.status === 'Approved'
+                        ? 'bg-white/10 text-white'
+                        : 'bg-white/10 text-white/55'
+                    }`}
+                  >
+                    {partner.status}
+                  </span>
+                </p>
+                <p className="numeric mt-2 text-[30px] font-bold leading-none tracking-tight">
+                  <Money cents={base.netCents} noFractions />
+                </p>
+                <p className="mt-1.5 text-[11px] text-white/40">
+                  net funded · all-time — {partner.email} ·{' '}
+                  {partner.phone || 'no phone on file'} · partner id {base.id}
+                </p>
+              </div>
+              <div className="shrink-0 flex items-center gap-2 flex-wrap justify-end">
+                {partner.status !== 'Suspended' ? (
+                  <button
+                    type="button"
+                    className={HERO_BTN}
+                    onClick={() => {
+                      setPartner((p) => ({ ...p, status: 'Suspended' }));
+                      flash('Partner suspended');
+                    }}
+                  >
+                    <AlertIcon size={12} aria-hidden /> Suspend
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={HERO_BTN}
+                    onClick={() => {
+                      setPartner((p) => ({ ...p, status: 'Approved' }));
+                      flash('Partner reactivated');
+                    }}
+                  >
+                    <CheckIcon size={12} aria-hidden /> Reactivate
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={HERO_BTN}
+                  onClick={() => flash('Impersonation token issued (audited)')}
+                >
+                  <ShieldIcon size={12} aria-hidden /> View as partner
+                </button>
+                <button
+                  type="button"
+                  className={HERO_BTN}
+                  onClick={() => flash(`Email drafted to ${partner.email}`)}
+                >
+                  <SendIcon size={12} aria-hidden /> Email
+                </button>
+                {partner.phone && (
+                  <button
+                    type="button"
+                    className={HERO_BTN}
+                    onClick={() => flash(`Calling ${partner.phone}`)}
+                  >
+                    <PhoneIcon size={12} aria-hidden /> Phone
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* KPI rail — real figures only. */}
+            <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/10 pt-3 md:grid-cols-3 lg:grid-cols-6">
+              <HeroKpi
+                label="Funded deals"
+                value={String(base.fundedCount)}
+                hint="all-time count"
+              />
+              <HeroKpi
+                label="Approval rate"
+                value={approvalRate}
+                hint={
+                  decidedApps.length > 0
+                    ? `${approvedApps}/${decidedApps.length} decided`
+                    : 'no decided apps'
+                }
+              />
+              <HeroKpi
+                label="Avg deal"
+                value={avgDealCents !== null ? <Money cents={avgDealCents} compact /> : '—'}
+                hint="net per funded deal"
+              />
+              <HeroKpi
+                label="Commission"
+                value={`${partner.commissionPct}%`}
+                hint="platform fee"
+              />
+              <HeroKpi
+                label="Payouts"
+                value={partner.payoutSchedule}
+                hint="settlement cadence"
+              />
+              {health && (
+                <HeroKpi
+                  label="Health"
+                  value={`${health.score}/100`}
+                  hint={BAND_LABEL[health.band]}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Health chip — A&E score bar + reasons line, navy/accent only. */}
+        {health && (
+          <div className="mt-3 mb-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span title={health.reasons[0] ?? 'No active risk factors'}>
+              <HealthBar score={health.score} band={health.band} width="w-28" />
             </span>
-            {' — '}
-            {health.reasons.join(' · ')}
-          </p>
+            <span className="text-[11px] text-muted">
+              <span className="font-semibold text-ink">{BAND_LABEL[health.band]}</span>
+              {health.reasons.length > 0 && <> — {health.reasons.join(' · ')}</>}
+            </span>
+          </div>
         )}
+
         <Tabs
           label="Partner sections"
           items={TAB_ITEMS.map((t) => ({ key: t.key, label: t.label }))}
           active={tab}
           onChange={(k: string) => setTab(k as TabKey)}
+          className="mt-2 border-line"
         />
       </div>
 
-      <PageBody>
+      <PageBody className="pt-5">
         <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
           {tab === 'overview' && (
             <OverviewTab partner={partner} setPartner={setPartner} flash={flash} />
@@ -584,8 +697,8 @@ function OverviewTab({
   }
 
   return (
-    <Card>
-      <CardHeader
+    <Panel>
+      <PanelHeader
         title="Partner profile"
         description="Master record. Updates here propagate to KYB, payouts, and partner-facing portal."
         action={
@@ -605,7 +718,7 @@ function OverviewTab({
           )
         }
       />
-      <CardBody>
+      <PanelBody>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4">
           <ProfileField
             label="Legal name"
@@ -704,8 +817,8 @@ function OverviewTab({
             options={['medical', 'trades', 'coaching', 'dental', 'consumer']}
           />
         </div>
-      </CardBody>
-    </Card>
+      </PanelBody>
+    </Panel>
   );
 }
 
@@ -724,13 +837,13 @@ function ProfileField({
 }) {
   return (
     <div>
-      <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted">{label}</p>
+      <p className="eyebrow">{label}</p>
       {editing ? (
         options ? (
           <select
             value={value}
             onChange={(e) => onChange(e.target.value)}
-            className="mt-1.5 w-full h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none"
+            className="mt-1.5 w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none"
           >
             {options.map((o) => (
               <option key={o} value={o}>
@@ -742,12 +855,12 @@ function ProfileField({
           <input
             value={value}
             onChange={(e) => onChange(e.target.value)}
-            className="mt-1.5 w-full h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus:border-border-strong"
+            className="mt-1.5 w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus:border-soft"
           />
         )
       ) : (
-        <p className="mt-1.5 text-[13px] text-fg font-medium">
-          {value || <span className="text-fg-muted">—</span>}
+        <p className="mt-1.5 text-[13px] text-ink font-medium">
+          {value || <span className="text-soft">—</span>}
         </p>
       )}
     </div>
@@ -757,6 +870,11 @@ function ProfileField({
 /* ----------------------------------------------------------------------- */
 /*  Tab: Users & Roles                                                      */
 /* ----------------------------------------------------------------------- */
+
+/** A&E table chrome — shared by every grid-table in the tabs below. */
+const TBL_HEAD =
+  'grid grid-cols-12 px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2';
+const TBL_ROW = 'grid grid-cols-12 items-center px-5 py-3 text-[12px] hover:bg-paper/70';
 
 function UsersTab({
   partnerId,
@@ -796,8 +914,8 @@ function UsersTab({
 
   return (
     <>
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title={`Team members (${users.length})`}
           description="Anyone with access to this partner's portal — Owners can add users; only Master can change Owners."
           action={
@@ -806,29 +924,31 @@ function UsersTab({
             </Button>
           }
         />
-        <CardBody className="p-0">
+        <PanelBody padded={false}>
           <div className="overflow-x-auto" role="region" aria-label="Team members" tabIndex={0}>
             <div className="min-w-[640px]">
-              <div className="grid grid-cols-12 px-5 py-2.5 text-[10px] uppercase tracking-wider font-semibold text-fg-muted border-b border-border bg-bg-muted/40">
+              <div className={TBL_HEAD}>
                 <span className="col-span-4">Name</span>
                 <span className="col-span-4">Email</span>
                 <span className="col-span-2">Role</span>
                 <span className="col-span-1">Last login</span>
                 <span className="col-span-1 text-right">Actions</span>
               </div>
-              <ul className="divide-y divide-border" aria-label={`${users.length} team members`}>
+              <ul className="divide-y divide-line2" aria-label={`${users.length} team members`}>
                 {users.map((u) => (
-                  <li key={u.id} className="grid grid-cols-12 items-center px-5 py-3 text-[12px]">
-                    <div className="col-span-4 font-medium text-fg">{u.name}</div>
-                    <div className="col-span-4 text-fg-secondary truncate">{u.email}</div>
+                  <li key={u.id} className={TBL_ROW}>
+                    <div className="col-span-4 font-medium text-ink">{u.name}</div>
+                    <div className="col-span-4 text-ink2 truncate">{u.email}</div>
                     <div className="col-span-2">
                       {u.role === 'Owner' ? (
-                        <StatusPill tone="accent">Owner</StatusPill>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 text-ink text-[11px] font-medium tracking-tight">
+                          Owner
+                        </span>
                       ) : (
                         <select
                           value={u.role}
                           onChange={(e) => changeRole(u.id, e.target.value as UserRow['role'])}
-                          className="h-7 rounded-md border border-border bg-bg-elevated px-2 text-[11px] outline-none"
+                          className="h-7 rounded-md border border-line bg-surface px-2 text-[11px] outline-none"
                         >
                           <option value="Admin">Admin</option>
                           <option value="Operator">Operator</option>
@@ -836,7 +956,7 @@ function UsersTab({
                         </select>
                       )}
                     </div>
-                    <div className="col-span-1 text-[11px] text-fg-muted">
+                    <div className="col-span-1 numeric text-[11px] text-muted">
                       {formatRelative(u.lastLoginAt)}
                     </div>
                     <div className="col-span-1 text-right">
@@ -845,7 +965,7 @@ function UsersTab({
                           type="button"
                           onClick={() => setRemoveId(u.id)}
                           aria-label={`Remove ${u.name}`}
-                          className="text-[11px] text-danger hover:underline min-h-[36px] inline-flex items-center px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
+                          className="text-[11px] text-muted hover:text-ink hover:underline min-h-[36px] inline-flex items-center px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
                         >
                           Remove
                         </button>
@@ -856,17 +976,17 @@ function UsersTab({
               </ul>
             </div>
           </div>
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
 
       {showInvite && <InviteUserModal onClose={() => setShowInvite(false)} onAdd={invite} />}
       {removeId && (
         <Modal open onClose={() => setRemoveId(null)} size="sm" title="Remove user?">
-          <p className="text-[13px] text-fg-secondary">
+          <p className="text-[13px] text-ink2">
             This will revoke {users.find((u) => u.id === removeId)?.name}&apos;s access to this
             partner immediately. They will be signed out of any active sessions.
           </p>
-          <div className="flex justify-end gap-2 pt-4 border-t border-border mt-4">
+          <div className="flex justify-end gap-2 pt-4 border-t border-line2 mt-4">
             <Button size="sm" variant="secondary" onClick={() => setRemoveId(null)}>
               Cancel
             </Button>
@@ -905,11 +1025,11 @@ function InviteUserModal({
         className="space-y-3"
         aria-busy={submitting}
       >
-        <label className="block text-[12px] font-medium text-fg-secondary">
+        <label className="block text-[12px] font-medium text-ink2">
           <span>
             Full name
             <span className="sr-only"> (required)</span>
-            <span className="text-danger ml-0.5" aria-hidden>
+            <span className="text-muted ml-0.5" aria-hidden>
               *
             </span>
           </span>
@@ -919,14 +1039,14 @@ function InviteUserModal({
             required
             aria-required="true"
             aria-label="Full name"
-            className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+            className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
           />
         </label>
-        <label className="block text-[12px] font-medium text-fg-secondary">
+        <label className="block text-[12px] font-medium text-ink2">
           <span>
             Email
             <span className="sr-only"> (required)</span>
-            <span className="text-danger ml-0.5" aria-hidden>
+            <span className="text-muted ml-0.5" aria-hidden>
               *
             </span>
           </span>
@@ -937,23 +1057,23 @@ function InviteUserModal({
             required
             aria-required="true"
             aria-label="Email"
-            className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+            className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
           />
         </label>
-        <label className="block text-[12px] font-medium text-fg-secondary">
+        <label className="block text-[12px] font-medium text-ink2">
           Role
           <select
             value={role}
             onChange={(e) => setRole(e.target.value as UserRow['role'])}
             aria-label="Role"
-            className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-border-strong"
+            className="mt-1.5 w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
           >
             <option value="Admin">Admin — manage users + settings</option>
             <option value="Operator">Operator — submit applications</option>
             <option value="Viewer">Viewer — read-only</option>
           </select>
         </label>
-        <div className="flex justify-end gap-2 pt-3 border-t border-border">
+        <div className="flex justify-end gap-2 pt-3 border-t border-line2">
           <Button size="sm" variant="secondary" type="button" onClick={onClose}>
             Cancel
           </Button>
@@ -988,20 +1108,20 @@ function InviteUserModal({
 function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partnerName: string }) {
   const apps = useMemo(() => seedApplications(partnerId, partnerName), [partnerId, partnerName]);
   return (
-    <Card>
-      <CardHeader
+    <Panel>
+      <PanelHeader
         title="Recent applications"
         description={`Last ${apps.length} applications submitted by this partner.`}
         action={
           <Link
             href={`/applications/${partnerId}`}
-            className="text-[12px] text-accent hover:underline inline-flex items-center gap-1"
+            className="text-[12px] text-blue-500 hover:underline inline-flex items-center gap-1"
           >
             View all <ArrowRightIcon size={11} />
           </Link>
         }
       />
-      <CardBody className="p-0">
+      <PanelBody padded={false}>
         <div
           className="overflow-x-auto"
           role="region"
@@ -1009,7 +1129,7 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
           tabIndex={0}
         >
           <div className="min-w-[640px]">
-            <div className="grid grid-cols-12 px-5 py-2.5 text-[10px] uppercase tracking-wider font-semibold text-fg-muted border-b border-border bg-bg-muted/40">
+            <div className={TBL_HEAD}>
               <span className="col-span-3">ID</span>
               <span className="col-span-3">Customer</span>
               <span className="col-span-2">Product</span>
@@ -1017,15 +1137,13 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
               <span className="col-span-1">Status</span>
               <span className="col-span-1 text-right">Date</span>
             </div>
-            <ul className="divide-y divide-border" aria-label={`${apps.length} applications`}>
+            <ul className="divide-y divide-line2" aria-label={`${apps.length} applications`}>
               {apps.map((a) => (
-                <li key={a.id} className="grid grid-cols-12 items-center px-5 py-3 text-[12px]">
-                  <div className="col-span-3 font-mono text-fg-muted">{a.id}</div>
-                  <div className="col-span-3 font-medium text-fg">{a.customer}</div>
-                  <div className="col-span-2 text-fg-secondary font-mono text-[11px]">
-                    {a.product}
-                  </div>
-                  <div className="col-span-2 text-right font-semibold tabular-nums">
+                <li key={a.id} className={TBL_ROW}>
+                  <div className="col-span-3 font-mono text-muted">{a.id}</div>
+                  <div className="col-span-3 font-medium text-ink">{a.customer}</div>
+                  <div className="col-span-2 text-ink2 font-mono text-[11px]">{a.product}</div>
+                  <div className="col-span-2 text-right font-semibold numeric text-ink">
                     <Money cents={a.amount} noFractions />
                   </div>
                   <div className="col-span-1">
@@ -1043,14 +1161,16 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
                       {a.status}
                     </StatusPill>
                   </div>
-                  <div className="col-span-1 text-right text-[11px] text-fg-muted">{a.date}</div>
+                  <div className="col-span-1 text-right numeric text-[11px] text-muted">
+                    {a.date}
+                  </div>
                 </li>
               ))}
             </ul>
           </div>
         </div>
-      </CardBody>
-    </Card>
+      </PanelBody>
+    </Panel>
   );
 }
 
@@ -1131,48 +1251,48 @@ function BillingTab({
   return (
     <div className="space-y-4">
       {/* Header / stats */}
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title="Billing"
           description={`Platform-fee invoicing for ${partnerName}. Defaults inherit from the merchant's vertical; edit per-merchant overrides below.`}
           action={
             <Link
               href={`/invoices?merchantId=${encodeURIComponent(partnerId)}`}
-              className="text-[12px] text-accent hover:underline inline-flex items-center gap-1"
+              className="text-[12px] text-blue-500 hover:underline inline-flex items-center gap-1"
             >
               Open in billing workspace <ArrowRightIcon size={11} />
             </Link>
           }
         />
-        <CardBody className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <Kpi label="Outstanding" value={<Money cents={totalOutstanding} />} />
-          <Kpi label="Paid (lifetime)" value={<Money cents={totalPaid} />} />
-          <Kpi label="Cycle" value={<span className="capitalize">{cfg.cycle}</span>} />
-          <Kpi
+        <PanelBody className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <KpiTile label="Outstanding" value={<Money cents={totalOutstanding} />} />
+          <KpiTile label="Paid (lifetime)" value={<Money cents={totalPaid} />} />
+          <KpiTile label="Cycle" value={<span className="capitalize">{cfg.cycle}</span>} />
+          <KpiTile
             label="Auto-send"
             value={
               cfg.autoSend ? (
-                <span className="text-emerald-700">On</span>
+                <span className="text-ink">On</span>
               ) : (
-                <span className="text-fg-muted">Off</span>
+                <span className="text-muted">Off</span>
               )
             }
           />
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
 
       {/* Per-merchant config */}
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title="Billing config"
           description="Cycle, day, recipient override, payment-link template, and auto-send. These settings drive what 'Generate from activity' produces for this merchant each period."
         />
-        <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <PanelBody className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <Field label="Cycle">
             <select
               value={cfg.cycle}
               onChange={(e) => updateCfg({ cycle: e.target.value as BillingCycle })}
-              className="w-full h-9 rounded-md border border-border bg-bg-elevated px-2.5 text-[13px]"
+              className="w-full h-9 rounded-md border border-line bg-surface px-2.5 text-[13px]"
             >
               <option value="monthly">Monthly</option>
               <option value="weekly">Weekly</option>
@@ -1186,7 +1306,7 @@ function BillingTab({
               max={cfg.cycle === 'weekly' ? 6 : 28}
               value={cfg.dayOfPeriod}
               onChange={(e) => updateCfg({ dayOfPeriod: Number(e.target.value) || 1 })}
-              className="w-full h-9 rounded-md border border-border bg-bg-elevated px-2.5 text-[13px] tabular-nums"
+              className="w-full h-9 rounded-md border border-line bg-surface px-2.5 text-[13px] numeric"
             />
           </Field>
           <Field label="Send-to email (defaults to merchant contact)">
@@ -1195,7 +1315,7 @@ function BillingTab({
               value={cfg.sendToEmail ?? ''}
               onChange={(e) => updateCfg({ sendToEmail: e.target.value || undefined })}
               placeholder={partnerEmail}
-              className="w-full h-9 rounded-md border border-border bg-bg-elevated px-2.5 text-[13px]"
+              className="w-full h-9 rounded-md border border-line bg-surface px-2.5 text-[13px]"
             />
           </Field>
           <Field label="Auto-send drafts on generate">
@@ -1215,22 +1335,22 @@ function BillingTab({
                 value={cfg.paymentLinkTemplate ?? ''}
                 onChange={(e) => updateCfg({ paymentLinkTemplate: e.target.value || undefined })}
                 placeholder="https://pay.stripe.com/inv/{{invoice}}?amount={{amount}}"
-                className="w-full h-9 rounded-md border border-border bg-bg-elevated px-2.5 text-[12px] font-mono"
+                className="w-full h-9 rounded-md border border-line bg-surface px-2.5 text-[12px] font-mono"
               />
             </Field>
           </div>
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
 
       {/* Invoice list for this merchant */}
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title="Recent invoices"
           description={`${invoices.length} invoice${invoices.length === 1 ? '' : 's'} on file. Use the billing workspace for full edit / send / payment flows.`}
         />
-        <CardBody className="p-0">
+        <PanelBody padded={false}>
           {invoices.length === 0 ? (
-            <div className="px-5 py-10 text-center text-fg-muted text-[13px]">
+            <div className="px-5 py-10 text-center text-muted text-[13px]">
               No invoices yet. Click <strong>"Generate from activity"</strong> on the master billing
               page to create drafts.
             </div>
@@ -1242,30 +1362,28 @@ function BillingTab({
               tabIndex={0}
             >
               <div className="min-w-[640px]">
-                <div className="grid grid-cols-12 px-5 py-2.5 text-[10px] uppercase tracking-wider font-semibold text-fg-muted border-b border-border bg-bg-muted/40">
+                <div className={TBL_HEAD}>
                   <span className="col-span-4">Invoice</span>
                   <span className="col-span-2">Due</span>
                   <span className="col-span-2 text-right">Amount</span>
                   <span className="col-span-2 text-right">Paid</span>
                   <span className="col-span-2">Status</span>
                 </div>
-                <ul className="divide-y divide-border">
+                <ul className="divide-y divide-line2">
                   {invoices.map((i) => (
                     <li
                       key={i.invoiceNo}
-                      className={`grid grid-cols-12 items-center px-5 py-3 text-[12px] ${i.voided ? 'opacity-60' : ''}`}
+                      className={`${TBL_ROW} ${i.voided ? 'opacity-60' : ''}`}
                     >
-                      <div className="col-span-4 font-mono text-fg-secondary truncate">
+                      <div className="col-span-4 font-mono text-ink2 truncate">
                         {i.invoiceNo}
-                        {i.voided && (
-                          <span className="ml-1.5 text-rose-600 font-semibold">VOID</span>
-                        )}
+                        {i.voided && <span className="ml-1.5 text-muted font-semibold">VOID</span>}
                       </div>
-                      <div className="col-span-2 text-fg-muted">{i.dueDate}</div>
-                      <div className="col-span-2 text-right tabular-nums font-semibold">
+                      <div className="col-span-2 numeric text-muted">{i.dueDate}</div>
+                      <div className="col-span-2 text-right numeric font-semibold text-ink">
                         <Money cents={i.amountCents} />
                       </div>
-                      <div className="col-span-2 text-right tabular-nums text-fg-muted">
+                      <div className="col-span-2 text-right numeric text-muted">
                         <Money cents={i.paidCents} />
                       </div>
                       <div className="col-span-2">
@@ -1289,8 +1407,8 @@ function BillingTab({
               </div>
             </div>
           )}
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
     </div>
   );
 }
@@ -1298,19 +1416,8 @@ function BillingTab({
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
-      <span className="block text-[10px] uppercase tracking-wider font-semibold text-fg-muted mb-1">
-        {label}
-      </span>
+      <span className="eyebrow block mb-1">{label}</span>
       {children}
-    </div>
-  );
-}
-
-function Kpi({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="rounded-lg border border-border bg-bg-elevated px-4 py-3">
-      <p className="text-[10px] uppercase tracking-wider font-semibold text-fg-muted">{label}</p>
-      <p className="mt-1 text-[16px] font-semibold tabular-nums">{value}</p>
     </div>
   );
 }
@@ -1384,36 +1491,30 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatTile
+        <KpiTile
           label="Lenders enabled"
           value={String(enabled)}
           hint={`of ${view.length} available`}
-          tone="success"
         />
-        <StatTile
-          label="Overrides"
-          value={String(overridden)}
-          hint="partner-specific"
-          tone={overridden > 0 ? 'warning' : 'neutral'}
-        />
-        <StatTile label="Marketplaces" value={String(marketplaces.length)} hint="active pools" />
-        <StatTile label="Sync freshness" value="4h ago" hint="last marketplace sync" />
+        <KpiTile label="Overrides" value={String(overridden)} hint="partner-specific" />
+        <KpiTile label="Marketplaces" value={String(marketplaces.length)} hint="active pools" />
+        <KpiTile label="Sync freshness" value="4h ago" hint="last marketplace sync" />
       </div>
 
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title="Lender access matrix"
           description="Effective access — combines global lender state, marketplace status, and partner-level overrides."
           action={
             <Link
               href="/lender-marketplace/access"
-              className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline"
+              className="inline-flex items-center gap-1 text-[12px] text-blue-500 hover:underline"
             >
               Edit overrides <ExternalIcon size={11} />
             </Link>
           }
         />
-        <CardBody className="p-0">
+        <PanelBody padded={false}>
           <div
             className="overflow-x-auto"
             role="region"
@@ -1421,35 +1522,32 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
             tabIndex={0}
           >
             <div className="min-w-[640px]">
-              <div className="grid grid-cols-12 px-5 py-2.5 text-[10px] uppercase tracking-wider font-semibold text-fg-muted border-b border-border bg-bg-muted/40">
+              <div className={TBL_HEAD}>
                 <span className="col-span-3">Lender</span>
                 <span className="col-span-3">Marketplace</span>
                 <span className="col-span-2">Tiers</span>
                 <span className="col-span-2">Source</span>
                 <span className="col-span-2 text-right">Effective</span>
               </div>
-              <ul className="divide-y divide-border" aria-label={`${view.length} lenders`}>
+              <ul className="divide-y divide-line2" aria-label={`${view.length} lenders`}>
                 {view.map((v) => (
-                  <li
-                    key={v.lender.id}
-                    className="grid grid-cols-12 items-center px-5 py-2.5 text-[12px]"
-                  >
-                    <div className="col-span-3 font-medium text-fg truncate">
+                  <li key={v.lender.id} className={TBL_ROW}>
+                    <div className="col-span-3 font-medium text-ink truncate">
                       {v.lender.displayName}
                     </div>
-                    <div className="col-span-3 text-fg-secondary truncate">
+                    <div className="col-span-3 text-ink2 truncate">
                       {v.marketplace.displayName}
                     </div>
-                    <div className="col-span-2 text-[11px] text-fg-muted">
+                    <div className="col-span-2 numeric text-[11px] text-muted">
                       {v.lender.servesTiers.length} tiers
                     </div>
                     <div className="col-span-2 text-[11px]">
                       {v.effective.via === 'override' ? (
-                        <span className="text-warning">Override</span>
+                        <span className="text-ink font-medium">Override</span>
                       ) : v.effective.via === 'marketplace-paused' ? (
-                        <span className="text-fg-muted">Marketplace paused</span>
+                        <span className="text-muted">Marketplace paused</span>
                       ) : (
-                        <span className="text-fg-muted">Global</span>
+                        <span className="text-muted">Global</span>
                       )}
                     </div>
                     <div className="col-span-2 flex items-center justify-end gap-2">
@@ -1457,7 +1555,7 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
                         <button
                           type="button"
                           onClick={() => clearOverride(v.lender.id, v.lender.displayName)}
-                          className="text-[10px] text-fg-muted hover:text-fg underline-offset-2 hover:underline transition"
+                          className="text-[10px] text-muted hover:text-ink underline-offset-2 hover:underline transition"
                           title={`Reset to global default (${v.lender.globallyEnabled ? 'enabled' : 'disabled'})`}
                         >
                           reset
@@ -1478,8 +1576,8 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
                         }
                       >
                         <span
-                          className={`text-[11px] tabular-nums font-medium ${
-                            v.effective.enabled ? 'text-fg' : 'text-fg-muted'
+                          className={`text-[11px] numeric font-medium ${
+                            v.effective.enabled ? 'text-ink' : 'text-muted'
                           }`}
                           aria-hidden
                         >
@@ -1496,7 +1594,7 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
                           aria-label={`Toggle ${v.lender.displayName} for this partner`}
                         />
                         <span
-                          className={`relative h-5 w-9 rounded-full bg-bg-muted ring-1 ring-border transition-colors duration-200 peer-checked:bg-emerald-500 peer-checked:ring-emerald-600/40 peer-focus-visible:ring-2 peer-focus-visible:ring-border-focus`}
+                          className="relative h-5 w-9 rounded-full bg-line2 ring-1 ring-line transition-colors duration-200 peer-checked:bg-ink peer-checked:ring-ink/40 peer-focus-visible:ring-2 peer-focus-visible:ring-border-focus"
                           aria-hidden
                         >
                           <span
@@ -1512,8 +1610,8 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
               </ul>
             </div>
           </div>
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
     </div>
   );
 }
@@ -1525,13 +1623,13 @@ function LenderAccessTab({ partnerId, flash }: { partnerId: string; flash: (m: s
 function ActivityTab({ partnerId }: { partnerId: string }) {
   const events = useMemo(() => seedActivity(partnerId), [partnerId]);
   return (
-    <Card>
-      <CardHeader
+    <Panel>
+      <PanelHeader
         title="Activity feed"
         description="Last 20 audit-relevant events. Append-only; mirrored to the global audit log."
       />
-      <CardBody>
-        <ol className="relative border-l border-border ml-2 space-y-3">
+      <PanelBody>
+        <ol className="relative border-l border-line2 ml-2 space-y-3">
           {events.map((e, i) => (
             <li key={i} className="pl-4 relative">
               <span
@@ -1539,12 +1637,12 @@ function ActivityTab({ partnerId }: { partnerId: string }) {
               />
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-[12px] text-fg">{e.text}</p>
-                  <p className="text-[10px] text-fg-muted mt-0.5">
+                  <p className="text-[12px] text-ink">{e.text}</p>
+                  <p className="text-[10px] text-muted mt-0.5">
                     {e.actor} · <span className="capitalize">{e.kind}</span>
                   </p>
                 </div>
-                <span className="text-[10px] text-fg-muted tabular-nums shrink-0 inline-flex items-center gap-1">
+                <span className="text-[10px] text-soft numeric shrink-0 inline-flex items-center gap-1">
                   <ClockIcon size={10} />
                   {formatRelative(e.ts)}
                 </span>
@@ -1552,28 +1650,25 @@ function ActivityTab({ partnerId }: { partnerId: string }) {
             </li>
           ))}
         </ol>
-      </CardBody>
-    </Card>
+      </PanelBody>
+    </Panel>
   );
 }
 
+/** Timeline dot palette — navy / blue / grey only (blue = activity series). */
 function eventDotColor(kind: ActivityEvent['kind']): string {
   switch (kind) {
-    case 'status':
-      return 'bg-warning';
-    case 'user':
-      return 'bg-accent';
-    case 'lender':
-      return 'bg-info';
     case 'application':
-      return 'bg-success';
     case 'payout':
-      return 'bg-success';
+      return 'bg-blue-500';
+    case 'status':
+    case 'lender':
+      return 'bg-ink';
+    case 'user':
     case 'login':
-      return 'bg-fg-muted';
     case 'note':
     default:
-      return 'bg-fg-muted';
+      return 'bg-soft';
   }
 }
 
@@ -1607,18 +1702,15 @@ function SettingsTab({
 
   return (
     <div className="space-y-4">
-      <Card>
-        <CardHeader
+      <Panel>
+        <PanelHeader
           title="Operational settings"
           description="Status, brand assignment, commission, and payout cadence."
         />
-        <CardBody>
+        <PanelBody>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4">
             <div>
-              <p
-                className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted"
-                id="partner-status-label"
-              >
+              <p className="eyebrow" id="partner-status-label">
                 Status
               </p>
               <div
@@ -1633,7 +1725,7 @@ function SettingsTab({
                     role="radio"
                     aria-checked={draft.status === s}
                     onClick={() => setDraft({ ...draft, status: s })}
-                    className={`px-3 min-h-[36px] rounded-md text-[12px] font-medium border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${draft.status === s ? 'bg-fg text-white border-fg' : 'bg-bg-elevated text-fg-secondary border-border'}`}
+                    className={`px-3 min-h-[36px] rounded-md text-[12px] font-medium border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${draft.status === s ? 'bg-ink text-white border-ink' : 'bg-surface text-ink2 border-line'}`}
                   >
                     {s}
                   </button>
@@ -1641,13 +1733,11 @@ function SettingsTab({
               </div>
             </div>
             <div>
-              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted">
-                Brand assignment
-              </p>
+              <p className="eyebrow">Brand assignment</p>
               <select
                 value={draft.brand}
                 onChange={(e) => setDraft({ ...draft, brand: e.target.value as ProductBrand })}
-                className="mt-1.5 w-full h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none"
+                className="mt-1.5 w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none"
               >
                 <option value="MedPay">MedPay</option>
                 <option value="TradePay">TradePay</option>
@@ -1656,27 +1746,23 @@ function SettingsTab({
               </select>
             </div>
             <div>
-              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted">
-                Commission rate (%)
-              </p>
+              <p className="eyebrow">Commission rate (%)</p>
               <input
                 type="number"
                 step="0.05"
                 value={draft.commissionPct}
                 onChange={(e) => setDraft({ ...draft, commissionPct: Number(e.target.value) })}
-                className="mt-1.5 w-full h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none"
+                className="mt-1.5 w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none numeric"
               />
             </div>
             <div>
-              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted">
-                Payout schedule
-              </p>
+              <p className="eyebrow">Payout schedule</p>
               <select
                 value={draft.payoutSchedule}
                 onChange={(e) =>
                   setDraft({ ...draft, payoutSchedule: e.target.value as 'T+1' | 'T+2' | 'Weekly' })
                 }
-                className="mt-1.5 w-full h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none"
+                className="mt-1.5 w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none"
               >
                 <option value="T+1">T+1 (next business day)</option>
                 <option value="T+2">T+2</option>
@@ -1684,19 +1770,17 @@ function SettingsTab({
               </select>
             </div>
             <div className="md:col-span-2">
-              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-fg-muted">
-                Operator notes
-              </p>
+              <p className="eyebrow">Operator notes</p>
               <textarea
                 rows={3}
                 value={draft.notes}
                 onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
                 placeholder="Internal-only notes about this partner…"
-                className="mt-1.5 w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px] outline-none focus:border-border-strong"
+                className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 text-[13px] outline-none focus:border-soft"
               />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-border flex justify-end gap-2">
+          <div className="mt-4 pt-3 border-t border-line2 flex justify-end gap-2">
             <Button
               size="sm"
               variant="secondary"
@@ -1719,19 +1803,19 @@ function SettingsTab({
               )}
             </Button>
           </div>
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
 
-      <Card className="border-danger/30">
-        <CardHeader
-          title={<span className="text-danger">Danger zone</span>}
+      <Panel>
+        <PanelHeader
+          title="Danger zone"
           description="Irreversible actions for this partner — requires Master role + audit log entry."
         />
-        <CardBody>
+        <PanelBody>
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="text-[13px] font-semibold text-fg">Delete partner</p>
-              <p className="text-[12px] text-fg-muted">
+              <p className="text-[13px] font-semibold text-ink">Delete partner</p>
+              <p className="text-[12px] text-muted">
                 Removes partner profile, archives users, soft-deletes applications. Payout history
                 retained for 7 years per AU record-keeping rules.
               </p>
@@ -1740,13 +1824,13 @@ function SettingsTab({
               Delete partner…
             </Button>
           </div>
-        </CardBody>
-      </Card>
+        </PanelBody>
+      </Panel>
 
       {showDelete && (
         <Modal open onClose={() => setShowDelete(false)} size="sm" title="Delete partner?">
-          <p className="text-[13px] text-fg-secondary">
-            Type <span className="font-mono font-bold text-danger">{partnerId}</span> to confirm
+          <p className="text-[13px] text-ink2">
+            Type <span className="font-mono font-bold text-ink">{partnerId}</span> to confirm
             deletion. This action is logged to the master audit trail and cannot be undone from the
             UI.
           </p>
@@ -1780,9 +1864,9 @@ function ConfirmDelete({
         value={v}
         onChange={(e) => setV(e.target.value)}
         placeholder={partnerId}
-        className="w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] font-mono outline-none focus:border-danger"
+        className="w-full h-10 rounded-md border border-line bg-surface px-3 text-[13px] font-mono outline-none focus:border-ink"
       />
-      <div className="flex justify-end gap-2 pt-4 border-t border-border mt-4">
+      <div className="flex justify-end gap-2 pt-4 border-t border-line2 mt-4">
         <Button size="sm" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
@@ -1797,36 +1881,6 @@ function ConfirmDelete({
 /* ----------------------------------------------------------------------- */
 /*  Shared helpers                                                          */
 /* ----------------------------------------------------------------------- */
-
-function StatTile({
-  label,
-  value,
-  hint,
-  tone = 'neutral',
-}: {
-  label: string;
-  value: React.ReactNode;
-  hint?: string;
-  tone?: StatusTone;
-}) {
-  const accent =
-    tone === 'success'
-      ? 'text-success'
-      : tone === 'danger'
-        ? 'text-danger'
-        : tone === 'warning'
-          ? 'text-warning'
-          : 'text-fg';
-  return (
-    <div className="rounded-xl border border-border bg-bg-elevated px-4 py-3">
-      <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted">{label}</p>
-      <p className={`mt-1.5 text-[20px] font-bold tracking-tight leading-none ${accent}`}>
-        {value}
-      </p>
-      {hint && <p className="text-[10px] text-fg-muted mt-1.5">{hint}</p>}
-    </div>
-  );
-}
 
 function formatRelative(iso: string): string {
   if (!iso || iso === '—') return '—';
@@ -1849,7 +1903,7 @@ function Toast({ message }: { message: string }) {
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-lg border border-border bg-fg text-white px-4 py-2 text-[12px] shadow-lg flex items-center gap-2"
+      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-ink text-white px-4 py-2 text-[12px] shadow-lg flex items-center gap-2"
     >
       <CheckIcon size={14} aria-hidden />
       {message}

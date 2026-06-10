@@ -1,0 +1,89 @@
+/**
+ * A&E Solutions Intelligence reference theme — partner-portal scope ONLY.
+ *
+ * Imported from app/_shell.tsx so it cascades AFTER the shared
+ * @eazepay/ui globals (which other apps keep unchanged). Two jobs:
+ *
+ *   1. Re-point the shared CSS variables at the A&E palette so every
+ *      existing token class (bg-bg, text-fg, border-border, …) lands on
+ *      paper / ink / line without touching libs/ui.
+ *   2. Provide the A&E component classes (.card hairline ring, .eyebrow,
+ *      .numeric, score bars, thin scrollbars) copied verbatim from the
+ *      reference implementation.
+ *
+ * Palette (strict): paper #F7F8FA · surface #FFFFFF · ink #0F172A ·
+ * ink2 #1E293B · muted #475569 · soft #94A3B8 · line #E2E8F0 ·
+ * line2 #EEF1F5 · accent #3B82F6 (links / bars / series only).
+ */
+
+html:root,
+html[data-theme='light'] {
+  --bg: 247 248 250; /* paper */
+  --fg: 15 23 42; /* ink */
+  --fg-secondary: 30 41 59; /* ink2 */
+  --fg-muted: 71 85 105; /* muted #475569 — ~7.6:1 on paper, AA+ */
+  --border: 226 232 240; /* line */
+  --border-focus: 15 23 42; /* ink focus ring */
+  --accent: 15 23 42; /* navy fills — primary buttons, active tab underline */
+  --accent-strong: 30 41 59;
+}
+
+/* Surfaces — hairline ring instead of a drop shadow (A&E .card). */
+.card {
+  background: #ffffff;
+  border-radius: 0.75rem;
+  box-shadow:
+    0 1px 0 rgba(15, 23, 42, 0.04),
+    0 0 0 1px rgba(15, 23, 42, 0.05);
+}
+
+/* Eyebrow labels — 10px uppercase, tracked, muted. */
+.eyebrow {
+  font-size: 10px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #475569;
+  font-weight: 500;
+}
+
+/* Tabular numerics — used on every metric / money / time value. */
+.numeric {
+  font-feature-settings:
+    'tnum' 1,
+    'cv11' 1,
+    'ss01' 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mini score bar — 6px accent fill on a line2 track. */
+.bar-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #eef1f5;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: #3b82f6;
+}
+
+/* Thin scrollbars per the reference (overrides the shared 10px ones). */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #e2e8f0;
+  border-radius: 4px;
+  border: 0;
+  background-clip: border-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #cbd5e1;
+  background-clip: border-box;
+}
+::-webkit-scrollbar-track {
+  background: #f7f8fa;
+}

@@ -3,8 +3,8 @@ import type { ReactNode } from 'react';
 import { useState, useRef, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import './ae-theme.css';
 import {
-  AppShell,
   Button,
   StatusPill,
   HomeIcon,
@@ -35,9 +35,11 @@ import {
   CardIcon,
   StoreIcon,
   RobotIcon,
+  SearchIcon,
+  MenuIcon,
+  XIcon,
   Avatar,
   AvatarFallback,
-  AvatarImage,
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
@@ -45,6 +47,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   type NavGroup,
+  type NavItem,
 } from '@eazepay/ui/web';
 import { BRAND_ORDER, BRANDS, type BrandCode } from '@eazepay/shared-types';
 import { partnerOrg } from '../lib/mock-data';
@@ -64,20 +67,6 @@ function notificationRecipientForBrand(brand: BrandCode): string {
   const partner = MASTER_PARTNERS_ROSTER.find((p) => p.product.toLowerCase() === brandName);
   return partner?.id ?? `partner_${brand}`;
 }
-
-const NextLink = ({
-  href,
-  className,
-  children,
-}: {
-  href: string;
-  className?: string;
-  children: ReactNode;
-}) => (
-  <Link href={href} className={className}>
-    {children}
-  </Link>
-);
 
 /**
  * Master Command Centre menu — restructured into clear sections so an
@@ -312,7 +301,7 @@ const verticalGroups = (brand: BrandCode): NavGroup[] => {
   ];
 };
 
-/** Routes that render their own full-page chrome (no AppShell sidebar). */
+/** Routes that render their own full-page chrome (no shell sidebar). */
 const NAKED_ROUTES = [
   '/sign-in',
   '/welcome',
@@ -338,9 +327,19 @@ const brandFromPath = (pathname: string): BrandCode | null => {
   return found ?? null;
 };
 
+/** Shared sign-out: server-side cookie teardown, then back to sign-in. */
+async function signOutAndRedirect(push: (href: string) => void): Promise<void> {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+  } catch {
+    /* network error is non-fatal — proceed with client-side teardown */
+  } finally {
+    push('/sign-in');
+  }
+}
+
 function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
   const [open, setOpen] = useState(false);
-  const router = useRouter();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -352,42 +351,41 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
   }, []);
 
   const label = activeBrand ? BRANDS[activeBrand].name : 'Master · all products';
-  // Mono palette inside the portal — no brand colours leaking into chrome.
-  const labelColor = 'rgb(var(--accent))';
+  // Mono chrome — the only colour in the switcher is the A&E light-blue
+  // dot (decorative mark, never a value).
+  const labelColor = '#3B82F6';
 
   return (
     <div className="relative" ref={ref}>
       <button
         onClick={() => setOpen((v) => !v)}
-        className="h-9 rounded-md border border-border bg-bg-elevated px-3 text-[13px] font-medium flex items-center gap-2 hover:border-border-strong"
+        className="h-9 rounded-md border border-line2 bg-surface px-3 text-[13px] font-medium text-ink2 flex items-center gap-2 transition hover:bg-paper hover:border-line"
       >
         <span className="size-2 rounded-full" style={{ background: labelColor }} />
         {label}
-        <ChevronDownIcon size={14} className="text-fg-muted" />
+        <ChevronDownIcon size={14} className="text-soft" />
       </button>
       {open && (
-        <div className="absolute right-0 top-11 z-20 w-72 rounded-lg border border-border bg-surface shadow-lg overflow-hidden">
+        <div className="absolute right-0 top-11 z-20 w-72 rounded-lg border border-line bg-surface shadow-lg overflow-hidden">
           <Link
             href="/"
             onClick={() => setOpen(false)}
-            className={`block px-3 py-2.5 text-[13px] hover:bg-bg-muted flex items-start gap-2 ${activeBrand === null ? 'bg-bg-muted' : ''}`}
+            className={`block px-3 py-2.5 text-[13px] hover:bg-paper flex items-start gap-2 ${activeBrand === null ? 'bg-paper' : ''}`}
           >
             <span
               className="size-2 rounded-full mt-1.5 shrink-0"
-              style={{ background: 'rgb(var(--accent))' }}
+              style={{ background: labelColor }}
             />
             <span className="flex-1">
-              <span className="block font-semibold">Master · all products</span>
-              <span className="block text-[11px] text-fg-muted leading-snug">
+              <span className="block font-semibold text-ink">Master · all products</span>
+              <span className="block text-[11px] text-muted leading-snug">
                 Cross-vertical command centre
               </span>
             </span>
-            {activeBrand === null && (
-              <span className="text-[11px] text-fg-muted mt-1.5">Active</span>
-            )}
+            {activeBrand === null && <span className="text-[11px] text-soft mt-1.5">Active</span>}
           </Link>
-          <div className="h-px bg-border" />
-          <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wider text-fg-muted font-semibold">
+          <div className="h-px bg-line2" />
+          <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-[0.12em] text-soft font-semibold">
             Vertical portals
           </div>
           {BRAND_ORDER.filter((b) => b !== 'direct').map((code) => {
@@ -398,22 +396,22 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
                 key={code}
                 href={`/v/${b.slug}`}
                 onClick={() => setOpen(false)}
-                className={`block px-3 py-2 text-[13px] hover:bg-bg-muted flex items-start gap-2 ${isActive ? 'bg-bg-muted' : ''}`}
+                className={`block px-3 py-2 text-[13px] hover:bg-paper flex items-start gap-2 ${isActive ? 'bg-paper' : ''}`}
               >
                 <span
                   className="size-2 rounded-full mt-1.5 shrink-0"
-                  style={{ background: 'rgb(var(--accent))' }}
+                  style={{ background: labelColor }}
                 />
                 <span className="flex-1">
-                  <span className="block font-medium">{b.name}</span>
-                  <span className="block text-[11px] text-fg-muted leading-snug">
+                  <span className="block font-medium text-ink">{b.name}</span>
+                  <span className="block text-[11px] text-muted leading-snug">
                     {b.verticals.slice(0, 3).join(' · ')}
                   </span>
                 </span>
                 {isActive ? (
-                  <span className="text-[11px] text-fg-muted mt-1.5">Active</span>
+                  <span className="text-[11px] text-soft mt-1.5">Active</span>
                 ) : (
-                  <ArrowRightIcon size={12} className="text-fg-muted mt-1.5" />
+                  <ArrowRightIcon size={12} className="text-soft mt-1.5" />
                 )}
               </Link>
             );
@@ -426,16 +424,6 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
 
 function UserMenu({ activeBrand }: { activeBrand: BrandCode | null }) {
   const router = useRouter();
-
-  const signOut = async () => {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-    } catch {
-      /* network error is non-fatal — proceed with client-side teardown */
-    } finally {
-      router.push('/sign-in');
-    }
-  };
 
   // Per-brand account chrome: every link stays inside /v/<brand>/. The
   // master operator's /admin/team, /audit, /security, /help are walled
@@ -453,17 +441,18 @@ function UserMenu({ activeBrand }: { activeBrand: BrandCode | null }) {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex items-center gap-2 pl-3 border-l border-border rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg-elevated"
+          className="flex items-center gap-2 pl-3 border-l border-line2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           aria-label="Open user menu"
         >
+          {/* Navy initials circle — the A&E avatar treatment. */}
           <Avatar size={28}>
-            <AvatarFallback>EA</AvatarFallback>
+            <AvatarFallback className="bg-ink text-white">EA</AvatarFallback>
           </Avatar>
           <div className="hidden md:block leading-tight text-left">
-            <div className="text-[12px] font-medium">EAZE Admin</div>
-            <div className="text-[11px] text-fg-muted">admin@eaze.test</div>
+            <div className="text-[12px] font-medium text-ink">EAZE Admin</div>
+            <div className="text-[11px] text-muted">admin@eaze.test</div>
           </div>
-          <ChevronDownIcon size={12} className="text-fg-muted" />
+          <ChevronDownIcon size={12} className="text-soft" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
@@ -485,7 +474,7 @@ function UserMenu({ activeBrand }: { activeBrand: BrandCode | null }) {
           <DocIcon size={14} /> Help & support
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="danger" onSelect={signOut}>
+        <DropdownMenuItem variant="danger" onSelect={() => signOutAndRedirect(router.push)}>
           <RouteIcon size={14} /> Sign out
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -521,8 +510,130 @@ function assertNoMasterLeaks(groups: NavGroup[], brandSlug: string): void {
   }
 }
 
+/* ------------------------------------------------------------------------ */
+/*  A&E shell frame — white sidebar, navy active pill, slim white topbar.    */
+/*  Replaces the shared dark AppShell for this app only (libs/ui untouched   */
+/*  — the dark shell is hardcoded to bg-sidebar/white-alpha classes and      */
+/*  can't be re-themed to the A&E white sidebar via tokens).                 */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Pick the single nav href that should highlight for a given path —
+ * the LONGEST href that matches exactly or as a parent prefix. Stops
+ * two sibling items like `/lender-marketplace` and `/lender-marketplace/
+ * access` from both lighting up. (Same logic the shared AppShell uses.)
+ */
+function pickActiveHref(items: NavItem[], path: string): string | null {
+  let bestHref: string | null = null;
+  let bestLen = -1;
+  for (const it of items) {
+    const matches = path === it.href || (it.href !== '/' && path.startsWith(it.href + '/'));
+    if (matches && it.href.length > bestLen) {
+      bestHref = it.href;
+      bestLen = it.href.length;
+    }
+  }
+  return bestHref;
+}
+
+function AeNavGroup({ group, activePath }: { group: NavGroup; activePath: string }) {
+  const [open, setOpen] = useState(true);
+  const winningHref = pickActiveHref(group.items, activePath);
+  const groupId = group.label
+    ? `nav-group-${group.label.replace(/\s+/g, '-').toLowerCase()}`
+    : undefined;
+  return (
+    <div>
+      {group.label && (
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-controls={groupId}
+          className="w-full px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-soft hover:text-muted flex items-center justify-between"
+        >
+          <span>{group.label}</span>
+          <ChevronDownIcon
+            size={9}
+            className={`transition-transform opacity-60 ${open ? '' : '-rotate-90'}`}
+            aria-hidden
+          />
+        </button>
+      )}
+      {open && (
+        <div id={groupId} className="flex flex-col gap-0.5">
+          {group.items.map((item) => {
+            const active = winningHref === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-[13px] tracking-tight transition ${
+                  active
+                    ? 'bg-ink text-white font-medium shadow-sm'
+                    : 'text-ink2 font-normal hover:bg-paper'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  {item.icon && (
+                    <span
+                      className={`w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 ${active ? 'text-white' : 'text-soft'}`}
+                      aria-hidden
+                    >
+                      {item.icon}
+                    </span>
+                  )}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge != null && (
+                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-ink text-white text-[9px] font-bold flex items-center justify-center">
+                    {item.badge}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "as of <date>" — mount-gated so server/client timezone drift never
+ *  causes a hydration mismatch. */
+function AsOfDate() {
+  const [date, setDate] = useState<string | null>(null);
+  useEffect(() => {
+    setDate(
+      new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+    );
+  }, []);
+  if (!date) return null;
+  return <span className="numeric hidden text-[11px] text-muted xl:inline">as of {date}</span>;
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || '/';
+  const router = useRouter();
+  // Mobile drawer state — closed by default, closes on route change.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [pathname]);
+  // Lock body scroll while the drawer is open; Escape closes it.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [drawerOpen]);
+
   if (NAKED_ROUTES.some((r) => pathname === r || pathname.startsWith(r + '/'))) {
     return <>{children}</>;
   }
@@ -530,84 +641,171 @@ export function Shell({ children }: { children: ReactNode }) {
   const activeBrand = brandFromPath(pathname);
   const groups = activeBrand ? verticalGroups(activeBrand) : masterGroups;
   if (activeBrand) assertNoMasterLeaks(groups, BRANDS[activeBrand].slug);
-  // Sidebar wordmark + subtitle:
-  //   Master view → "EAZE" · "Operating System" (the operating system
-  //                  every partner portal connects to)
-  //   Brand view  → "Eaze" · "Partner Portal"   (softer mixed-case
-  //                  mark for the per-brand merchant; brand identity
-  //                  comes through via the env-label pill in the top
-  //                  bar, so the wordmark stays consistent across
-  //                  all three vertical portals)
-  const wordmark = activeBrand ? 'Eaze' : 'EAZE';
+  // Brand block: "EazePay" wordmark over a small tracked-uppercase
+  // product line — the A&E "A&E Solutions / INTELLIGENCE" treatment.
+  // Master → OPERATING SYSTEM · brand portals → PARTNER PORTAL (brand
+  // identity comes through the topbar context chip).
   const product = activeBrand ? 'Partner Portal' : 'Operating System';
-  const envLabel: { label: string; tone: 'live' } = activeBrand
-    ? { label: `${BRANDS[activeBrand].name} · Live`, tone: 'live' }
-    : { label: 'Live · Master', tone: 'live' };
+  const contextTitle = activeBrand ? BRANDS[activeBrand].name : 'EazePay Operating System';
+  const envChip = activeBrand ? `${BRANDS[activeBrand].name} · Live` : 'Live · Master';
+  const searchPlaceholder = activeBrand
+    ? `Search ${BRANDS[activeBrand].name} applications, partners…`
+    : 'Search partners, applications, merchants…';
+
+  const sidebarContents = (
+    <>
+      <Link href={activeBrand ? `/v/${BRANDS[activeBrand].slug}` : '/'} className="block px-3 mb-7">
+        <p className="text-[17px] font-semibold tracking-tight text-ink leading-none">EazePay</p>
+        <p className="text-blue-500 text-[10px] font-semibold uppercase tracking-[0.18em] mt-1.5">
+          {product}
+        </p>
+      </Link>
+      <nav className="flex-1 overflow-y-auto flex flex-col gap-5" aria-label="Primary">
+        {groups.map((g, gi) => (
+          <AeNavGroup key={g.label ?? gi} group={g} activePath={pathname} />
+        ))}
+      </nav>
+      <div className="mt-auto px-3 pt-4 border-t border-line2 text-[10px] text-soft space-y-1">
+        <p className="font-semibold uppercase tracking-[0.12em] text-muted truncate">
+          {partnerOrg.displayName}
+        </p>
+        <p className="leading-snug">
+          {activeBrand
+            ? `${BRANDS[activeBrand].name} merchant · ${partnerOrg.liveStates} live states`
+            : `${partnerOrg.tier} · ${partnerOrg.liveStates} live states`}
+        </p>
+        <p>
+          Member since{' '}
+          {new Date(partnerOrg.joinedAt).toLocaleDateString('en-US', {
+            month: 'short',
+            year: 'numeric',
+          })}
+        </p>
+      </div>
+    </>
+  );
 
   return (
-    <AppShell
-      wordmark={wordmark}
-      product={product}
-      activePath={pathname}
-      groups={groups}
-      envLabel={envLabel}
-      LinkComponent={NextLink}
-      searchPlaceholder={
-        activeBrand
-          ? `Search ${BRANDS[activeBrand].name} applications, partners…`
-          : 'Search partners, applications, merchants…'
-      }
-      topRight={
-        <div className="flex items-center gap-3">
-          {/* Master-operator chrome — only shown on the master surface (no activeBrand).
-              When a merchant is signed in under a specific brand they see a clean
-              brand-scoped portal: no cross-brand switcher, no "Vertical view" badge. */}
-          {!activeBrand && (
-            <>
-              <BrandSwitcher activeBrand={activeBrand} />
-              <StatusPill tone="success" dot>
+    <div className="flex h-screen overflow-hidden bg-bg">
+      {/* Skip-to-main link — first tab stop, jumps past sidebar + topbar. */}
+      <a href="#main-content" className="skip-to-main">
+        Skip to main content
+      </a>
+
+      {/* Persistent sidebar — white surface, navy active pill (A&E). */}
+      <aside
+        aria-label="Primary navigation"
+        className="fixed inset-y-0 left-0 z-30 hidden lg:flex w-64 shrink-0 flex-col bg-surface border-r border-line2 px-3 py-6"
+      >
+        {sidebarContents}
+      </aside>
+
+      {/* Mobile drawer — slides in from the left under `lg`. */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-40 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Primary navigation"
+        >
+          <button
+            type="button"
+            aria-label="Close navigation"
+            className="absolute inset-0 bg-ink/40 backdrop-blur-sm"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <div className="relative h-full w-64 max-w-[80vw] flex flex-col bg-surface border-r border-line2 px-3 py-6 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close navigation"
+              className="absolute top-3 right-3 inline-flex items-center justify-center h-9 w-9 rounded-md text-muted hover:text-ink hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+            >
+              <XIcon size={16} />
+            </button>
+            {sidebarContents}
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 lg:ml-64 flex flex-col min-h-screen min-w-0">
+        {/* Slim white topbar — context left, search + as-of + identity right. */}
+        <header className="h-14 border-b border-line2 bg-surface/95 backdrop-blur flex items-center px-4 sm:px-6 gap-2 sm:gap-3 sticky top-0 z-10">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open navigation"
+            aria-expanded={drawerOpen}
+            className="lg:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] -ml-2 rounded-md text-muted hover:text-ink hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+          >
+            <MenuIcon size={18} />
+          </button>
+
+          {/* App context — page/brand name + chips (A&E "USD base" pattern). */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="hidden md:inline text-sm font-semibold tracking-tight text-ink truncate">
+              {contextTitle}
+            </span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 text-blue-500 text-[11px] font-medium tracking-tight whitespace-nowrap">
+              {envChip}
+            </span>
+            {!activeBrand && (
+              <StatusPill tone="success" dot className="hidden xl:inline-flex">
                 3 partners awaiting approval
               </StatusPill>
-            </>
-          )}
-          {/* Notification bell — scope = 'master' on operator
-              surfaces, partner merchantId on per-brand. Master sees
-              a mirror of every notification dispatched from the
-              billing send composer; partner sees only their own. */}
-          <NotificationBell
-            recipient={activeBrand ? notificationRecipientForBrand(activeBrand) : 'master'}
-          />
-          <Button size="sm" variant="ghost">
-            Help
-          </Button>
-          <UserMenu activeBrand={activeBrand} />
-        </div>
-      }
-      sidebarFooter={
-        <div className="space-y-2">
-          <div className="text-[11px] font-semibold text-fg-secondary uppercase tracking-wider">
-            {partnerOrg.displayName}
+            )}
           </div>
-          <div className="leading-snug">
-            {activeBrand
-              ? `${BRANDS[activeBrand].name} merchant · ${partnerOrg.liveStates} live states`
-              : `${partnerOrg.tier} · ${partnerOrg.liveStates} live states`}
+
+          {/* Search — center-right with ⌘K hint. */}
+          <div className="flex-1 flex justify-end min-w-0">
+            <label className="flex w-full max-w-md items-center gap-2 rounded-lg border border-line2 bg-paper px-2.5 h-8 text-[12px] text-muted focus-within:bg-surface focus-within:border-line transition-colors">
+              <SearchIcon size={13} />
+              <span className="sr-only">Search</span>
+              <input
+                placeholder={searchPlaceholder}
+                className="bg-transparent outline-none w-full placeholder:text-soft text-ink"
+                aria-label={searchPlaceholder}
+              />
+              <kbd className="text-[10px] font-mono text-soft border border-line2 rounded px-1.5 py-0.5 bg-surface hidden sm:inline">
+                ⌘K
+              </kbd>
+            </label>
           </div>
-          <div className="text-[11px] text-fg-muted">
-            Member since{' '}
-            {new Date(partnerOrg.joinedAt).toLocaleDateString('en-US', {
-              month: 'short',
-              year: 'numeric',
-            })}
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <AsOfDate />
+            {!activeBrand && <BrandSwitcher activeBrand={activeBrand} />}
+            {/* Notification bell — scope = 'master' on operator surfaces,
+                partner merchantId on per-brand. */}
+            <NotificationBell
+              recipient={activeBrand ? notificationRecipientForBrand(activeBrand) : 'master'}
+            />
+            <Button size="sm" variant="ghost">
+              Help
+            </Button>
+            <UserMenu activeBrand={activeBrand} />
+            <button
+              type="button"
+              onClick={() => signOutAndRedirect(router.push)}
+              className="hidden sm:inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-line2 text-ink2 transition hover:bg-paper hover:border-blue-500"
+            >
+              Sign out
+            </button>
           </div>
-        </div>
-      }
-    >
-      {/* Live Activity strip — master operator only. Streams every
-          fleet event in real-time. Hidden on per-brand surfaces so
-          merchants never see other tenants. */}
-      {!activeBrand && <LiveActivityStrip />}
-      {children}
-    </AppShell>
+        </header>
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-auto px-4 sm:px-6 py-5 min-w-0 bg-bg"
+        >
+          {/* Live Activity strip — master operator only. Streams every
+              fleet event in real-time. Hidden on per-brand surfaces so
+              merchants never see other tenants. */}
+          {!activeBrand && <LiveActivityStrip />}
+          {children}
+        </main>
+      </div>
+    </div>
   );
 }
