@@ -109,6 +109,10 @@ const masterGroups: NavGroup[] = [
       { href: '/control-panel', label: 'Control Panel', icon: <SettingsIcon /> },
       { href: '/reports', label: 'Reports', icon: <ChartIcon /> },
       { href: '/insights', label: 'Insights', icon: <SparkIcon /> },
+      // Client Data — enriched per-applicant profiles (Highsale enrichment
+      // view). Sits after Insights: the donut deep-links a credit-band
+      // cohort straight into /clients?band=.
+      { href: '/clients', label: 'Client Data', icon: <UsersIcon /> },
     ],
   },
   {

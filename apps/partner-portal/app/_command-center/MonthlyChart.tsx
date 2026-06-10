@@ -18,22 +18,28 @@ import { useState } from 'react';
  *   - Empty months stay INERT: no bar, no tooltip, no fabricated value — a
  *     hairline dashed baseline tick only.
  *
- * Palette: bars are LIGHT GREY (Brodie's reference note — "blue is a bit too
- * much, use light grey"): slate-200 (#E2E8F0) resting, a touch darker
- * (slate-300 / #CBD5E1) on hover. Tooltip is a hairline card, tabular
- * numerics, navy text. No blue, no green/red here (that's KPI-deltas only).
+ * Palette (Brodie's reference rework #1 — "fuller, darker grey, light up on
+ * hover"): bars rest at a SUBSTANTIAL slate-300 (#CBD5E1) so a full 12-month
+ * series reads as a solid, alive chart rather than two faint ticks. On hover /
+ * focus a bar LIGHTS UP to the light-blue accent (#3B82F6) with a smooth
+ * colour transition, and surfaces the A&E value tooltip. No green/red here
+ * (that's KPI-deltas only).
  *
  * The axis is a FULL trailing-12-months span (server-built, ending the current
- * month), so every chart shows 12 columns even when a month has zero records —
- * those render a hairline baseline tick, never a fabricated bar.
+ * month). Most months are now backfilled with SANCTIONED sample history (see
+ * page.tsx) so the chart is full; any genuinely empty month still renders a
+ * hairline baseline tick, never a fabricated bar. The panel footer carries an
+ * honest "sample history" note when sample months are present.
  */
 
 export interface MonthPoint {
   ym: string; // "2026-05"
   label: string; // "May 2026"
   short: string; // "May"
-  /** Whether this month has ANY application records (drives clickable + tooltip). */
+  /** Whether this month has ANY value (real OR sample) — drives clickable + tooltip. */
   populated: boolean;
+  /** TRUE when this month's figure is sanctioned sample history, not live. */
+  sample: boolean;
   /** Bar height in px (0 for empty months) — pre-computed server-side. */
   heightPx: number;
   /** Short on-bar value label, e.g. "12" or "$22K". */
@@ -45,9 +51,12 @@ export interface MonthPoint {
 export function MonthlyChart({
   points,
   metricNote,
+  sampleNote,
 }: {
   points: MonthPoint[];
   metricNote: string;
+  /** Honest "earliest N months are sample" footer line, or '' when all live. */
+  sampleNote?: string;
 }) {
   const [active, setActive] = useState<string | null>(null);
   const chartH = 168;
@@ -57,17 +66,22 @@ export function MonthlyChart({
       <div className="relative flex items-end gap-2" style={{ height: chartH }} role="list">
         {points.map((p) => {
           const isActive = active === p.ym;
+          /* Only REAL months drill through — sample months have no records to
+             open, so they show the bar + tooltip but aren't clickable. */
+          const clickable = p.populated && !p.sample;
           const barInner = (
             <>
               <span
-                className={`numeric text-[10px] leading-none ${p.populated ? 'text-ink2' : 'text-soft/60'}`}
+                className={`numeric text-[10px] leading-none transition-colors ${
+                  !p.populated ? 'text-soft/60' : isActive ? 'text-blue-600' : 'text-ink2'
+                }`}
               >
                 {p.populated ? p.valueShort : ''}
               </span>
               {p.populated ? (
                 <span
-                  className={`w-full rounded-t-sm transition-colors ${
-                    isActive ? 'bg-slate-300' : 'bg-slate-200'
+                  className={`w-full rounded-t-sm transition-colors duration-150 ${
+                    isActive ? 'bg-blue-500' : 'bg-slate-300'
                   }`}
                   style={{ height: Math.max(p.heightPx, 3) }}
                 />
@@ -97,7 +111,7 @@ export function MonthlyChart({
                 </div>
               )}
 
-              {p.populated ? (
+              {clickable ? (
                 <Link
                   href={`/applications?month=${p.ym}`}
                   title={`${p.tooltip} — open ${p.label} applications`}
@@ -111,7 +125,12 @@ export function MonthlyChart({
               ) : (
                 <div
                   className="flex flex-col items-center justify-end gap-1 w-full h-full"
-                  aria-label={`${p.label}: no records`}
+                  aria-label={
+                    p.populated ? `${p.tooltip}` : `${p.label}: no records`
+                  }
+                  tabIndex={p.populated ? 0 : undefined}
+                  onFocus={() => p.populated && setActive(p.ym)}
+                  onBlur={() => setActive((cur) => (cur === p.ym ? null : cur))}
                 >
                   {barInner}
                 </div>
@@ -133,9 +152,15 @@ export function MonthlyChart({
       </div>
 
       <p className="mt-2 text-[10.5px] text-soft">
-        {metricNote} · hover a month for its exact value · click to open its applications · empty
-        months carry no records.
+        {metricNote} · hover a month for its exact value · click a live month to open its
+        applications · empty months carry no records.
       </p>
+      {sampleNote && (
+        <p className="mt-1 text-[10.5px] text-soft/80">
+          <span aria-hidden>◦ </span>
+          {sampleNote}
+        </p>
+      )}
     </div>
   );
 }

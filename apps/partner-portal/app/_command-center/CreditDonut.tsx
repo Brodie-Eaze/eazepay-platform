@@ -1,32 +1,30 @@
 'use client';
 
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 
 /**
- * Credit Insights donut — CLIENT component (Brodie ask #2: rebuild the donut
- * REAL, with hover-%).
+ * Credit Insights donut — CLIENT component. The server page derives a real
+ * FICO-band distribution from applications[].fico and passes the segments in;
+ * this component hardcodes NOTHING about the distribution.
  *
- * The rebuild removed the old donut because it was fabricated (center "35"
- * while a legend summed to 44). This brings it back done right: the server
- * page derives a real FICO-band distribution from applications[].fico and
- * passes the segments in here. Hovering a colored segment surfaces that
- * band's % and count. Brodie's intent: "that circle should change daily
- * based on the credit actually being checked through the application flows."
- * The segments are 100% data-driven — this component hardcodes NOTHING about
- * the distribution.
+ * INTERACTION (Brodie's reference rework #3 — "instead of hovering I want to
+ * CLICK Prime / Subprime / etc and it redirects me to a separate page"): each
+ * band is now a LINK to /clients?band=<slug> — both the ARC segment AND its
+ * legend row navigate there. The legend rows are real <Link>s (keyboard-native,
+ * semantic). The SVG arcs aren't valid <a> children, so they navigate via the
+ * router with role="link", tabIndex, aria-label and Enter/Space handling — fully
+ * keyboard-reachable. Hover still gives the restrained highlight + cursor-pointer
+ * so the click affordance reads. The /clients page (built by another agent)
+ * receives ?band= and shows that band's clients.
  *
- * Honest-empty: if there are no scored applications, the server passes an
- * empty segment list and this renders "No credit data yet" instead of a ring.
+ * Honest-empty: if there are no scored applications, the server passes an empty
+ * segment list and this renders "No credit data yet" instead of a ring.
  *
- * Palette: navy → light-blue ramp ONLY (no green/red, no rainbow). Highest
- * band (760+) is the lightest blue, lowest band (<620) is navy — the strong
- * end of the same ramp.
- *
- * SIZE + HOVER (Brodie's reference notes): the donut is COMPACT so it sits in
- * a corner of its panel beside the approval-trend line — not stretched full
- * width. Hover is RESTRAINED: a gentle segment highlight (a hair of extra
- * stroke + the rest dimmed) and a QUIET center % readout — NO dramatic
- * arc-thickening, no jumpy center swap.
+ * Palette: navy → light-blue ramp ONLY (no green/red, no rainbow). Highest band
+ * (760+) is the lightest blue, lowest band (<620) is navy. Compact geometry so
+ * it sits in a corner beside the approval-trend line.
  */
 
 export interface DonutSegment {
@@ -39,6 +37,8 @@ export interface DonutSegment {
   fraction: number;
   /** Stroke color from the A&E navy→light-blue ramp. */
   color: string;
+  /** Destination for the band → its clients (e.g. "/clients?band=prime"). */
+  href: string;
 }
 
 /* Compact geometry — the donut sits in a corner, not stretched. */
@@ -55,6 +55,7 @@ export function CreditDonut({
   segments: DonutSegment[];
   total: number;
 }) {
+  const router = useRouter();
   const [active, setActive] = useState<string | null>(null);
 
   if (total === 0 || segments.length === 0) {
@@ -102,6 +103,7 @@ export function CreditDonut({
             cursor += len;
             const isActive = active === s.key;
             const dim = active !== null && !isActive;
+            const pct = Math.round(s.fraction * 100);
             return (
               <circle
                 key={s.key}
@@ -116,10 +118,22 @@ export function CreditDonut({
                 strokeOpacity={dim ? 0.45 : 1}
                 strokeDasharray={`${Math.max(len - 1, 0)} ${CIRC}`}
                 strokeDashoffset={-offset}
-                className="cursor-pointer transition-[stroke-opacity,stroke-width] duration-150"
+                className="cursor-pointer transition-[stroke-opacity,stroke-width] duration-150 focus:outline-none"
+                /* CLICK-to-navigate (Brodie ask #3). SVG arcs can't be <a>
+                   children, so route imperatively but stay keyboard-reachable. */
+                role="link"
+                tabIndex={0}
+                aria-label={`${s.label}: ${pct} percent, ${s.count} ${s.count === 1 ? 'application' : 'applications'}. Open these clients.`}
                 onMouseEnter={() => setActive(s.key)}
-                role="img"
-                aria-label={`${s.label}: ${Math.round(s.fraction * 100)} percent, ${s.count} applications`}
+                onClick={() => router.push(s.href)}
+                onFocus={() => setActive(s.key)}
+                onBlur={() => setActive((cur) => (cur === s.key ? null : cur))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    router.push(s.href);
+                  }
+                }}
               />
             );
           })}
@@ -136,29 +150,35 @@ export function CreditDonut({
         </div>
       </div>
 
-      {/* Legend — hover a row to drive the same active state as the arcs. */}
-      <ul className="min-w-0 flex-1 space-y-1" role="list">
+      {/* Legend — each row is a real LINK to that band's clients (keyboard-native).
+          Hover drives the same active state as the arcs + a paper highlight. */}
+      <ul className="min-w-0 flex-1 space-y-0.5" role="list">
         {segments.map((s) => {
           const isActive = active === s.key;
           return (
-            <li
-              key={s.key}
-              className={`flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors ${
-                isActive ? 'bg-paper' : ''
-              }`}
-              onMouseEnter={() => setActive(s.key)}
-              onMouseLeave={() => setActive(null)}
-            >
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                style={{ background: s.color }}
-                aria-hidden
-              />
-              <span className="min-w-0 flex-1 truncate text-[12px] text-ink2">{s.label}</span>
-              <span className="numeric text-[12px] font-semibold tabular-nums text-ink">
-                {Math.round(s.fraction * 100)}%
-              </span>
-              <span className="numeric w-8 text-right text-[11px] text-muted">{s.count}</span>
+            <li key={s.key}>
+              <Link
+                href={s.href}
+                aria-label={`${s.label}: ${Math.round(s.fraction * 100)} percent, ${s.count} ${s.count === 1 ? 'application' : 'applications'}. Open these clients.`}
+                className={`flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${
+                  isActive ? 'bg-paper' : 'hover:bg-paper'
+                }`}
+                onMouseEnter={() => setActive(s.key)}
+                onMouseLeave={() => setActive(null)}
+                onFocus={() => setActive(s.key)}
+                onBlur={() => setActive((cur) => (cur === s.key ? null : cur))}
+              >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                  style={{ background: s.color }}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate text-[12px] text-ink2">{s.label}</span>
+                <span className="numeric text-[12px] font-semibold tabular-nums text-ink">
+                  {Math.round(s.fraction * 100)}%
+                </span>
+                <span className="numeric w-8 text-right text-[11px] text-muted">{s.count}</span>
+              </Link>
             </li>
           );
         })}

@@ -136,6 +136,8 @@ interface MonthBucket {
   /* decided/positives for the approval-rate trend line. */
   positives: number;
   decided: number;
+  /** TRUE when this month's figures are SANCTIONED SAMPLE history, not live. */
+  sample: boolean;
 }
 
 function buildTrailing12Axis(): MonthBucket[] {
@@ -152,6 +154,7 @@ function buildTrailing12Axis(): MonthBucket[] {
       fundedCents: 0,
       positives: 0,
       decided: 0,
+      sample: false,
     });
   }
   const byYm = new Map(axis.map((b) => [b.ym, b]));
@@ -170,7 +173,73 @@ function buildTrailing12Axis(): MonthBucket[] {
   return axis;
 }
 
-const monthAxis = buildTrailing12Axis();
+/* ----------------------------------------------------------------------- */
+/*  SANCTIONED sample history (Brodie ask #1 + #2 — "put some mock data in").*/
+/*                                                                          */
+/*  The real records run Apr–May 2026, so the trailing-12 axis would show   */
+/*  ten empty months and two lonely bars. Brodie explicitly asked for a     */
+/*  plausible 12-month history so the charts read like a platform with a    */
+/*  past. This is DETERMINISTIC — NO randomness — so every render is         */
+/*  identical and the footnote can honestly flag it as sample.              */
+/*                                                                          */
+/*  Rules that keep it honest:                                              */
+/*    - REAL months (any live records) are NEVER overwritten — the Apr/May  */
+/*      buckets keep their derived values and stay sample:false.            */
+/*    - Only EMPTY months strictly BEFORE the first real month are filled,  */
+/*      and they are tagged sample:true so the footnote owns up to it.      */
+/*    - The sample ramps UP toward the real volume so the trailing months   */
+/*      (the live ones) sit at the top of a believable growth curve.        */
+/*                                                                          */
+/*  Generation is a fixed cosine-seasonal ramp keyed off the month INDEX    */
+/*  (0..11) — pure arithmetic, reproducible, no Math.random ever.           */
+/* ----------------------------------------------------------------------- */
+
+const SAMPLE_FUNDED_UNIT_CENTS = 1_000_00; // $1,000 per funded "unit" in the sample.
+
+function seasonalFactor(monthIndex0to11: number): number {
+  // Gentle deterministic seasonality: a cosine wave, range ~0.82–1.18.
+  return 1 + 0.18 * Math.cos((monthIndex0to11 / 11) * Math.PI * 2);
+}
+
+function applySampleHistory(axis: MonthBucket[]): MonthBucket[] {
+  const firstRealIdx = axis.findIndex((b) => b.apps > 0);
+  if (firstRealIdx <= 0) return axis; // no real data, or it starts at index 0 — nothing to backfill.
+
+  // Anchor the ramp to the busiest REAL month so the sample sits just below live volume.
+  const realPeakApps = Math.max(...axis.filter((b) => b.apps > 0).map((b) => b.apps));
+  const baseApps = Math.max(6, realPeakApps); // a believable floor if live volume is tiny.
+
+  axis.forEach((b, idx) => {
+    if (b.apps > 0 || idx >= firstRealIdx) return; // never touch real months.
+
+    // Linear ramp 0.45 → 0.95 across the sample span, times a seasonal wobble.
+    const ramp = 0.45 + 0.5 * (idx / Math.max(firstRealIdx, 1));
+    const apps = Math.round(baseApps * ramp * seasonalFactor(idx));
+    // Funded count ~62% of submissions (deterministic), each a fixed unit $.
+    const fundedUnits = Math.round(apps * 0.62);
+    // Approval rate drifts up over the year: 0.71 → 0.86 across the span.
+    const rate = 0.71 + 0.15 * (idx / Math.max(firstRealIdx, 1));
+    const decided = Math.max(1, Math.round(apps * 0.9));
+    const positives = Math.round(decided * rate);
+
+    b.apps = apps;
+    b.fundedCents = fundedUnits * SAMPLE_FUNDED_UNIT_CENTS;
+    b.decided = decided;
+    b.positives = positives;
+    b.sample = true;
+  });
+
+  return axis;
+}
+
+const monthAxis = applySampleHistory(buildTrailing12Axis());
+
+/** Count of months carrying SAMPLE figures — drives the honest footer note. */
+const sampleMonthCount = monthAxis.filter((b) => b.sample).length;
+const sampleNote =
+  sampleMonthCount > 0
+    ? `Earliest ${sampleMonthCount} ${sampleMonthCount === 1 ? 'month is' : 'months are'} sanctioned sample history; Apr–May 2026 are live records.`
+    : '';
 const maxMonthApps = Math.max(1, ...monthAxis.map((b) => b.apps));
 const maxMonthFunded = Math.max(1, ...monthAxis.map((b) => b.fundedCents));
 
@@ -190,6 +259,7 @@ function toMonthPoints(
       label: b.label,
       short: b.short,
       populated,
+      sample: b.sample,
       heightPx: max === 0 ? 0 : Math.round((v / max) * CHART_BODY_PX),
       valueShort: populated ? valueShort(b) : '',
       tooltip: tooltipFor(b),
@@ -197,18 +267,22 @@ function toMonthPoints(
   });
 }
 
+/** Honest suffix so a hovered sample month says so. */
+const sampleTag = (b: MonthBucket) => (b.sample ? ' · sample' : '');
+
 const appPoints = toMonthPoints(
   maxMonthApps,
   (b) => b.apps,
   (b) => String(b.apps),
-  (b) => `${b.label} · ${b.apps.toLocaleString('en-US')} ${b.apps === 1 ? 'submission' : 'submissions'}`,
+  (b) =>
+    `${b.label} · ${b.apps.toLocaleString('en-US')} ${b.apps === 1 ? 'submission' : 'submissions'}${sampleTag(b)}`,
 );
 
 const fundedPoints = toMonthPoints(
   maxMonthFunded,
   (b) => b.fundedCents,
   (b) => (b.fundedCents > 0 ? fmtUsdCompact(b.fundedCents) : '$0'),
-  (b) => `${b.label} · ${fmtUsd(b.fundedCents)} funded`,
+  (b) => `${b.label} · ${fmtUsd(b.fundedCents)} funded${sampleTag(b)}`,
 );
 
 /* Approval-rate-by-month trend line (Brodie ask #3 — the metric beside the
@@ -221,9 +295,10 @@ const approvalTrend: TrendPoint[] = monthAxis.map((b) => {
     ym: b.ym,
     short: b.short,
     rate,
+    sample: b.sample,
     tooltip:
       rate !== null
-        ? `${b.label} · ${fmtPct(rate, 0)} approved · ${b.positives} of ${b.decided} decided`
+        ? `${b.label} · ${fmtPct(rate, 0)} approved · ${b.positives} of ${b.decided} decided${sampleTag(b)}`
         : `${b.label} · no decided applications`,
   };
 });
@@ -237,14 +312,16 @@ interface FicoBandDef {
   label: string;
   min: number; // inclusive
   color: string; // A&E navy→light-blue ramp
+  /** Slug for the /clients?band= filter (Brodie ask #3 — click a band → its clients). */
+  slug: string;
 }
 
 const FICO_BANDS: FicoBandDef[] = [
-  { key: '760+', label: '760+ · Super-prime', min: 760, color: '#BFDBFE' },
-  { key: '700-759', label: '700–759 · Prime', min: 700, color: '#60A5FA' },
-  { key: '660-699', label: '660–699 · Near-prime', min: 660, color: '#3B82F6' },
-  { key: '620-659', label: '620–659 · Subprime', min: 620, color: '#1E3A8A' },
-  { key: '<620', label: '<620 · Deep subprime', min: 0, color: '#0F172A' },
+  { key: '760+', label: '760+ · Super-prime', min: 760, color: '#BFDBFE', slug: 'super-prime' },
+  { key: '700-759', label: '700–759 · Prime', min: 700, color: '#60A5FA', slug: 'prime' },
+  { key: '660-699', label: '660–699 · Near-prime', min: 660, color: '#3B82F6', slug: 'near-prime' },
+  { key: '620-659', label: '620–659 · Subprime', min: 620, color: '#1E3A8A', slug: 'subprime' },
+  { key: '<620', label: '<620 · Deep subprime', min: 0, color: '#0F172A', slug: 'deep-subprime' },
 ];
 
 const scoredApps = applications.filter((a) => typeof a.fico === 'number' && a.fico > 0);
@@ -264,6 +341,8 @@ const creditSegments: DonutSegment[] = FICO_BANDS.map((band) => {
     count,
     fraction: scoredCount > 0 ? count / scoredCount : 0,
     color: band.color,
+    /* Each band routes to its slice of /clients (page built by another agent). */
+    href: `/clients?band=${band.slug}`,
   };
 }).filter((seg) => seg.count > 0);
 
@@ -374,6 +453,7 @@ export default function CommandCenter() {
             <MonthlyChart
               points={appPoints}
               metricNote="applications per month, derived from record dates"
+              sampleNote={sampleNote}
             />
           </div>
         </Panel>
@@ -388,6 +468,7 @@ export default function CommandCenter() {
             <MonthlyChart
               points={fundedPoints}
               metricNote="funded $ per month, sum of funded amounts"
+              sampleNote={sampleNote}
             />
           </div>
         </Panel>
@@ -414,7 +495,8 @@ export default function CommandCenter() {
           </div>
           {/* Approval-rate trend line — A&E styling, hairline grid, real data. */}
           <div className="lg:border-l lg:border-line2 lg:pl-8">
-            <p className="eyebrow mb-3">Approval rate by month · trailing 12</p>
+            <p className="eyebrow mb-0.5">Group approval rate · trailing 12</p>
+            <p className="mb-3 text-[11px] text-soft">Collective rate across all verticals, by month</p>
             <ApprovalTrendLine points={approvalTrend} />
           </div>
         </div>
@@ -422,7 +504,7 @@ export default function CommandCenter() {
           bands bucketed from applications[].fico (760+ / 700–759 / 660–699 / 620–659 / &lt;620) ·
           approval rate = (approved + funded) ÷ decided, per month · both shift as new credit flows
           through the application flow · honest-empty when no application carries a score or no month
-          is decided.
+          is decided. {sampleNote && <span className="text-soft">{sampleNote}</span>}
         </p>
       </Panel>
 

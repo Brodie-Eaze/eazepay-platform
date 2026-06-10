@@ -3,18 +3,29 @@
 import { useState } from 'react';
 
 /**
- * Approval-rate trend — CLIENT component (Brodie's reference notes: put a real
- * derived line chart NEXT TO the shrunken credit donut).
+ * Group approval-rate trend — CLIENT component, rebuilt to the A&E Solutions
+ * Intelligence line-chart standard (Brodie's reference rework #2: "the old one
+ * was very zoomed in, doesn't make sense — make it a proper clean line chart").
  *
- * A&E line styling: a thin navy/accent line over a hairline grid with a tabular
- * axis. The SERVER derives approval-rate-by-month from the application records
- * (approved+funded ÷ decided, per month) and passes the points in here
- * already-shaped; this component owns ONLY the hover readout.
+ * WHAT IT IS: the COLLECTIVE approval rate by month across all verticals — the
+ * group rate, framed in the panel header as "Group approval rate · trailing 12".
+ * It is NOT a single vertical and NOT a zoomed-in two-point spike: the server
+ * derives (approved + funded) ÷ decided per month across the full trailing-12
+ * axis, so the line reads as a real year-long trend.
  *
- * Honesty preserved: a month with no DECIDED applications has rate = null and
- * is rendered as a GAP in the line (no point, no fabricated 0%). If no month
- * has any decided application, the server passes nothing and we render an
- * honest-empty card rather than a flat line.
+ * A&E line anatomy (clean, neat, sits well):
+ *   - full trailing-12 month x-axis with tabular month ticks
+ *   - y-axis fixed 0–100% with hairline horizontal gridlines + % labels
+ *   - a smooth light-blue (#3B82F6) polyline over the data
+ *   - a SOFT light-blue area fill under the line (very light, ~8% — gives the
+ *     chart body without shouting)
+ *   - subtle dots at each month; the hovered dot lifts to navy
+ *   - hover surfaces that month's exact rate in a quiet readout below
+ *
+ * Honesty: most months are sanctioned SAMPLE history (see page.tsx) so the
+ * trend is full; sample points are tagged in the tooltip. A month with no
+ * decided applications stays rate = null and breaks the line into a GAP (no
+ * point, no fabricated 0%). If NO month is decided at all, render honest-empty.
  */
 
 export interface TrendPoint {
@@ -22,21 +33,25 @@ export interface TrendPoint {
   short: string; // "May"
   /** Approval rate 0–1, or null when no decided applications that month. */
   rate: number | null;
+  /** TRUE when this month's rate is sanctioned sample history, not live. */
+  sample?: boolean;
   /** Pre-formatted tooltip, e.g. "May 2026 · 86% approved · 7 of 8 decided". */
   tooltip: string;
 }
 
-const W = 320;
-const H = 150;
-const PAD_L = 30;
-const PAD_R = 8;
+/* Generous viewBox so the chart breathes — NOT zoomed in. The x-axis always
+   spans the full trailing-12 width regardless of how many months are populated. */
+const W = 360;
+const H = 168;
+const PAD_L = 30; // room for the % axis labels
+const PAD_R = 10;
 const PAD_T = 12;
-const PAD_B = 20;
+const PAD_B = 22; // room for the month ticks
 
 const PLOT_W = W - PAD_L - PAD_R;
 const PLOT_H = H - PAD_T - PAD_B;
 
-/** Y for a 0–1 rate (1 at top, 0 at bottom of the plot area). */
+/** Y for a 0–1 rate (1 → top of plot, 0 → bottom). */
 function yFor(rate: number): number {
   return PAD_T + (1 - rate) * PLOT_H;
 }
@@ -59,20 +74,37 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
   const n = points.length;
   const xFor = (i: number) => PAD_L + (n === 1 ? PLOT_W / 2 : (i / (n - 1)) * PLOT_W);
 
-  // Build the line as segments so a null month becomes a GAP, never a fake 0.
-  const segments: string[] = [];
-  let run: string[] = [];
+  /* Build line + area as runs so a null month becomes a GAP, never a fake 0.
+     Each contiguous run of populated months yields one polyline and one filled
+     area polygon (down to the baseline and back). */
+  interface Run {
+    line: string; // "x,y x,y …"
+    area: string; // closed polygon points
+  }
+  const runs: Run[] = [];
+  let pts: Array<{ x: number; y: number }> = [];
+  const flush = () => {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (pts.length >= 2 && first && last) {
+      const line = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      const baseY = yFor(0);
+      const area = `${first.x.toFixed(1)},${baseY.toFixed(1)} ${line} ${last.x.toFixed(1)},${baseY.toFixed(1)}`;
+      runs.push({ line, area });
+    }
+    pts = [];
+  };
   points.forEach((p, i) => {
     if (p.rate === null) {
-      if (run.length > 1) segments.push(run.join(' '));
-      run = [];
+      flush();
       return;
     }
-    run.push(`${xFor(i).toFixed(1)},${yFor(p.rate).toFixed(1)}`);
+    pts.push({ x: xFor(i), y: yFor(p.rate) });
   });
-  if (run.length > 1) segments.push(run.join(' '));
+  flush();
 
   const gridRates = [0, 0.25, 0.5, 0.75, 1];
+  const fillId = 'approval-area-fill';
 
   return (
     <div className="w-full">
@@ -80,22 +112,23 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
         viewBox={`0 0 ${W} ${H}`}
         className="w-full"
         role="img"
-        aria-label="Approval rate by month"
+        aria-label="Group approval rate by month, trailing twelve months"
         onMouseLeave={() => setActive(null)}
       >
-        {/* Hairline horizontal grid + tabular % axis. */}
+        <defs>
+          {/* Very light blue area wash — gives the line a body without shouting. */}
+          <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.14} />
+            <stop offset="100%" stopColor="#3B82F6" stopOpacity={0.01} />
+          </linearGradient>
+        </defs>
+
+        {/* Hairline horizontal gridlines + tabular % axis (navy/grey). */}
         {gridRates.map((r) => {
           const y = yFor(r);
           return (
             <g key={r}>
-              <line
-                x1={PAD_L}
-                y1={y}
-                x2={W - PAD_R}
-                y2={y}
-                stroke="#EEF1F5"
-                strokeWidth={1}
-              />
+              <line x1={PAD_L} y1={y} x2={W - PAD_R} y2={y} stroke="#EEF1F5" strokeWidth={1} />
               <text
                 x={PAD_L - 6}
                 y={y + 3}
@@ -110,11 +143,16 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
           );
         })}
 
-        {/* The line — thin navy accent, gapped over undecided months. */}
-        {segments.map((seg, i) => (
+        {/* Soft area fill under each run. */}
+        {runs.map((run, i) => (
+          <polygon key={`area-${i}`} points={run.area} fill={`url(#${fillId})`} stroke="none" />
+        ))}
+
+        {/* The line — light-blue accent, gapped over undecided months. */}
+        {runs.map((run, i) => (
           <polyline
-            key={i}
-            points={seg}
+            key={`line-${i}`}
+            points={run.line}
             fill="none"
             stroke="#3B82F6"
             strokeWidth={2}
@@ -123,7 +161,7 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
           />
         ))}
 
-        {/* Points + hover hit-areas. */}
+        {/* Points + comfortable hover hit-areas. */}
         {points.map((p, i) => {
           if (p.rate === null) return null;
           const cx = xFor(i);
@@ -131,7 +169,6 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
           const isActive = active === i;
           return (
             <g key={p.ym}>
-              {/* Wide invisible hit-target for comfortable hover. */}
               <rect
                 x={cx - PLOT_W / Math.max(n, 1) / 2}
                 y={PAD_T}
@@ -140,26 +177,32 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
                 fill="transparent"
                 onMouseEnter={() => setActive(i)}
               />
+              {/* Active guide line so the readout has a clear anchor. */}
+              {isActive && (
+                <line x1={cx} y1={PAD_T} x2={cx} y2={yFor(0)} stroke="#CBD5E1" strokeWidth={1} />
+              )}
               <circle
                 cx={cx}
                 cy={cy}
                 r={isActive ? 4 : 2.5}
                 fill={isActive ? '#1E3A8A' : '#3B82F6'}
+                stroke="#FFFFFF"
+                strokeWidth={isActive ? 1.5 : 1}
                 className="transition-all"
               />
             </g>
           );
         })}
 
-        {/* X axis month ticks. */}
+        {/* X-axis month ticks across the full trailing-12 span. */}
         {points.map((p, i) => (
           <text
             key={`${p.ym}-x`}
             x={xFor(i)}
-            y={H - 6}
+            y={H - 7}
             textAnchor="middle"
             fontSize={8}
-            fill={p.rate === null ? '#CBD5E1' : '#94A3B8'}
+            fill={p.rate === null ? '#CBD5E1' : active === i ? '#1E293B' : '#94A3B8'}
           >
             {p.short}
           </text>
@@ -170,7 +213,7 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
       <p className="numeric mt-1 min-h-[16px] text-center text-[11px] text-muted">
         {active !== null && points[active]?.rate !== null
           ? points[active]?.tooltip
-          : 'hover a month for its approval rate'}
+          : 'hover a month for its group approval rate'}
       </p>
     </div>
   );
