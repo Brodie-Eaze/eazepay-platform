@@ -15,6 +15,21 @@
  * in localStorage so the demo persists across page refreshes; in
  * production they'll round-trip through `/api/billing/fee-overrides`.
  *
+ * SECURITY (P0-2 — money state at rest)
+ * -------------------------------------
+ * The localStorage stores in this module hold MERCHANT BILLING state
+ * (fee %, invoice status, fee amounts, B2B payments against EazePay's
+ * platform-fee invoices). They are gated behind `DEMO_LOCAL_BILLING`
+ * and intentionally carry NO consumer PII — no consumer name, email,
+ * phone, SSN, DOB, or bank/account numbers. Only invoice-level
+ * metadata (invoiceNo, partnerId, fee math, payment method + free-text
+ * note/reference an operator types) is persisted. Operators MUST NOT
+ * enter consumer PII into the payment note / reference fields; those
+ * are B2B remittance memos.
+ *
+ * This is the record of truth ONLY in the demo. The production path is
+ * a server-backed billing service (see TODO at the override store).
+ *
  * Math:
  *   fee_amount_cents = round(funded_volume_cents * fee_pct)
  *
@@ -24,6 +39,28 @@
  */
 
 export type InvoiceStatus = 'draft' | 'sent' | 'paid' | 'overdue';
+
+/**
+ * DEMO-only gate for the localStorage billing substrate.
+ *
+ * SECURITY (P0-2): when false, the module NEVER persists money/invoice
+ * state to the browser — reads return empty, writes are no-ops, and the
+ * billing UI must source state from the server. We keep it true for the
+ * demo (no DB) and false-by-env in any deployment that has the
+ * server-backed billing service.
+ *
+ * TODO(P0-2 / billing): replace this substrate with the server-backed
+ * billing endpoints. Fee overrides → `/api/billing/fee-overrides`;
+ * invoice status / payments / activity / confirm tokens →
+ * `/api/billing/invoices/<invoiceNo>`. Until those exist, this flag
+ * keeps money state local to the operator's session and out of any
+ * shared-device persistence path when disabled. No consumer PII is
+ * stored here in either mode.
+ */
+export const DEMO_LOCAL_BILLING: boolean =
+  typeof process !== 'undefined'
+    ? process.env.NEXT_PUBLIC_DEMO_LOCAL_BILLING !== 'false'
+    : true;
 
 /** Fee % keyed by canonical vertical / product label. */
 export const VERTICAL_FEE_PCT = {
@@ -56,6 +93,8 @@ const FEE_OVERRIDE_STORAGE_KEY = 'eazepay_fee_overrides_v1';
 
 export function readFeeOverrides(): Record<string, number> {
   if (typeof window === 'undefined') return {};
+  // SECURITY (P0-2): no local money state when the demo gate is off.
+  if (!DEMO_LOCAL_BILLING) return {};
   try {
     const raw = window.localStorage.getItem(FEE_OVERRIDE_STORAGE_KEY);
     if (!raw) return {};
@@ -78,6 +117,9 @@ export function readFeeOverrides(): Record<string, number> {
 
 export function setFeeOverride(partnerId: string, feePct: number | null): void {
   if (typeof window === 'undefined') return;
+  // SECURITY (P0-2): no local money writes when the demo gate is off.
+  // TODO(P0-2 / billing): POST to /api/billing/fee-overrides instead.
+  if (!DEMO_LOCAL_BILLING) return;
   if (!partnerId) return;
   const next = readFeeOverrides();
   if (feePct === null) {
@@ -303,6 +345,8 @@ function parseActivity(input: unknown): InvoiceActivity[] | undefined {
 
 export function readInvoiceOverrides(): Record<string, InvoiceOverride> {
   if (typeof window === 'undefined') return {};
+  // SECURITY (P0-2): no local money state when the demo gate is off.
+  if (!DEMO_LOCAL_BILLING) return {};
   try {
     const raw = window.localStorage.getItem(INVOICE_STORE_KEY);
     if (!raw) return {};
@@ -340,6 +384,11 @@ export function readInvoiceOverrides(): Record<string, InvoiceOverride> {
 
 export function setInvoiceOverride(invoiceNo: string, patch: Partial<InvoiceOverride>): void {
   if (typeof window === 'undefined' || !invoiceNo) return;
+  // SECURITY (P0-2): no local money writes when the demo gate is off.
+  // TODO(P0-2 / billing): PATCH /api/billing/invoices/<invoiceNo> instead
+  // (status, fee amount, payments, activity, confirm token) — server is
+  // the record of truth for money state in production.
+  if (!DEMO_LOCAL_BILLING) return;
   const next = readInvoiceOverrides();
   next[invoiceNo] = { ...next[invoiceNo], ...patch };
   try {

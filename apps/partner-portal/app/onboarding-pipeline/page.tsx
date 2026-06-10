@@ -81,8 +81,8 @@ const ago = seedAgo;
 /* Hard-coded operator identity for the demo — matches the email used
  * elsewhere in the master operator surfaces. Once Clerk wires in,
  * pull this from `useUser()`. */
-const OPERATOR_EMAIL = 'brodie@amalafinance.com.au';
-const OPERATOR_ID = 'op_brodie_amalafinance_com_au';
+const OPERATOR_EMAIL = 'operator@eazepay.test';
+const OPERATOR_ID = 'op_operator_eazepay_test';
 
 type InviteBrand = 'medpay' | 'tradepay' | 'coachpay';
 type InviteStatus = 'active' | 'expired' | 'redeemed';
@@ -595,7 +595,7 @@ function GenerateInviteModal({
       `${r.url}\n\n` +
       `${verticalLine}\n\n` +
       `It expires ${expiry}. Reply to this email if you hit any snags.\n\n` +
-      `— Brodie\n` +
+      `— The EazePay team\n` +
       `${OPERATOR_EMAIL}`;
     const subject = `Your EazePay onboarding link${brandLabel !== 'EazePay' ? ` · ${brandLabel}` : ''}`;
     const to = encodeURIComponent(contactEmail.trim());

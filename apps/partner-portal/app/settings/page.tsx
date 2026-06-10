@@ -21,7 +21,7 @@ import { PageHeader, PageBody, Card, CardBody, Button } from '@eazepay/ui/web';
 export default function SettingsPage() {
   const [biz, setBiz] = useState({
     name: 'EAZE Partner',
-    email: 'admin@eaze.test',
+    email: 'admin@eazepay.test',
     phone: '(555) 555-1212',
   });
   const [notif, setNotif] = useState({ email: true, applicationUpdates: true, funding: true });

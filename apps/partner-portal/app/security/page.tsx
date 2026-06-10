@@ -48,14 +48,16 @@ interface SessionRow {
   isCurrent: boolean;
 }
 
+// Demo fixtures only. IPs use the RFC 5737 documentation ranges (TEST-NET-1/2/3)
+// so nothing here resolves to a real, routable, geolocatable address.
 const SESSIONS_SEED: SessionRow[] = [
   {
     id: 's_001',
     device: 'MacBook Pro',
     browser: 'Chrome 138',
     os: 'macOS 14.7',
-    city: 'Sydney, AU',
-    ip: '203.0.113.41',
+    city: 'New York, NY',
+    ip: '192.0.2.41',
     lastActive: 'now',
     isCurrent: true,
   },
@@ -64,8 +66,8 @@ const SESSIONS_SEED: SessionRow[] = [
     device: 'iPhone 16',
     browser: 'Safari Mobile',
     os: 'iOS 17.4',
-    city: 'Sydney, AU',
-    ip: '49.181.22.118',
+    city: 'New York, NY',
+    ip: '198.51.100.118',
     lastActive: '2h ago',
     isCurrent: false,
   },
@@ -74,8 +76,8 @@ const SESSIONS_SEED: SessionRow[] = [
     device: 'iPad Air',
     browser: 'Safari 17',
     os: 'iPadOS 17.4',
-    city: 'Sydney, AU',
-    ip: '49.181.22.118',
+    city: 'New York, NY',
+    ip: '198.51.100.118',
     lastActive: '3d ago',
     isCurrent: false,
   },
@@ -84,8 +86,8 @@ const SESSIONS_SEED: SessionRow[] = [
     device: 'Windows PC',
     browser: 'Edge 138',
     os: 'Windows 11',
-    city: 'Brisbane, AU',
-    ip: '101.119.4.88',
+    city: 'Austin, TX',
+    ip: '203.0.113.88',
     lastActive: '12d ago',
     isCurrent: false,
   },
@@ -94,32 +96,32 @@ const SESSIONS_SEED: SessionRow[] = [
 const SIGN_INS = [
   {
     ts: '2026-05-14T22:14:00Z',
-    city: 'Sydney, AU',
-    ip: '203.0.113.41',
+    city: 'New York, NY',
+    ip: '192.0.2.41',
     outcome: 'success' as const,
   },
   {
     ts: '2026-05-14T08:01:00Z',
-    city: 'Sydney, AU',
-    ip: '49.181.22.118',
+    city: 'New York, NY',
+    ip: '198.51.100.118',
     outcome: 'success' as const,
   },
   {
     ts: '2026-05-13T19:42:00Z',
-    city: 'Brisbane, AU',
-    ip: '101.119.4.88',
+    city: 'Austin, TX',
+    ip: '203.0.113.88',
     outcome: 'success' as const,
   },
   {
     ts: '2026-05-12T03:18:00Z',
     city: 'Unknown',
-    ip: '185.220.101.17',
+    ip: '198.51.100.217',
     outcome: 'blocked' as const,
   },
   {
     ts: '2026-05-11T15:09:00Z',
-    city: 'Sydney, AU',
-    ip: '203.0.113.41',
+    city: 'New York, NY',
+    ip: '192.0.2.41',
     outcome: 'success' as const,
   },
 ];

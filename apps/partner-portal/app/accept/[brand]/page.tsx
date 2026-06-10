@@ -18,9 +18,15 @@ import { csrfHeaders } from '../../../lib/client-csrf';
  * Public route (added to PUBLIC_PATHS in middleware) so a recipient
  * with no cookie can reach it. The /api/account/accept-invite BFF
  * enforces token validity + expiry + CSRF + rate-limit.
+ *
+ * SEC-P0-1: the preview is fetched from the token-scoped endpoint
+ * GET /api/v/<brand>/team/invite/<token>, which validates the token
+ * server-side and returns ONLY this single invite's safe fields. The
+ * page no longer fetches the full invite list (which leaked every
+ * pending invitee's email/role/note to this unauthenticated page).
  */
 interface InvitePreview {
-  recipientEmail: string;
+  brand: string;
   role: 'Owner' | 'Admin' | 'Operator' | 'Viewer' | 'Compliance';
   inviterName: string;
   inviterNote?: string;
@@ -49,32 +55,37 @@ export default function AcceptInvitePage() {
   const [error, setError] = useState<string | null>(null);
 
   // Fetch invite preview so the teammate sees what they're accepting.
+  // Token-scoped: the server validates the token and returns ONLY this
+  // single invite's safe fields — no full-list fetch, no other
+  // invitees' data ever reaches this public page.
   useEffect(() => {
     if (!token || !brandSlug) return;
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`/api/v/${brandSlug}/team/invite`, {
-          credentials: 'include',
-        });
+        const res = await fetch(
+          `/api/v/${encodeURIComponent(brandSlug)}/team/invite/${encodeURIComponent(token)}`,
+          { credentials: 'include' },
+        );
         if (!res.ok) {
           if (!cancelled) {
             setPreviewError(
-              `Couldn't load invite (HTTP ${res.status}). The link may be invalid or expired.`,
+              res.status === 404
+                ? "This invite link is invalid or has expired. Ask the operator who sent it to re-issue."
+                : `Couldn't load invite (HTTP ${res.status}). The link may be invalid or expired.`,
             );
             setPreviewLoading(false);
           }
           return;
         }
-        const body = (await res.json()) as { invites: (InvitePreview & { token: string })[] };
-        const match = body.invites.find((i) => i.token === token);
+        const body = (await res.json()) as { invite: InvitePreview };
         if (cancelled) return;
-        if (!match) {
+        if (!body.invite) {
           setPreviewError(
-            "This invite isn't visible to this brand portal. Ask the operator who sent it to re-issue.",
+            "This invite link is invalid or has expired. Ask the operator who sent it to re-issue.",
           );
         } else {
-          setPreview(match);
+          setPreview(body.invite);
         }
       } catch {
         if (!cancelled) setPreviewError('Network error loading the invite.');

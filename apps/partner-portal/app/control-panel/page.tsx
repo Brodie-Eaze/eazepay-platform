@@ -67,10 +67,10 @@ import { readInvoiceOverrides, type InvoiceOverride } from '../../lib/invoicing'
  *    server-side sort + pagination slot in when the real API lands.
  *  - Each row has a kebab popover with quick actions (Suspend, Reactivate,
  *    View applications, View payouts, Lender access).
- *  - "Add Partner" modal — optimistic state push (engineer wires backend later).
- *  - "Refresh" button shuffles the pre-sort order deterministically; with a
- *    column sort always applied it only breaks ties now — kept so the
- *    button's wiring survives for the live API.
+ *  - Primary action is "Review onboarding queue" → /onboarding-pipeline:
+ *    partners arrive via the onboarding pipeline + KYB, not hand-keyed here.
+ *    The Add Partner modal survives as a quiet ghost action for the rare
+ *    manual case (engineer wires backend later).
  *  - KPI strip at the top: total partners, active, suspended, funded volume.
  */
 
@@ -134,7 +134,6 @@ export default function ControlPanelPage() {
   const [search, setSearch] = useState('');
   const [niche, setNiche] = useState<Niche | ''>('');
   const [status, setStatus] = useState<LocalPartner['uiStatus'] | ''>('');
-  const [sortSeed, setSortSeed] = useState(0);
   const [sortKey, setSortKey] = useState<SortKey>('net');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [openKebab, setOpenKebab] = useState<string | null>(null);
@@ -154,9 +153,9 @@ export default function ControlPanelPage() {
     setTimeout(() => setToast(null), 3000);
   }
 
-  /* Filtered + sorted list. */
+  /* Filtered list — column sort is applied downstream in `sorted`. */
   const filtered = useMemo(() => {
-    let list = rows.filter((p) => {
+    return rows.filter((p) => {
       if (search) {
         const q = search.toLowerCase();
         if (!p.legalName.toLowerCase().includes(q) && !p.email.toLowerCase().includes(q))
@@ -166,16 +165,7 @@ export default function ControlPanelPage() {
       if (status && p.uiStatus !== status) return false;
       return true;
     });
-    if (sortSeed > 0) {
-      // Deterministic shuffle for the "Refresh" button — keeps results stable per click.
-      list = [...list].sort((a, b) => {
-        const ha = (a.id + sortSeed).split('').reduce((s, c) => s + c.charCodeAt(0), 0);
-        const hb = (b.id + sortSeed).split('').reduce((s, c) => s + c.charCodeAt(0), 0);
-        return ha - hb;
-      });
-    }
-    return list;
-  }, [rows, search, niche, status, sortSeed]);
+  }, [rows, search, niche, status]);
 
   /* Health score per partner — pure compute, reacts to live Suspend/Reactivate
    * uiStatus and to invoice overrides once they hydrate. */
@@ -275,19 +265,19 @@ export default function ControlPanelPage() {
         breadcrumbs={[{ label: 'Master' }, { label: 'Control Panel' }]}
         title="Control Panel"
         actions={
+          /* Primary action routes to the onboarding queue — partners arrive via
+           * the pipeline + KYB, not hand-keyed here. Add Partner stays as a quiet
+           * ghost action for the rare manual case. */
           <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setSortSeed((s) => s + 1);
-                flash('Refreshed');
-              }}
+            <Link
+              href="/onboarding-pipeline"
+              className="inline-flex items-center gap-1.5 h-8 rounded-md bg-ink px-3 text-[12px] font-medium text-white hover:bg-ink2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
             >
-              Refresh
-            </Button>
-            <Button size="sm" variant="primary" onClick={() => setShowAdd(true)}>
-              + Add Partner
+              Review onboarding queue
+              <ArrowRightIcon size={14} aria-hidden />
+            </Link>
+            <Button size="sm" variant="ghost" onClick={() => setShowAdd(true)}>
+              Add partner manually
             </Button>
           </div>
         }

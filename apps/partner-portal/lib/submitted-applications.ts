@@ -40,6 +40,19 @@
  * carries demo-only seed data and synthetic PII — never real consumer
  * PII. See ADR-0016 (PII vault) + ADR-0017 (JIT unmask) for the
  * production architecture.
+ *
+ * SECURITY (P0-2 — PII at rest): localStorage is shared-device readable
+ * (devtools, public/kiosk terminals). The server (`/api/v/<brand>/
+ * applications`) is the SOURCE OF TRUTH for consumer identity — every
+ * apply submission POSTs the full record there via
+ * `submitApplicationToApi`. The localStorage row is now a NON-PII
+ * FALLBACK only: it carries the application id, partner attribution,
+ * brand, amount, credit tier, lender and status so the demo dashboards
+ * stay functional without a DB — but it NEVER persists the consumer's
+ * name, email, phone or SSN. Direct identifiers are redacted at write
+ * time (see `saveSubmittedApp`). Dashboards that need the real name/
+ * email must read it from the API path (`applications-client.ts`),
+ * which returns it from the server, not from this substrate.
  */
 
 import type { CreditTier } from './marketplace-data';
@@ -61,6 +74,15 @@ const STORAGE_KEY = 'eazepay_submitted_apps_v1';
  */
 export const UNATTRIBUTED_PARTNER_ID = '__unattributed__';
 
+/**
+ * Placeholder rendered in place of a redacted consumer name in any
+ * localStorage-fallback row. The real name is only available via the
+ * server API path (see `applications-client.ts`). UI surfaces show this
+ * string so an operator can tell "this row's identity lives server-side,
+ * not in this browser."
+ */
+export const REDACTED_CUSTOMER = 'Applicant (see server record)';
+
 export type SubmittedAppBrand = 'medpay' | 'tradepay' | 'coachpay';
 export type SubmittedAppStatus = 'submitted' | 'in_review' | 'approved' | 'funded' | 'declined';
 
@@ -74,7 +96,16 @@ export interface SubmittedApp {
    */
   partnerId: string;
   brand: SubmittedAppBrand;
-  /** Display name composed at write time — first + last. */
+  /**
+   * Display name composed at write time — first + last.
+   *
+   * SECURITY (P0-2): when this row came from the localStorage fallback
+   * substrate, `customer` and `customerEmail` are REDACTED to the
+   * non-PII placeholders below (`REDACTED_CUSTOMER` / empty email). The
+   * real consumer identity lives only on the server. Rows sourced from
+   * the API (`applications-client.ts`) carry the real values because
+   * the server returns them over an authenticated, session-scoped call.
+   */
   customer: string;
   customerEmail: string;
   amountCents: number;
@@ -108,6 +139,8 @@ function isValidApp(x: unknown): x is SubmittedApp {
     typeof a.id === 'string' &&
     typeof a.partnerId === 'string' &&
     typeof a.brand === 'string' &&
+    // customer / customerEmail are redacted to '' (or the placeholder)
+    // in the localStorage substrate — accept any string, including empty.
     typeof a.customer === 'string' &&
     typeof a.customerEmail === 'string' &&
     typeof a.amountCents === 'number' &&
@@ -161,23 +194,31 @@ export function readSubmittedAppsForPartner(partnerId: string): SubmittedApp[] {
 /**
  * Persist a new application. Mints the id + timestamp.
  *
- * Returns the persisted row. No-op when called server-side (the row
- * is still returned so the caller can render it immediately, but
- * nothing is written to storage).
+ * Returns the in-memory row (with the caller-supplied identity intact so
+ * the apply page can render an immediate confirmation in the same tab).
+ * No-op write when called server-side.
+ *
+ * SECURITY (P0-2 — PII at rest)
+ * -----------------------------
+ * The canonical record (name / email / phone) is POSTed to the server
+ * by `submitApplicationToApi`. What gets PERSISTED to localStorage here
+ * is REDACTED: `customer` → `REDACTED_CUSTOMER`, `customerEmail` → ''.
+ * Only non-identifying attribution + financial-summary fields survive in
+ * the browser (partnerId, brand, amount, tier, lender, status). This
+ * means a public/shared device never retains a consumer's name or email
+ * at rest, while the demo dashboards still render (they show the
+ * placeholder, or pull the real identity from the API path).
+ *
+ * The returned value keeps the real identity because it lives only in
+ * memory for the current render and is never written back to storage.
  *
  * Dual-write contract during the Postgres cutover
  * -----------------------------------------------
- * Today every caller (the four apply pages) invokes this synchronously
- * and expects an in-memory row back. The new write path also POSTs to
- * `/api/v/<brand>/applications` in the background — that call is
- * fire-and-forget from this helper's perspective and is implemented in
- * `submitApplicationToApi` below. The synchronous return value here
- * keeps the localStorage substrate working as a fallback (and as the
- * primary in dev environments without a DATABASE_URL set).
- *
+ * Every caller (the four apply pages) invokes this synchronously and
+ * uses the in-memory return. The new write path also POSTs the full
+ * record to `/api/v/<brand>/applications` via `submitApplicationToApi`.
  * Once the API path is verified in prod and DATABASE_URL is set
- * everywhere, the localStorage write becomes redundant and the
- * fallback can be retired.
+ * everywhere, the localStorage write can be retired entirely.
  */
 export function saveSubmittedApp(
   input: Omit<SubmittedApp, 'id' | 'submittedAt' | 'status'> &
@@ -185,6 +226,8 @@ export function saveSubmittedApp(
 ): SubmittedApp {
   const id = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const submittedAt = new Date().toISOString();
+  // In-memory row — keeps the real identity for the caller's immediate
+  // render only. NEVER written to storage as-is.
   const row: SubmittedApp = {
     id,
     submittedAt,
@@ -199,8 +242,16 @@ export function saveSubmittedApp(
   };
   if (typeof window === 'undefined') return row;
   try {
+    // SECURITY (P0-2): strip direct identifiers before persisting. The
+    // server holds the canonical name/email; localStorage keeps a
+    // non-PII fallback only.
+    const redacted: SubmittedApp = {
+      ...row,
+      customer: REDACTED_CUSTOMER,
+      customerEmail: '',
+    };
     const existing = readSubmittedApps();
-    existing.push(row);
+    existing.push(redacted);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(existing));
   } catch {
     /* localStorage may be full or disabled (private browsing) — the row

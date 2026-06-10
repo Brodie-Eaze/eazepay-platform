@@ -1261,16 +1261,15 @@ export default function DealDetailPage() {
             <CardBody className="space-y-3">
               <MaskedField label="Legal name" masked={maskName(app.customer)} />
               <MaskedField label="DOB" masked="••/••/19••" />
-              <MaskedField label="SSN" masked={`•••-••-${(hash(app.id + 'ssn') % 9000) + 1000}`} />
+              {/* Last-4 is sourced from the unmask grant, never synthesized — a
+                  fabricated fragment is read aloud as real PII at the front desk. */}
+              <MaskedField label="SSN" masked="•••-••-•••• — not available" />
               <MaskedField label="Address" masked="••• ••••• St · ••••••••, ••" />
               <MaskedField
                 label="Email"
                 masked={app.customerEmail.replace(/^(.).+(@.+)$/, '$1•••$2')}
               />
-              <MaskedField
-                label="Phone"
-                masked={`(•••) •••-${(hash(app.id + 'ph') % 9000) + 1000}`}
-              />
+              <MaskedField label="Phone" masked="(•••) •••-•••• — not available" />
               <div className="pt-2 border-t border-border grid grid-cols-2 gap-3 text-[12px]">
                 <div>
                   <div className="text-fg-muted text-[10px] uppercase tracking-wider font-semibold">
