@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useParams, notFound } from 'next/navigation';
+import { useParams, useRouter, notFound } from 'next/navigation';
 import {
   PageHeader,
   PageBody,
@@ -26,6 +26,14 @@ import {
   type CheckState,
   type OnboardingBusiness,
 } from '../../../lib/onboarding-data';
+import { BRANDS } from '@eazepay/shared-types';
+import type { ProductBrand } from '../../../lib/master-data';
+import {
+  setStatus,
+  markClosed,
+  promoteToDirectory,
+} from '../../../lib/onboarding-status-store';
+import { pushNotificationWithMasterMirror } from '../../../lib/notifications';
 
 /**
  * Per-business onboarding control room.
@@ -89,12 +97,57 @@ function useInvitedByOperator(contactEmail: string): boolean | null {
   return invited;
 }
 
+/** Map a business's primary brand to the directory's `ProductBrand`
+ * label. Multi-brand businesses surface under every vertical, matching
+ * how the Partner Directory buckets them. */
+function productFor(biz: OnboardingBusiness): ProductBrand {
+  if (biz.brands.length > 1) return 'Multi-brand';
+  const primary = biz.brands[0];
+  // Every seed business carries ≥1 brand; fall back to Multi-brand only to
+  // satisfy the type, never expected in practice.
+  if (!primary) return 'Multi-brand';
+  return BRANDS[primary].name as ProductBrand;
+}
+
+/** YYYY-MM-DD in UTC — matches the master roster's `approvedOn` shape so
+ * the directory renders it the same way. */
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
 export default function OnboardingBusinessDetail() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const seed = useMemo(() => ONBOARDING_BUSINESSES.find((b) => b.id === id), [id]);
   if (!seed) notFound();
   const biz = seed!;
   const invitedByOperator = useInvitedByOperator(biz.primaryContact.email);
+
+  // Approve → promote into the directory + flip status, then drop back to
+  // the queue (where this business is now gone from the active tabs).
+  // TODO(DB): real version is POST /v1/onboarding/{id}/approve — writes the
+  // status transition + mints the tenant-scoped partner row, idempotency-
+  // keyed + audit-logged. The directory then reads /v1/partners.
+  const approveAndGoLive = () => {
+    setStatus(biz.id, 'approved');
+    promoteToDirectory({
+      id: biz.id,
+      legalName: biz.legalName,
+      email: biz.primaryContact.email,
+      phone: biz.primaryContact.phone,
+      product: productFor(biz),
+      approvedOn: todayIso(),
+    });
+    router.push('/onboarding-pipeline');
+  };
+
+  // Decline (optionally close) → flip status + leave the active queue.
+  // TODO(DB): POST /v1/onboarding/{id}/decline (transition + audit log).
+  const decline = (close = false) => {
+    setStatus(biz.id, 'declined');
+    if (close) markClosed(biz.id);
+    router.push('/onboarding-pipeline');
+  };
 
   return (
     <>
@@ -108,13 +161,13 @@ export default function OnboardingBusinessDetail() {
         description={`${biz.industry} · ${biz.state} · EIN ${biz.ein}`}
         actions={
           <div className="flex flex-wrap items-center gap-2 justify-end">
-            <Button size="sm" variant="ghost">
-              Send to compliance
-            </Button>
-            <Button size="sm" variant="secondary">
+            <SendToComplianceButton biz={biz} />
+            <Button size="sm" variant="secondary" onClick={() => decline(false)}>
               Decline
             </Button>
-            <Button size="sm">Approve · go live</Button>
+            <Button size="sm" onClick={approveAndGoLive}>
+              Approve · go live
+            </Button>
           </div>
         }
         // No status-bubble meta row here — it doubled up the contact box
@@ -138,7 +191,7 @@ export default function OnboardingBusinessDetail() {
             <CommsComposerCard biz={biz} />
             <NotesCard biz={biz} />
             <ThrottleCard />
-            <DangerZoneCard />
+            <DangerZoneCard biz={biz} onDeclineClose={() => decline(true)} />
           </div>
         </div>
       </PageBody>
@@ -147,6 +200,53 @@ export default function OnboardingBusinessDetail() {
 }
 
 // ─── Sub-components ──────────────────────────────────────────────
+
+/**
+ * Honest inline result for actions whose transport isn't wired yet.
+ * Same chrome as the control-panel "Queued — wiring pending" note: an
+ * eyebrow label + one line of plain truth. Never a fake "Done ✓".
+ */
+function PendingNote({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-md border border-border bg-bg-muted/40 px-3 py-2 text-[12px] text-fg-secondary"
+    >
+      <span className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted mr-1.5 align-middle">
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Send to compliance — honest. There's no compliance queue wired yet, so
+ * we don't pretend a case was opened: we drop a real artifact into the
+ * operator's own bell (so there's a durable trace) and surface a clear
+ * "routed — queue wiring pending" state.
+ * TODO(DB): real version is POST /v1/compliance/cases (open a case +
+ * route to the compliance worklist), tenant-scoped + audit-logged.
+ */
+function SendToComplianceButton({ biz }: { biz: OnboardingBusiness }) {
+  const [routed, setRouted] = useState(false);
+  const onClick = () => {
+    pushNotificationWithMasterMirror({
+      recipient: 'master',
+      kind: 'system',
+      title: `Routed to compliance: ${biz.legalName}`,
+      body: 'Compliance review requested from onboarding. Queue wiring pending.',
+      href: `/onboarding-pipeline/${biz.id}`,
+    });
+    setRouted(true);
+  };
+  return (
+    <Button size="sm" variant="ghost" onClick={onClick} aria-live="polite">
+      {routed ? 'Routed — queue pending' : 'Send to compliance'}
+    </Button>
+  );
+}
 
 /**
  * Contact + business details box.
@@ -273,18 +373,29 @@ function kybOutcome(kyb: OnboardingBusiness['kyb']): {
 
 function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
   const outcome = kybOutcome(biz.kyb);
+  // Honest: there's no KYB provider wired, so Re-run can't actually pull a
+  // fresh result — we record the request and wait for the webhook. We do
+  // NOT flip the outcome to a fake "Pass".
+  // TODO(DB): POST /v1/kyb/{businessId}/rerun — queue the provider re-pull;
+  // the single outcome lands back via the provider webhook.
+  const [requested, setRequested] = useState(false);
   return (
     <Card>
       <CardHeader
         title="KYB · sanctions · BOI"
         description="Single outcome from the KYB software, webhooked into onboarding."
         action={
-          <Button size="sm" variant="ghost">
-            Re-run
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setRequested(true)}
+            aria-live="polite"
+          >
+            {requested ? 'Re-run requested' : 'Re-run'}
           </Button>
         }
       />
-      <CardBody>
+      <CardBody className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -297,6 +408,11 @@ function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
             <p className="text-[12px] text-fg-muted mt-1.5">{outcome.note}</p>
           </div>
         </div>
+        {requested && (
+          <PendingNote label="Re-run">
+            Requested — pending {KYB_PROVIDER} webhook. No result fetched yet.
+          </PendingNote>
+        )}
       </CardBody>
     </Card>
   );
@@ -340,59 +456,92 @@ function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
       />
       <CardBody className="p-0">
         <ul className="divide-y divide-border">
-          {entries.map(([k, label, state]) => {
-            const blocked = state === 'blocked';
-            const notStarted = state === 'not_started';
-            return (
-              <li
-                key={k}
-                className="grid grid-cols-12 items-center px-5 py-3 hover:bg-bg-muted/40 gap-3"
-              >
-                <span className="col-span-5 flex items-center gap-2 text-[13px] font-medium text-fg">
-                  <span className="size-7 rounded-md bg-bg-muted text-fg-secondary flex items-center justify-center">
-                    {iconFor(k)}
-                  </span>
-                  {label}
-                </span>
-                <span className="col-span-3">
-                  <StatusPill
-                    tone={
-                      state === 'completed'
-                        ? 'success'
-                        : state === 'in_progress'
-                          ? 'info'
-                          : blocked
-                            ? 'warning'
-                            : 'neutral'
-                    }
-                  >
-                    {integrationStateLabel(state)}
-                  </StatusPill>
-                </span>
-                <span className="col-span-2 text-[11px] text-fg-muted">
-                  {state === 'completed'
-                    ? 'live'
-                    : notStarted
-                      ? 'not started'
-                      : state === 'blocked'
-                        ? 'needs help'
-                        : 'progressing'}
-                </span>
-                <span className="col-span-2 text-right">
-                  <Button size="sm" variant="ghost">
-                    {notStarted || blocked
-                      ? 'Nudge'
-                      : state === 'completed'
-                        ? 'Verify'
-                        : 'Open thread'}
-                  </Button>
-                </span>
-              </li>
-            );
-          })}
+          {entries.map(([k, label, state]) => (
+            <IntegrationRow key={k} biz={biz} providerKey={k} label={label} state={state} icon={iconFor(k)} />
+          ))}
         </ul>
       </CardBody>
     </Card>
+  );
+}
+
+function IntegrationRow({
+  biz,
+  providerKey,
+  label,
+  state,
+  icon,
+}: {
+  biz: OnboardingBusiness;
+  providerKey: keyof OnboardingBusiness['integrations'];
+  label: string;
+  state: OnboardingBusiness['integrations'][keyof OnboardingBusiness['integrations']];
+  icon: React.ReactNode;
+}) {
+  const blocked = state === 'blocked';
+  const notStarted = state === 'not_started';
+  const verb = notStarted || blocked ? 'Nudge' : state === 'completed' ? 'Verify' : 'Open thread';
+  // Honest: provider onboarding threads aren't wired. We drop a real
+  // artifact into the operator's bell and surface a pending note — no fake
+  // "Nudged ✓" that changes the funnel state.
+  // TODO(DB): wire to the provider onboarding API (Highsale / MiCamp / EZ
+  // Check) — POST a nudge / open the thread / verify completion.
+  const [sent, setSent] = useState(false);
+  const onClick = () => {
+    pushNotificationWithMasterMirror({
+      recipient: 'master',
+      kind: 'system',
+      title: `${verb} · ${label} — ${biz.legalName}`,
+      body: `${verb} requested for ${label}. Provider wiring pending.`,
+      href: `/onboarding-pipeline/${biz.id}`,
+    });
+    setSent(true);
+  };
+  return (
+    <li className="px-5 py-3 hover:bg-bg-muted/40">
+      <div className="grid grid-cols-12 items-center gap-3">
+        <span className="col-span-5 flex items-center gap-2 text-[13px] font-medium text-fg">
+          <span className="size-7 rounded-md bg-bg-muted text-fg-secondary flex items-center justify-center">
+            {icon}
+          </span>
+          {label}
+        </span>
+        <span className="col-span-3">
+          <StatusPill
+            tone={
+              state === 'completed'
+                ? 'success'
+                : state === 'in_progress'
+                  ? 'info'
+                  : blocked
+                    ? 'warning'
+                    : 'neutral'
+            }
+          >
+            {integrationStateLabel(state)}
+          </StatusPill>
+        </span>
+        <span className="col-span-2 text-[11px] text-fg-muted">
+          {state === 'completed'
+            ? 'live'
+            : notStarted
+              ? 'not started'
+              : state === 'blocked'
+                ? 'needs help'
+                : 'progressing'}
+        </span>
+        <span className="col-span-2 text-right">
+          <Button size="sm" variant="ghost" onClick={onClick} aria-live="polite">
+            {sent ? `${verb} sent` : verb}
+          </Button>
+        </span>
+      </div>
+      {sent && (
+        <p className="mt-2 text-[11px] text-fg-muted">
+          {verb} logged to your bell — provider wiring pending. Nothing sent to the business yet.
+        </p>
+      )}
+    </li>
   );
 }
 
@@ -571,26 +720,42 @@ function CommsComposerCard({ biz }: { biz: OnboardingBusiness }) {
   const [channel, setChannel] = useState<'email' | 'sms'>('email');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [result, setResult] = useState<string | null>(null);
 
-  // TODO (wiring): send is delivered via Resend (email) + Twilio (SMS),
-  // then logged to the activity timeline. Until those are wired this is
-  // compose-only — we do NOT fake a "sent" confirmation.
+  // Honest send — same posture as the control-panel composer. Email/SMS
+  // have no transport yet, so we queue + label it, never fake a "Sent ✓".
+  // TODO(DB): EMAIL → POST /v1/messages/email (Resend), SMS → POST
+  // /v1/messages/sms (Twilio + E.164 opt-out check), then log to the
+  // activity timeline.
   const send = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!body.trim()) return;
+    setResult(
+      channel === 'email'
+        ? 'Queued — email transport wiring pending (Resend). Nothing sent yet.'
+        : 'Queued — SMS transport wiring pending (Twilio). Nothing sent yet.',
+    );
+    setSubject('');
+    setBody('');
   };
 
   const applyTemplate = (t: { subject?: string; body: string }) => {
     if (channel === 'email' && t.subject) setSubject(t.subject);
     setBody(t.body);
+    setResult(null);
   };
 
   return (
     <Card>
-      <CardHeader
-        title="Send a message"
-        description="Email or SMS to the business during onboarding."
-      />
+      {/* No description — daily-use operator tool, not a panel our own team
+          needs explaining. Just the title (matches the control-panel one). */}
+      <CardHeader title="Send a message" />
       <CardBody>
+        {result && (
+          <div className="mb-3">
+            <PendingNote label="Queued">{result}</PendingNote>
+          </div>
+        )}
         <div className="flex gap-1 mb-3">
           {(['email', 'sms'] as const).map((c) => (
             <button
@@ -791,20 +956,54 @@ function Toggle({
   );
 }
 
-function DangerZoneCard() {
+function DangerZoneCard({
+  biz,
+  onDeclineClose,
+}: {
+  biz: OnboardingBusiness;
+  onDeclineClose: () => void;
+}) {
+  // Pause is a real, reload-safe transition (the override map carries
+  // 'paused'); a paused business leaves the active queue the same way an
+  // approved/declined one does.
+  // TODO(DB): POST /v1/onboarding/{id}/pause — status transition + audit log.
+  const [paused, setPaused] = useState(false);
+  // Reset KYB is honest-pending — without the provider wired we can't
+  // actually clear+re-pull the checks, so we record the request, not a
+  // fabricated "reset done".
+  // TODO(DB): POST /v1/kyb/{businessId}/reset — clear + re-queue the pull;
+  // outcome returns via the provider webhook.
+  const [resetRequested, setResetRequested] = useState(false);
+
+  const pause = () => {
+    setStatus(biz.id, 'paused');
+    setPaused(true);
+  };
+
   return (
     <Card>
       <CardHeader title="Destructive actions" description="Confirmation required. Audit-logged." />
       <CardBody className="space-y-2">
-        <Button variant="secondary" size="sm" fullWidth>
-          Pause onboarding
+        <Button variant="secondary" size="sm" fullWidth onClick={pause} aria-live="polite">
+          {paused ? 'Onboarding paused' : 'Pause onboarding'}
         </Button>
-        <Button variant="secondary" size="sm" fullWidth>
-          Reset KYB checks
+        <Button
+          variant="secondary"
+          size="sm"
+          fullWidth
+          onClick={() => setResetRequested(true)}
+          aria-live="polite"
+        >
+          {resetRequested ? 'Reset requested' : 'Reset KYB checks'}
         </Button>
-        <Button variant="danger" size="sm" fullWidth>
+        <Button variant="danger" size="sm" fullWidth onClick={onDeclineClose}>
           Decline + close
         </Button>
+        {resetRequested && (
+          <PendingNote label="Reset">
+            KYB reset requested — pending {KYB_PROVIDER} webhook. Checks not cleared yet.
+          </PendingNote>
+        )}
       </CardBody>
     </Card>
   );

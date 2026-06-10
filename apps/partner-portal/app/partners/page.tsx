@@ -1,11 +1,12 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PageHeader, PageBody, SearchIcon, XIcon } from '@eazepay/ui/web';
 import { BRANDS, BRAND_ORDER, type BrandCode } from '@eazepay/shared-types';
 import { Panel, PanelHeader } from '../../components/ae-panel';
 import { partners as MASTER_PARTNERS, type PartnerSummary } from '../../lib/master-data';
+import { subscribe, snapshot, serverSnapshot } from '../../lib/onboarding-status-store';
 
 /**
  * Partner Directory — the approved roster as a dense A&E table.
@@ -69,11 +70,51 @@ function formatApprovedOn(iso: string | undefined): string {
   return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: '2-digit' });
 }
 
+/* Initials from a legal name — mirrors the master roster's `initials`
+ * field so a promoted row renders consistently if that surface is added. */
+function initialsOf(legalName: string): string {
+  return legalName
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+}
+
 export default function PartnerDirectoryPage() {
   const router = useRouter();
   const [search, setSearch] = useState('');
   const [vertical, setVertical] = useState<VerticalKey>('all');
   const [page, setPage] = useState(0);
+
+  /* Businesses just approved into the directory from the onboarding detail
+   * page appear here immediately, concatenated ahead of the seed roster.
+   * Reload-safe via the localStorage store.
+   * TODO(DB): real version reads /v1/partners — the partner row is minted
+   * server-side on POST /v1/onboarding/{id}/approve, so this client store
+   * (and the concat) goes away. */
+  const store = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const roster = useMemo<PartnerSummary[]>(() => {
+    const promoted: PartnerSummary[] = store.promoted.map((p) => ({
+      id: p.id,
+      initials: initialsOf(p.legalName),
+      legalName: p.legalName,
+      email: p.email,
+      phone: p.phone,
+      // Synthetic niche — not rendered on this page; the directory buckets
+      // by `product`, not `niche`.
+      niche: 'consumer',
+      product: p.product,
+      status: 'approved',
+      approvedOn: p.approvedOn,
+      fundedCount: 0,
+      netCents: 0,
+    }));
+    /* De-dupe: a promoted business that already exists in the seed roster
+     * (re-approval after the demo was seeded) shouldn't double-row. */
+    const seedIds = new Set(MASTER_PARTNERS.map((p) => p.id));
+    return [...promoted.filter((p) => !seedIds.has(p.id)), ...MASTER_PARTNERS];
+  }, [store]);
 
   /* Vertical + search compose; resetting page to 0 on either change keeps
    * the pager from stranding the user on an empty trailing page. */
@@ -88,13 +129,13 @@ export default function PartnerDirectoryPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return MASTER_PARTNERS.filter((p) => {
+    return roster.filter((p) => {
       if (!partnerInVertical(p, vertical)) return false;
       if (q && !p.legalName.toLowerCase().includes(q) && !p.email.toLowerCase().includes(q))
         return false;
       return true;
     });
-  }, [search, vertical]);
+  }, [search, vertical, roster]);
 
   const total = filtered.length;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));

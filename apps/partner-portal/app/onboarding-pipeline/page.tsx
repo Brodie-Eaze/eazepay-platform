@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import {
   PageHeader,
@@ -30,6 +30,7 @@ import {
   type OnboardingStatus,
 } from '../../lib/onboarding-data';
 import { csrfHeaders } from '../../lib/client-csrf';
+import { subscribe, snapshot, serverSnapshot } from '../../lib/onboarding-status-store';
 
 /**
  * Onboarding Command Centre — the master operator queue.
@@ -131,6 +132,19 @@ const EXPIRY_OPTIONS: Array<{ hours: number; label: string }> = [
 export default function OnboardingPipelinePage() {
   const [tab, setTab] = useState<Tab>('all');
   const [query, setQuery] = useState('');
+  /* Operator status overrides (approve / decline / pause from the detail
+   * page) layered over the seed status so a business that just moved
+   * leaves the active queue. Reload-safe via the localStorage store.
+   * TODO(DB): replaces with the real status off /v1/onboarding. */
+  const store = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  /* Effective status for a business: an override wins over the seed. A
+   * 'paused' override isn't a seed OnboardingStatus, so map it to a value
+   * the active-queue filter excludes (it has no tab of its own — it just
+   * drops out of "All"). */
+  const effectiveStatus = useMemo(() => {
+    const ov = store.overrides;
+    return (b: OnboardingBusiness): OnboardingStatus | 'paused' => ov[b.id] ?? b.status;
+  }, [store]);
   const [showInvite, setShowInvite] = useState(false);
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [invitesLoading, setInvitesLoading] = useState(false);
@@ -173,9 +187,14 @@ export default function OnboardingPipelinePage() {
 
   const rows = useMemo(() => {
     if (tab === 'my_invites') return [];
-    const filtered = ONBOARDING_BUSINESSES.filter((b) =>
-      tab === 'all' ? b.status !== 'approved' && b.status !== 'declined' : b.status === tab,
-    );
+    const filtered = ONBOARDING_BUSINESSES.filter((b) => {
+      const s = effectiveStatus(b);
+      // 'all' is the active queue: anything terminal (approved/declined) or
+      // paused drops out. Status tabs match the effective status exactly.
+      return tab === 'all'
+        ? s !== 'approved' && s !== 'declined' && s !== 'paused'
+        : s === tab;
+    });
     if (!query.trim()) return filtered;
     const q = query.toLowerCase();
     return filtered.filter(
@@ -186,7 +205,7 @@ export default function OnboardingPipelinePage() {
         b.primaryContact.email.toLowerCase().includes(q) ||
         b.primaryContact.phone.includes(q),
     );
-  }, [tab, query]);
+  }, [tab, query, effectiveStatus]);
 
   const counts = useMemo(() => {
     const c: Record<Tab, number> = {
@@ -202,12 +221,14 @@ export default function OnboardingPipelinePage() {
       my_invites: 0,
     };
     ONBOARDING_BUSINESSES.forEach((b) => {
-      if (b.status !== 'approved' && b.status !== 'declined') c.all += 1;
-      c[b.status] += 1;
+      const s = effectiveStatus(b);
+      if (s !== 'approved' && s !== 'declined' && s !== 'paused') c.all += 1;
+      // 'paused' has no tab; only count statuses the tab strip displays.
+      if (s !== 'paused') c[s] += 1;
     });
     c.my_invites = invites.length;
     return c;
-  }, [invites]);
+  }, [invites, effectiveStatus]);
 
   return (
     <>
