@@ -1,571 +1,319 @@
 'use client';
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import {
-  PageHeader,
-  PageBody,
-  Card,
-  CardBody,
-  SearchIcon,
-  ChevronDownIcon,
-  ArrowRightIcon,
-  ExternalIcon,
-} from '@eazepay/ui/web';
-import { partners as MASTER_PARTNERS } from '../../lib/master-data';
+import { useRouter } from 'next/navigation';
+import { PageHeader, PageBody, SearchIcon, XIcon } from '@eazepay/ui/web';
+import { BRANDS, BRAND_ORDER, type BrandCode } from '@eazepay/shared-types';
+import { Panel, PanelHeader } from '../../components/ae-panel';
+import { partners as MASTER_PARTNERS, type PartnerSummary } from '../../lib/master-data';
 
 /**
- * Match a partners-page row back to a master roster partner by email
- * domain or first significant word of the legal name. Falls back to the
- * first master partner so the "Open control page" CTA never 404s.
- */
-function matchMasterId(name: string, email: string): string {
-  const lowerName = name.toLowerCase();
-  const lowerEmail = email.toLowerCase();
-  for (const mp of MASTER_PARTNERS) {
-    const firstWord = mp.legalName.split(' ')[0]!.toLowerCase();
-    if (lowerName.includes(firstWord) || lowerEmail.includes(firstWord)) return mp.id;
-    const domain = mp.email.split('@')[1]?.split('.')[0]?.toLowerCase();
-    if (domain && lowerEmail.includes(domain)) return mp.id;
-  }
-  return MASTER_PARTNERS[0]?.id ?? 'p_atlas';
-}
-
-/**
- * Partner Directory — direct port of Lovable's `/admin/partners` page,
- * including the inline-expand drill that opens a 4-section detail:
- *   • BUSINESS INFORMATION
- *   • BUSINESS DETAILS
- *   • FINANCIAL PROFILE
- *   • ACTIVE SERVICES (chips)
+ * Partner Directory — the approved roster as a dense A&E table.
+ *
+ * Every partner on this page is already approved (intake/decline lives in
+ * the onboarding pipeline), so the per-row "Approved" pill was retired as
+ * redundant noise — the page IS the approved set.
+ *
+ * Three surfaces sit above the table:
+ *   • a vertical segmented control (registry-driven, see VERTICALS below),
+ *   • a name/email search box,
+ *   • a 10-per-page pager with a live "Showing X–Y of N" count.
+ *
+ * Data is the canonical master roster (lib/master-data `partners`) — the
+ * same source the Control Panel reads — never a hand-keyed stub. Rows click
+ * straight through to /control-panel/[partnerId].
  */
 
-type Niche = 'coaching' | 'medical' | 'trades' | 'dental';
-interface PartnerDetail {
-  initials: string;
-  name: string;
-  product: 'MedPay' | 'TradePay' | 'CoachPay' | 'Multi-brand';
-  email: string;
-  phone: string;
-  approvedAt: string;
-  niche: Niche;
-  business: { businessName: string; contactName: string; website: string };
-  details: {
-    structure: string;
-    ein: string;
-    yearsInBusiness: string;
-    address: string;
-    stateOfIncorporation: string;
-  };
-  finance: {
-    monthlyRevenue: string;
-    avgTransaction: string;
-    estMonthlyVolume: string;
-    currentProcessor: string;
-    acceptsCreditCards: string;
-    previousMerchantAccount: string;
-    previousTerminated: string;
-    chargebackRate: string;
-  };
-  activeServices: string[];
+/* Vertical filter is driven off the canonical brand registry
+ * (@eazepay/shared-types BRAND_ORDER / BRANDS) so a new vertical — e.g.
+ * VetPay, once it lands in the BrandCode enum — appears here automatically
+ * with no edit to this file. We drop `direct` (EazePay Direct is the
+ * consumer-originated surface, not a partner-facing vertical) and prepend
+ * an explicit "All" segment.
+ *
+ * Each registry brand's display name (BRANDS[code].name → "MedPay",
+ * "TradePay", "CoachPay") matches the master-data `product` string exactly,
+ * which is how a partner is bucketed into a vertical below. */
+const PARTNER_BRAND_ORDER: BrandCode[] = BRAND_ORDER.filter((c) => c !== 'direct');
+
+type VerticalKey = 'all' | BrandCode;
+
+interface VerticalOption {
+  key: VerticalKey;
+  label: string;
 }
 
-const SEED: PartnerDetail[] = [
-  {
-    initials: 'PR',
-    name: 'Premier Coaching Group',
-    product: 'CoachPay',
-    email: 'sarah@premiercoaching.com',
-    phone: '(305) 555-0101',
-    approvedAt: '08/03/2026',
-    niche: 'coaching',
-    business: {
-      businessName: 'Premier Coaching Group',
-      contactName: 'Sarah Johnson',
-      website: 'https://premiercoaching.com',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '82-1234567',
-      yearsInBusiness: '3 – 5 years',
-      address: '1200 Brickell Ave, Suite 400, Miami, FL, 33131',
-      stateOfIncorporation: 'FL',
-    },
-    finance: {
-      monthlyRevenue: '$50,000 – $100,000',
-      avgTransaction: '$2,500 – $5,000',
-      estMonthlyVolume: '$75,000',
-      currentProcessor: 'Stripe',
-      acceptsCreditCards: 'Yes',
-      previousMerchantAccount: 'Yes',
-      previousTerminated: 'No',
-      chargebackRate: 'Under 1%',
-    },
-    activeServices: [
-      'CoachPay',
-      'EAZE Med Pay',
-      'EAZE Trade Pay',
-      'DialerPay',
-      'EZ Check',
-      'EAZE Processing',
-      'EAZE Affiliate',
-    ],
-  },
-  {
-    initials: 'ME',
-    name: 'MedFirst Solutions',
-    product: 'MedPay',
-    email: 'james@medfirst.com',
-    phone: '(212) 555-0202',
-    approvedAt: '08/03/2026',
-    niche: 'medical',
-    business: {
-      businessName: 'MedFirst Solutions',
-      contactName: 'James Park',
-      website: 'https://medfirst.com',
-    },
-    details: {
-      structure: 'Corporation',
-      ein: '13-4567890',
-      yearsInBusiness: '5 – 10 years',
-      address: '350 Madison Ave, New York, NY, 10017',
-      stateOfIncorporation: 'NY',
-    },
-    finance: {
-      monthlyRevenue: '$100,000 – $250,000',
-      avgTransaction: '$5,000 – $10,000',
-      estMonthlyVolume: '$150,000',
-      currentProcessor: 'Square',
-      acceptsCreditCards: 'Yes',
-      previousMerchantAccount: 'Yes',
-      previousTerminated: 'No',
-      chargebackRate: 'Under 1%',
-    },
-    activeServices: ['MedPay', 'EAZE Processing', 'EZ Check'],
-  },
-  {
-    initials: 'TR',
-    name: 'TradeForce Pro',
-    product: 'TradePay',
-    email: 'mike@tradeforce.com',
-    phone: '(415) 555-0303',
-    approvedAt: '08/03/2026',
-    niche: 'trades',
-    business: {
-      businessName: 'TradeForce Pro',
-      contactName: 'Mike Henderson',
-      website: 'https://tradeforcepro.com',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '94-7890123',
-      yearsInBusiness: '5 – 10 years',
-      address: '500 Howard St, San Francisco, CA, 94105',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '$250,000 – $500,000',
-      avgTransaction: '$10,000 – $25,000',
-      estMonthlyVolume: '$350,000',
-      currentProcessor: 'Authorize.net',
-      acceptsCreditCards: 'Yes',
-      previousMerchantAccount: 'Yes',
-      previousTerminated: 'No',
-      chargebackRate: 'Under 1%',
-    },
-    activeServices: ['TradePay', 'EAZE Processing'],
-  },
-  {
-    initials: 'DE',
-    name: 'Dental Care Partners',
-    product: 'MedPay',
-    email: 'amy@dentalcarepartners.com',
-    phone: '(310) 555-0404',
-    approvedAt: '08/03/2026',
-    niche: 'dental',
-    business: {
-      businessName: 'Dental Care Partners',
-      contactName: 'Amy Walker',
-      website: 'https://dentalcarepartners.com',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '95-2345678',
-      yearsInBusiness: '3 – 5 years',
-      address: '9100 Wilshire Blvd, Beverly Hills, CA, 90212',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '$50,000 – $100,000',
-      avgTransaction: '$2,500 – $5,000',
-      estMonthlyVolume: '$80,000',
-      currentProcessor: 'Stripe',
-      acceptsCreditCards: 'Yes',
-      previousMerchantAccount: 'Yes',
-      previousTerminated: 'No',
-      chargebackRate: 'Under 1%',
-    },
-    activeServices: ['MedPay', 'EZ Check', 'EAZE Processing'],
-  },
-  {
-    initials: 'EL',
-    name: 'Elite Life Coaching',
-    product: 'CoachPay',
-    email: 'dana@elitelife.co',
-    phone: '(702) 555-0505',
-    approvedAt: '08/03/2026',
-    niche: 'coaching',
-    business: {
-      businessName: 'Elite Life Coaching',
-      contactName: 'Dana Reeves',
-      website: 'https://elitelife.co',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '88-3456789',
-      yearsInBusiness: '1 – 3 years',
-      address: '3960 Howard Hughes Pkwy, Las Vegas, NV, 89169',
-      stateOfIncorporation: 'NV',
-    },
-    finance: {
-      monthlyRevenue: '$25,000 – $50,000',
-      avgTransaction: '$1,000 – $2,500',
-      estMonthlyVolume: '$40,000',
-      currentProcessor: 'Stripe',
-      acceptsCreditCards: 'Yes',
-      previousMerchantAccount: 'No',
-      previousTerminated: 'No',
-      chargebackRate: 'Under 1%',
-    },
-    activeServices: ['CoachPay', 'EAZE Affiliate'],
-  },
-  {
-    initials: 'PE',
-    name: 'Peak Performance Coaching',
-    product: 'CoachPay',
-    email: 'coach@eaze.test',
-    phone: '555-1003',
-    approvedAt: '22/12/2025',
-    niche: 'coaching',
-    business: {
-      businessName: 'Peak Performance Coaching',
-      contactName: 'Sam Tester',
-      website: 'https://peakperformance.test',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '00-0000000',
-      yearsInBusiness: '1 – 3 years',
-      address: 'Test Address',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '—',
-      avgTransaction: '—',
-      estMonthlyVolume: '—',
-      currentProcessor: '—',
-      acceptsCreditCards: '—',
-      previousMerchantAccount: '—',
-      previousTerminated: '—',
-      chargebackRate: '—',
-    },
-    activeServices: ['CoachPay'],
-  },
-  {
-    initials: 'ME',
-    name: 'MedCare Clinic',
-    product: 'MedPay',
-    email: 'medical@eaze.test',
-    phone: '555-1002',
-    approvedAt: '20/12/2025',
-    niche: 'medical',
-    business: {
-      businessName: 'MedCare Clinic',
-      contactName: 'Test User',
-      website: 'https://medcare.test',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '00-0000000',
-      yearsInBusiness: '3 – 5 years',
-      address: 'Test Address',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '—',
-      avgTransaction: '—',
-      estMonthlyVolume: '—',
-      currentProcessor: '—',
-      acceptsCreditCards: '—',
-      previousMerchantAccount: '—',
-      previousTerminated: '—',
-      chargebackRate: '—',
-    },
-    activeServices: ['MedPay'],
-  },
-  {
-    initials: 'TR',
-    name: 'TradesPro Services',
-    product: 'TradePay',
-    email: 'trades@eaze.test',
-    phone: '555-1001',
-    approvedAt: '15/12/2025',
-    niche: 'trades',
-    business: {
-      businessName: 'TradesPro Services',
-      contactName: 'Test User',
-      website: 'https://tradespro.test',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '00-0000000',
-      yearsInBusiness: '3 – 5 years',
-      address: 'Test Address',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '—',
-      avgTransaction: '—',
-      estMonthlyVolume: '—',
-      currentProcessor: '—',
-      acceptsCreditCards: '—',
-      previousMerchantAccount: '—',
-      previousTerminated: '—',
-      chargebackRate: '—',
-    },
-    activeServices: ['TradePay'],
-  },
-  {
-    initials: 'DE',
-    name: 'Demo Account',
-    product: 'Multi-brand',
-    email: 'demo@eaze.test',
-    phone: '555-1004',
-    approvedAt: '10/12/2025',
-    niche: 'trades',
-    business: {
-      businessName: 'Demo Account',
-      contactName: 'Test User',
-      website: 'https://demo.test',
-    },
-    details: {
-      structure: 'LLC',
-      ein: '00-0000000',
-      yearsInBusiness: '5 – 10 years',
-      address: 'Test Address',
-      stateOfIncorporation: 'CA',
-    },
-    finance: {
-      monthlyRevenue: '—',
-      avgTransaction: '—',
-      estMonthlyVolume: '—',
-      currentProcessor: '—',
-      acceptsCreditCards: '—',
-      previousMerchantAccount: '—',
-      previousTerminated: '—',
-      chargebackRate: '—',
-    },
-    activeServices: ['TradePay', 'MedPay'],
-  },
+const VERTICALS: VerticalOption[] = [
+  { key: 'all', label: 'All' },
+  ...PARTNER_BRAND_ORDER.map((code): VerticalOption => ({ key: code, label: BRANDS[code].name })),
 ];
 
-export default function PartnerDirectoryPage() {
-  const [search, setSearch] = useState('');
-  const [openIdx, setOpenIdx] = useState<number | null>(null);
+/* Does a partner belong to the given registry brand? Single-brand partners
+ * match on the exact product string; "Multi-brand" partners surface under
+ * every vertical so an operator filtering on MedPay still sees the cross-sell
+ * accounts. "All" short-circuits to true. */
+function partnerInVertical(p: PartnerSummary, key: VerticalKey): boolean {
+  if (key === 'all') return true;
+  if (p.product === 'Multi-brand') return true;
+  return p.product === BRANDS[key].name;
+}
 
-  const rows = useMemo(
-    () =>
-      SEED.filter((p) =>
-        search
-          ? p.name.toLowerCase().includes(search.toLowerCase()) ||
-            p.email.toLowerCase().includes(search.toLowerCase())
-          : true,
-      ),
-    [search],
-  );
+const PAGE_SIZE = 10;
+
+/* Master roster stores approvedOn as an ISO date (YYYY-MM-DD); render it in
+ * the locale's medium form, falling back to an em-dash when absent. */
+function formatApprovedOn(iso: string | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: '2-digit' });
+}
+
+export default function PartnerDirectoryPage() {
+  const router = useRouter();
+  const [search, setSearch] = useState('');
+  const [vertical, setVertical] = useState<VerticalKey>('all');
+  const [page, setPage] = useState(0);
+
+  /* Vertical + search compose; resetting page to 0 on either change keeps
+   * the pager from stranding the user on an empty trailing page. */
+  function selectVertical(key: VerticalKey) {
+    setVertical(key);
+    setPage(0);
+  }
+  function changeSearch(value: string) {
+    setSearch(value);
+    setPage(0);
+  }
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return MASTER_PARTNERS.filter((p) => {
+      if (!partnerInVertical(p, vertical)) return false;
+      if (q && !p.legalName.toLowerCase().includes(q) && !p.email.toLowerCase().includes(q))
+        return false;
+      return true;
+    });
+  }, [search, vertical]);
+
+  const total = filtered.length;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  /* Clamp the current page in case the active filter shrank the list below
+   * the page we were on (e.g. searching after paging forward). */
+  const safePage = Math.min(page, pageCount - 1);
+  const start = safePage * PAGE_SIZE;
+  const pageRows = filtered.slice(start, start + PAGE_SIZE);
+  /* Human 1-indexed range for the count line; empty result shows 0–0. */
+  const rangeFrom = total === 0 ? 0 : start + 1;
+  const rangeTo = Math.min(start + PAGE_SIZE, total);
 
   return (
     <>
       <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Partner Directory" />
       <PageBody>
-        <div className="flex items-center gap-2 mb-3">
-          <span className="text-[11px] font-semibold text-fg-secondary bg-bg-elevated border border-border rounded-full px-3 py-1 inline-flex items-center gap-1.5">
-            <SvgUsers /> {SEED.length} Partners
-          </span>
+        {/* Vertical segmented control — registry-driven (see VERTICALS). */}
+        <div
+          className="flex flex-wrap items-center gap-1 mb-3"
+          role="tablist"
+          aria-label="Filter by vertical"
+        >
+          {VERTICALS.map((v) => {
+            const active = vertical === v.key;
+            return (
+              <button
+                key={v.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectVertical(v.key)}
+                className={`h-8 px-3 rounded-md text-[12px] font-medium tracking-tight border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${
+                  active
+                    ? 'bg-ink text-white border-ink'
+                    : 'bg-surface text-ink2 border-line hover:bg-paper hover:text-ink'
+                }`}
+              >
+                {v.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated px-3 h-10 max-w-md mb-3">
-          <SearchIcon size={14} className="text-fg-muted" />
-          <input
-            placeholder="Search by name or email…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="flex-1 bg-transparent outline-none text-[13px] text-fg placeholder:text-fg-muted/80"
+        {/* Search — composes with the vertical filter above. */}
+        <div
+          className="flex flex-wrap items-stretch gap-2 mb-3"
+          role="search"
+          aria-label="Search partners"
+        >
+          <label className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 h-10 flex-1 min-w-[220px] sm:min-w-[260px] max-w-md focus-within:border-soft focus-within:ring-2 focus-within:ring-border-focus/30">
+            <SearchIcon size={14} className="text-soft" aria-hidden />
+            <span className="sr-only">Search partners by name or email</span>
+            <input
+              placeholder="Search by partner name or email…"
+              value={search}
+              onChange={(e) => changeSearch(e.target.value)}
+              aria-label="Search partners by name or email"
+              className="flex-1 bg-transparent outline-none text-[13px] text-ink placeholder:text-soft"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => changeSearch('')}
+                aria-label="Clear search"
+                className="inline-flex items-center justify-center h-7 w-7 -mr-1.5 rounded text-soft hover:text-ink hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+              >
+                <XIcon size={12} />
+              </button>
+            )}
+          </label>
+        </div>
+
+        <p className="text-[12px] text-muted mb-4" role="status" aria-live="polite">
+          {total} partner{total === 1 ? '' : 's'}
+        </p>
+
+        {/* Approved-partner table — A&E panel chrome, one row per partner.
+         * No status pill (the page is the approved set) and no inline-expand
+         * drill: the row navigates to the control panel for the detail. */}
+        <Panel>
+          <PanelHeader
+            title="Approved partners"
+            description={
+              vertical === 'all'
+                ? 'All verticals'
+                : `${VERTICALS.find((v) => v.key === vertical)?.label} partners`
+            }
+            action={
+              <span className="numeric text-[11px] text-soft">
+                {total === 0 ? '0 of 0' : `${rangeFrom}–${rangeTo} of ${total}`}
+              </span>
+            }
           />
-        </div>
-
-        <Card>
-          <CardBody className="p-0">
-            <ul className="divide-y divide-border">
-              {rows.map((p, i) => {
-                const open = openIdx === i;
-                return (
-                  <li key={p.email + i}>
+          <table
+            className="w-full border-separate border-spacing-0"
+            aria-label={`${total} approved partners`}
+          >
+            <thead>
+              <tr>
+                <Th>Partner</Th>
+                <Th>Vertical</Th>
+                <Th align="right">Approved</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {pageRows.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={3}
+                    role="status"
+                    className="px-5 py-14 text-center text-[13px] text-muted"
+                  >
+                    No partners match —{' '}
                     <button
                       type="button"
-                      onClick={() => setOpenIdx(open ? null : i)}
-                      className="w-full grid grid-cols-12 items-center gap-4 px-5 py-4 text-left hover:bg-bg-muted/40"
+                      onClick={() => {
+                        changeSearch('');
+                        selectVertical('all');
+                      }}
+                      className="text-blue-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
                     >
-                      <div className="col-span-6 flex items-center gap-3 min-w-0">
-                        <span className="size-10 rounded-full bg-bg-muted text-fg-secondary flex items-center justify-center font-semibold text-[12px] shrink-0">
-                          {p.initials}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[14px] font-semibold text-fg truncate flex items-center gap-2">
-                            {p.name}
-                            <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-bg-inverse text-white shrink-0">
-                              Approved
-                            </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-bg-muted text-fg-secondary shrink-0">
-                              {p.product}
-                            </span>
-                          </p>
-                          <p className="text-[12px] text-fg-muted truncate mt-0.5">
-                            {p.email} · {p.phone}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="col-span-5 text-right text-[12px] text-fg-muted">
-                        Approved {p.approvedAt}
-                      </div>
-                      <ChevronDownIcon
-                        size={14}
-                        className={
-                          'col-span-1 justify-self-end text-fg-muted transition-transform ' +
-                          (open ? 'rotate-180' : '')
-                        }
-                      />
+                      clear filters
                     </button>
-                    {open && <PartnerDetailPanel p={p} />}
-                  </li>
+                  </td>
+                </tr>
+              )}
+              {pageRows.map((p, idx) => {
+                /* Last row borderless — the footer's border-t closes the table. */
+                const cell = `px-5 py-3 align-middle ${
+                  idx === pageRows.length - 1 ? '' : 'border-b border-line2'
+                }`;
+                return (
+                  <tr
+                    key={p.id}
+                    onClick={() => router.push(`/control-panel/${p.id}`)}
+                    className="cursor-pointer hover:bg-paper transition-colors"
+                  >
+                    {/* PARTNER — name + contact eyebrow. The Link keeps keyboard
+                     * navigation while the row handles pointer clicks. */}
+                    <td className={cell}>
+                      <Link
+                        href={`/control-panel/${p.id}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
+                      >
+                        <span className="block max-w-[320px] truncate text-[13px] font-semibold leading-tight text-ink">
+                          {p.legalName}
+                        </span>
+                      </Link>
+                      <span className="eyebrow mt-0.5 block normal-case tracking-normal">
+                        {p.email}
+                        {p.phone ? ` · ${p.phone}` : ''}
+                      </span>
+                    </td>
+                    <td className={cell}>
+                      <span className="text-[13px] text-ink2">{p.product}</span>
+                    </td>
+                    <td className={`${cell} text-right`}>
+                      <span className="numeric text-[13px] text-ink2">
+                        {formatApprovedOn(p.approvedOn)}
+                      </span>
+                    </td>
+                  </tr>
                 );
               })}
-            </ul>
-          </CardBody>
-        </Card>
+            </tbody>
+          </table>
+
+          {/* Footer pager — 10 rows per page, Prev/Next, live range count. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-line2">
+            <p className="text-[12px] text-muted">
+              {total === 0
+                ? 'No partners to show'
+                : `Showing ${rangeFrom}–${rangeTo} of ${total} partner${total === 1 ? '' : 's'}`}
+            </p>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-soft numeric">
+                Page {safePage + 1} of {pageCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((pg) => Math.max(0, pg - 1))}
+                disabled={safePage === 0}
+                className="h-8 px-3 rounded-md border border-line bg-surface text-[12px] font-medium text-ink2 hover:bg-paper hover:text-ink disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((pg) => Math.min(pageCount - 1, pg + 1))}
+                disabled={safePage >= pageCount - 1}
+                className="h-8 px-3 rounded-md border border-line bg-surface text-[12px] font-medium text-ink2 hover:bg-paper hover:text-ink disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </Panel>
       </PageBody>
     </>
   );
 }
 
-function PartnerDetailPanel({ p }: { p: PartnerDetail }) {
+/* Header cell — A&E 11px uppercase tracked, hairline underline. */
+function Th({
+  children,
+  align = 'left',
+}: {
+  children: React.ReactNode;
+  align?: 'left' | 'right';
+}) {
   return (
-    <div className="px-5 pb-5 pt-4 grid grid-cols-1 md:grid-cols-3 gap-6 bg-bg-muted/30 border-t border-border">
-      <Section title="Business Information">
-        <Row k="Business Name" v={p.business.businessName} />
-        <Row k="Contact Name" v={p.business.contactName} />
-        <Row k="Email" v={p.email} />
-        <Row k="Phone" v={p.phone} />
-        <Row k="Website" v={p.business.website} />
-        <Row k="Industry" v={p.niche} cap />
-      </Section>
-      <Section title="Business Details">
-        <Row k="Structure" v={p.details.structure} />
-        <Row k="EIN / Tax ID" v={p.details.ein} />
-        <Row k="Years in Business" v={p.details.yearsInBusiness} />
-        <Row k="Address" v={p.details.address} />
-        <Row k="State of Incorporation" v={p.details.stateOfIncorporation} />
-      </Section>
-      <Section title="Financial Profile">
-        <Row k="Monthly Revenue" v={p.finance.monthlyRevenue} />
-        <Row k="Avg Transaction" v={p.finance.avgTransaction} />
-        <Row k="Est. Monthly Volume" v={p.finance.estMonthlyVolume} />
-        <Row k="Current Processor" v={p.finance.currentProcessor} />
-        <Row k="Accepts Credit Cards" v={p.finance.acceptsCreditCards} />
-        <Row k="Previous Merchant Account" v={p.finance.previousMerchantAccount} />
-        <Row k="Previous Account Terminated" v={p.finance.previousTerminated} />
-        <Row k="Monthly Chargeback Rate" v={p.finance.chargebackRate} />
-      </Section>
-      <div className="md:col-span-3 pt-2">
-        <p className="text-[10px] uppercase tracking-[0.18em] font-semibold text-fg-muted mb-2">
-          Active Services
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {p.activeServices.map((s) => (
-            <span
-              key={s}
-              className="text-[12px] font-medium px-2.5 py-1 rounded-full bg-bg-elevated border border-border text-fg-secondary"
-            >
-              {s}
-            </span>
-          ))}
-        </div>
-      </div>
-      <div className="md:col-span-3 pt-2 flex flex-wrap gap-2 border-t border-border mt-3">
-        <Link
-          href={`/control-panel/${matchMasterId(p.name, p.email)}`}
-          className="h-9 px-3 rounded-md bg-fg text-white text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-fg/90"
-        >
-          Open control page <ArrowRightIcon size={11} />
-        </Link>
-        <Link
-          href="/applications"
-          className="h-9 px-3 rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted inline-flex items-center gap-1.5"
-        >
-          View applications <ExternalIcon size={11} />
-        </Link>
-        <Link
-          href="/payouts"
-          className="h-9 px-3 rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted inline-flex items-center gap-1.5"
-        >
-          View payouts <ExternalIcon size={11} />
-        </Link>
-        <a
-          href={`mailto:${p.email}`}
-          className="h-9 px-3 rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted inline-flex items-center gap-1.5"
-        >
-          Email partner
-        </a>
-      </div>
-    </div>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <p className="text-[10px] uppercase tracking-[0.18em] font-semibold text-fg-muted mb-2">
-        {title}
-      </p>
-      <dl className="space-y-2">{children}</dl>
-    </div>
-  );
-}
-
-function Row({ k, v, cap }: { k: string; v: string; cap?: boolean }) {
-  return (
-    <div>
-      <dt className="text-[11px] text-fg-muted">{k}</dt>
-      <dd className={'text-[13px] text-fg ' + (cap ? 'capitalize' : '')}>{v || '—'}</dd>
-    </div>
-  );
-}
-
-function SvgUsers() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+    <th
+      scope="col"
+      className={`bg-surface px-5 py-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted border-b border-line2 whitespace-nowrap ${
+        align === 'right' ? 'text-right' : 'text-left'
+      }`}
     >
-      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
+      {children}
+    </th>
   );
 }
