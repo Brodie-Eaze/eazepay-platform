@@ -2,15 +2,22 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { middleware } from './middleware';
 import { signDemoPreset, _resetDemoCookieKeyCache } from './lib/demo-cookie';
+import {
+  signAccountSession,
+  _resetAccountCookieKeyCache,
+  ACCOUNT_COOKIE,
+} from './lib/account-cookie';
 
 /**
  * Middleware fence smoke tests.
  *
- * The middleware has two jobs: inject `x-pathname` on the RSC request
- * headers, and bounce unauthed requests to `/sign-in?from=<safe-path>`.
+ * The middleware has three fence jobs: inject `x-pathname` on the RSC
+ * request headers, bounce unauthed requests to `/sign-in?from=<safe-path>`,
+ * and confine brand-scoped sessions to their own `/v/<brand>` portal.
  * SEC-008 closed an open-redirect vector in `from`; SEC-103 added HMAC
  * signature verification on the demo cookie so a forged value fails
- * the auth fence.
+ * the auth fence; the tier fence closed the hole where any brand
+ * session (demo or account) could browse the master/operator surface.
  *
  * Note: `NextRequest` in vitest doesn't emit a real 302 — the Response
  * object carries the redirect target in its `Location` header.
@@ -33,6 +40,19 @@ async function demoAuthedRequest(url: string, preset = 'medpay'): Promise<NextRe
   });
 }
 
+async function accountAuthedRequest(
+  url: string,
+  brand: 'medpay' | 'tradepay' | 'coachpay' = 'medpay',
+): Promise<NextRequest> {
+  const signed = await signAccountSession(
+    { userId: 'user-1', brand, partnerId: 'partner-1' },
+    60,
+  );
+  return new NextRequest(url, {
+    headers: { cookie: `${ACCOUNT_COOKIE.name}=${signed}` },
+  });
+}
+
 function forgedDemoRequest(url: string, fakeValue = 'medpay'): NextRequest {
   // why: a bare preset (pre-SEC-103 cookie shape) is what an attacker
   // would set if they didn't have the HMAC secret.
@@ -44,6 +64,9 @@ function forgedDemoRequest(url: string, fakeValue = 'medpay'): NextRequest {
 describe('partner-portal middleware', () => {
   beforeEach(() => {
     _resetDemoCookieKeyCache();
+    _resetAccountCookieKeyCache();
+    // account-cookie falls back to DEMO_COOKIE_SECRET when no dedicated
+    // ACCOUNT_COOKIE_SECRET is set — the one test secret signs both.
     process.env.DEMO_COOKIE_SECRET = 'unit-test-secret-x'.padEnd(40, '_');
   });
 
@@ -103,7 +126,12 @@ describe('partner-portal middleware', () => {
 
   describe('SEC-103 — signed demo cookie enforcement', () => {
     it('valid signed demo cookie passes through', async () => {
-      const req = await demoAuthedRequest('http://localhost:3004/control-panel');
+      // why /v/medpay: this case asserts SEC-103 (valid signature =
+      // session). The default `medpay` preset is brand-tier, so the
+      // tier fence would bounce it off /control-panel — its own
+      // portal is the pass-through surface. Tier behaviour itself is
+      // covered in the tier-fence describe block below.
+      const req = await demoAuthedRequest('http://localhost:3004/v/medpay');
       const res = await middleware(req);
       expect(res.headers.get('location')).toBeNull();
     });
@@ -125,6 +153,90 @@ describe('partner-portal middleware', () => {
       });
       const res = await middleware(req);
       expect(res.status).toBe(307);
+    });
+  });
+
+  describe('tier fence — brand sessions confined to /v/<brand>', () => {
+    it('brand demo session requesting a master path redirects to its portal', async () => {
+      const req = await demoAuthedRequest('http://localhost:3004/audit', 'medpay');
+      const res = await middleware(req);
+      expect(res.status).toBe(302);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/v/medpay');
+    });
+
+    it('brand account session requesting a master path redirects to its portal', async () => {
+      const req = await accountAuthedRequest('http://localhost:3004/payouts', 'tradepay');
+      const res = await middleware(req);
+      expect(res.status).toBe(302);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/v/tradepay');
+    });
+
+    it("brand session requesting another brand's portal redirects to its own", async () => {
+      const req = await demoAuthedRequest('http://localhost:3004/v/tradepay/billing', 'medpay');
+      const res = await middleware(req);
+      expect(res.status).toBe(302);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/v/medpay');
+    });
+
+    it('brand session requesting bare /v (no brand segment) redirects to its own portal', async () => {
+      const req = await accountAuthedRequest('http://localhost:3004/v', 'coachpay');
+      const res = await middleware(req);
+      expect(res.status).toBe(302);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/v/coachpay');
+    });
+
+    it('brand session inside its own portal passes through', async () => {
+      const req = await accountAuthedRequest('http://localhost:3004/v/medpay/billing', 'medpay');
+      const res = await middleware(req);
+      expect(res.headers.get('location')).toBeNull();
+      expect(res.headers.get('x-middleware-request-x-pathname')).toBe('/v/medpay/billing');
+    });
+
+    it('brand session can still browse public paths (no portal bounce)', async () => {
+      const req = await demoAuthedRequest('http://localhost:3004/help', 'medpay');
+      const res = await middleware(req);
+      expect(res.headers.get('location')).toBeNull();
+    });
+
+    it('master demo session requesting a master path passes through', async () => {
+      const req = await demoAuthedRequest('http://localhost:3004/control-panel', 'master');
+      const res = await middleware(req);
+      expect(res.headers.get('location')).toBeNull();
+      expect(res.headers.get('x-middleware-request-x-pathname')).toBe('/control-panel');
+    });
+
+    it('master session may inspect a brand portal (/v/medpay passes)', async () => {
+      const real = await middleware(realAuthedRequest('http://localhost:3004/v/medpay'));
+      expect(real.headers.get('location')).toBeNull();
+      const demo = await middleware(
+        await demoAuthedRequest('http://localhost:3004/v/medpay', 'master'),
+      );
+      expect(demo.headers.get('location')).toBeNull();
+    });
+
+    it('no session → unchanged behaviour: master path still bounces to /sign-in, not a portal', async () => {
+      const res = await middleware(unauthedRequest('http://localhost:3004/audit'));
+      expect(res.status).toBe(307);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/sign-in');
+      expect(u.searchParams.get('from')).toBe('/audit');
+    });
+
+    it('fail-closed: a verified demo preset outside both allow-lists grants NO tier (signed-out)', async () => {
+      // Simulates the latent drift case: a hypothetical 4th brand added
+      // to the demo enum but not to BRAND_CODES/OPERATOR_PRESETS in
+      // middleware.ts. The cookie's HMAC verifies, but resolveTier must
+      // fail closed — bounce to /sign-in, never master.
+      const req = await demoAuthedRequest('http://localhost:3004/audit', 'newbrand');
+      const res = await middleware(req);
+      expect(res.status).toBe(307);
+      const u = new URL(res.headers.get('location')!);
+      expect(u.pathname).toBe('/sign-in');
+      expect(u.searchParams.get('from')).toBe('/audit');
     });
   });
 });
