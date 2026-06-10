@@ -21,6 +21,7 @@ import {
 } from '@eazepay/ui/web';
 import { Modal } from '../../../components/a11y';
 import { Panel, PanelHeader, PanelBody, KpiTile, HealthBar } from '../../../components/ae-panel';
+import { pushNotificationWithMasterMirror } from '../../../lib/notifications';
 
 /* Locally-typed Button wrapper to sidestep the codebase-wide
  * upstream-Button JSX-children inference issue. */
@@ -634,7 +635,12 @@ export default function PartnerDetailPage() {
       <PageBody className="pt-5">
         <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
           {tab === 'overview' && (
-            <OverviewTab partner={partner} setPartner={setPartner} flash={flash} />
+            <OverviewTab
+              partner={partner}
+              setPartner={setPartner}
+              flash={flash}
+              partnerId={base.id}
+            />
           )}
           {tab === 'users' && <UsersTab partnerId={base.id} email={base.email} flash={flash} />}
           {tab === 'applications' && (
@@ -674,10 +680,12 @@ function OverviewTab({
   partner,
   setPartner,
   flash,
+  partnerId,
 }: {
   partner: ReturnType<typeof useState<any>>[0];
   setPartner: ReturnType<typeof useState<any>>[1];
   flash: (m: string) => void;
+  partnerId: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(partner);
@@ -697,7 +705,10 @@ function OverviewTab({
   }
 
   return (
-    <Panel>
+    <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      {/* Profile spans the main column; Send-a-message rides the right rail. */}
+      <div className="xl:col-span-2">
+        <Panel>
       <PanelHeader
         title="Partner profile"
         description="Master record. Updates here propagate to KYB, payouts, and partner-facing portal."
@@ -816,6 +827,267 @@ function OverviewTab({
             onChange={(v) => setDraft({ ...draft, niche: v as Niche })}
             options={['medical', 'trades', 'coaching', 'dental', 'consumer']}
           />
+        </div>
+      </PanelBody>
+        </Panel>
+      </div>
+
+      {/* Right rail — operator → merchant comms. */}
+      <div className="space-y-4">
+        <SendMessageCard partnerId={partnerId} partner={partner} flash={flash} />
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------------- */
+/*  Overview right-rail: Send a message (Email · SMS · Push)               */
+/* ----------------------------------------------------------------------- */
+
+/**
+ * Operator → merchant composer. Mirrors the onboarding-pipeline "Send a
+ * message" card structure 1:1 (navy channel pills, templates list, single
+ * Send button), but adds a third channel — PUSH — which is only valid here
+ * because this merchant has a LIVE partner portal (the onboarding business
+ * does not). The three channels route differently:
+ *
+ *   EMAIL → Resend transactional send                       (TODO: wire)
+ *   SMS   → Twilio programmable SMS                          (TODO: wire)
+ *   PUSH  → in-portal: lights the merchant's NotificationBell
+ *           (red-bubble unread) AND emails them              (bell: LIVE,
+ *           email leg: TODO via Resend)
+ *
+ * Honesty rule: Email/SMS have no backend yet, so the button does NOT fake
+ * a "Sent ✓". It renders an explicit "Queued — wiring pending" result with
+ * the relevant TODO. PUSH is the one channel that genuinely does something
+ * today: it writes to the per-merchant notification store
+ * (pushNotificationWithMasterMirror) so the merchant's bell really lights,
+ * and the master operator's bell gets the mirror — exactly the model the
+ * NotificationBell already reads. The companion email leg is still TODO.
+ *
+ * ── WIRING TODOs (3) ──────────────────────────────────────────────────
+ *   1. EMAIL  → POST /v1/messages/email   → Resend (templates + audit log)
+ *   2. SMS    → POST /v1/messages/sms     → Twilio (E.164 + opt-out check)
+ *   3. PUSH   → keep the in-portal bell write (live), but add the email
+ *              fan-out leg via the same Resend path as #1, and replace the
+ *              localStorage store with POST /v1/notifications when the BFF
+ *              lands (NotificationBell read surface stays unchanged).
+ */
+type SendChannel = 'email' | 'sms' | 'push';
+
+function SendMessageCard({
+  partnerId,
+  partner,
+  flash,
+}: {
+  partnerId: string;
+  partner: any;
+  flash: (m: string) => void;
+}) {
+  const [channel, setChannel] = useState<SendChannel>('email');
+  const [subject, setSubject] = useState('');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [result, setResult] = useState<{ tone: 'queued' | 'pushed'; text: string } | null>(null);
+
+  // Operator → merchant templates. Each populates the composer on click —
+  // EMAIL fills subject + body, PUSH fills title + body, SMS fills body.
+  const templates: Array<{ label: string; subject: string; title: string; body: string }> = [
+    {
+      label: 'Application update',
+      subject: 'Update on your application',
+      title: 'Application update',
+      body: `Hi ${partner.contactName} — there's an update on one of your applications. Sign in to your ${partner.brand} portal to review the latest status.`,
+    },
+    {
+      label: 'Document needed',
+      subject: 'Action needed: document required',
+      title: 'Document required',
+      body: `We need one more document to keep your application moving. Please upload it in your ${partner.brand} portal at your earliest convenience.`,
+    },
+    {
+      label: 'Welcome / portal access',
+      subject: `Welcome to ${partner.brand} — your portal is ready`,
+      title: 'Your portal is ready',
+      body: `Welcome aboard, ${partner.contactName}. Your ${partner.brand} partner portal is live — sign in to submit applications, track funding, and manage your team.`,
+    },
+  ];
+
+  function applyTemplate(t: (typeof templates)[number]) {
+    setSubject(t.subject);
+    setTitle(t.title);
+    setBody(t.body);
+    setResult(null);
+  }
+
+  const canSend =
+    body.trim().length > 0 &&
+    (channel !== 'email' || subject.trim().length > 0) &&
+    (channel !== 'push' || title.trim().length > 0);
+
+  function send(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canSend) return;
+
+    if (channel === 'push') {
+      // LIVE today: write to this merchant's notification store. The
+      // merchant's NotificationBell (recipient=<partnerId>) picks this up
+      // on its next 5s poll / storage event and lights the red bubble. The
+      // master mirror also drops into the operator's own bell.
+      pushNotificationWithMasterMirror({
+        recipient: partnerId,
+        kind: 'system',
+        title: title.trim(),
+        body: body.trim(),
+        masterTitle: `Push sent to ${partner.legalName}: ${title.trim()}`,
+      });
+      // TODO(email-leg): also send the companion email via Resend (#1/#3).
+      setResult({
+        tone: 'pushed',
+        text: `Push delivered to ${partner.legalName}'s portal bell. Companion email — wiring pending (Resend).`,
+      });
+      flash('Push sent to partner portal');
+    } else {
+      // EMAIL / SMS have no transport wired yet. Be honest: queue it,
+      // label it, and surface the exact TODO. Never fake a real send.
+      setResult({
+        tone: 'queued',
+        text:
+          channel === 'email'
+            ? 'Queued — email transport wiring pending (Resend). Nothing sent yet.'
+            : 'Queued — SMS transport wiring pending (Twilio). Nothing sent yet.',
+      });
+      flash(`${channel.toUpperCase()} queued — wiring pending`);
+    }
+
+    setSubject('');
+    setTitle('');
+    setBody('');
+  }
+
+  const INPUT =
+    'w-full h-9 rounded-md border border-line bg-surface px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft';
+
+  return (
+    <Panel>
+      <PanelHeader
+        title="Send a message"
+        description="Email, SMS, or push to this merchant. Push appears in their portal's notification bell and emails them."
+      />
+      <PanelBody>
+        {result && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-3 rounded-md border border-line bg-paper px-3 py-2 text-[12px] text-ink2"
+          >
+            <span className="eyebrow mr-1.5 align-middle">
+              {result.tone === 'pushed' ? 'Pushed' : 'Queued'}
+            </span>
+            {result.text}
+          </div>
+        )}
+
+        {/* Channel toggle — three navy-active pills (Email · SMS · Push). */}
+        <div
+          className="flex gap-1 mb-3"
+          role="tablist"
+          aria-label="Message channel"
+        >
+          {(['email', 'sms', 'push'] as const).map((c) => (
+            <button
+              key={c}
+              type="button"
+              role="tab"
+              aria-selected={channel === c}
+              onClick={() => {
+                setChannel(c);
+                setResult(null);
+              }}
+              className={
+                'flex-1 h-8 rounded-md text-[11px] uppercase tracking-[0.08em] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ' +
+                (channel === c
+                  ? 'bg-ink text-white'
+                  : 'text-ink2 bg-line2 hover:bg-line')
+              }
+            >
+              {c}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={send} className="space-y-2.5">
+          {channel === 'email' && (
+            <label className="block">
+              <span className="sr-only">Email subject</span>
+              <input
+                placeholder="Subject"
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                aria-label="Email subject"
+                className={INPUT}
+              />
+            </label>
+          )}
+          {channel === 'push' && (
+            <label className="block">
+              <span className="sr-only">Push title</span>
+              <input
+                placeholder="Notification title"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                aria-label="Push notification title"
+                className={INPUT}
+              />
+            </label>
+          )}
+          <label className="block">
+            <span className="sr-only">Message body</span>
+            <textarea
+              placeholder={
+                channel === 'push'
+                  ? 'Notification body — keep under 120 characters'
+                  : channel === 'sms'
+                    ? '160-character SMS body'
+                    : 'Email body'
+              }
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={channel === 'email' ? 5 : 3}
+              aria-label="Message body"
+              className="w-full rounded-md border border-line bg-surface px-3 py-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft"
+            />
+          </label>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-[10px] text-muted leading-tight">
+              {channel === 'push'
+                ? 'Lights their portal bell now; email leg pending.'
+                : channel === 'email'
+                  ? `${partner.email} · via Resend (pending).`
+                  : `${partner.phone || 'no phone on file'} · via Twilio (pending).`}
+            </p>
+            <Button size="sm" type="submit" disabled={!canSend}>
+              <SendIcon size={13} aria-hidden /> Send
+            </Button>
+          </div>
+        </form>
+
+        {/* Quick templates — populate the composer on click (real interaction). */}
+        <div className="mt-3 pt-3 border-t border-line2">
+          <p className="eyebrow mb-2">Quick templates</p>
+          <ul className="space-y-1">
+            {templates.map((t) => (
+              <li key={t.label}>
+                <button
+                  type="button"
+                  onClick={() => applyTemplate(t)}
+                  className="text-left w-full text-[12px] text-ink2 hover:text-ink hover:bg-paper px-2 py-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                >
+                  {t.label}
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       </PanelBody>
     </Panel>
