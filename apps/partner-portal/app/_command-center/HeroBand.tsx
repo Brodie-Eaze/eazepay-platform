@@ -93,7 +93,7 @@ export function HeroBand({
   const active = buckets[period];
 
   return (
-    <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] px-5 py-4 text-white">
+    <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] px-5 py-3 text-white">
       {/* Ambient grid — tasteful, low-opacity, like the reference. */}
       <div
         aria-hidden
@@ -119,16 +119,16 @@ export function HeroBand({
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
               EAZEPAY · {context} · {eyebrowDate}
             </p>
-            <p className="mt-1 text-[12px] text-white/60">
+            <p className="mt-0.5 text-[12px] text-white/60">
               {subtitleTemplate.replace('{period}', PERIOD_PHRASE[period])}
             </p>
-            {/* The headline number — a touch smaller, with a white→light-blue
-                sheen so it reads premium instead of flat (Brodie: "bring it
-                to life with that bluish tinge"). */}
-            <p className="numeric mt-1.5 bg-gradient-to-b from-white to-[#93C5FD] bg-clip-text text-[27px] font-bold leading-none tracking-tight text-transparent">
+            {/* The headline number — compact, with a white→light-blue sheen so
+                it reads premium instead of flat (Brodie: "bring it to life with
+                that bluish tinge" + "make the navy header smaller"). */}
+            <p className="numeric mt-1 bg-gradient-to-b from-white to-[#93C5FD] bg-clip-text text-[23px] font-bold leading-none tracking-tight text-transparent">
               {active.fundedVolume}
             </p>
-            <p className="mt-1 text-[11px] text-white/40">{active.windowLabel}</p>
+            <p className="mt-0.5 text-[11px] text-white/40">{active.windowLabel}</p>
           </div>
 
           {/* Period segmented control — pills in a row; active = white/navy. */}
@@ -160,7 +160,7 @@ export function HeroBand({
         </div>
 
         {/* KPI columns — one row, hairline-separated, recomputed per period. */}
-        <div className="mt-4 grid grid-cols-2 border-t border-white/10 pt-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="mt-3 grid grid-cols-2 border-t border-white/10 pt-2.5 sm:grid-cols-3 lg:grid-cols-6">
           {active.kpis.map((k, i) => (
             <div
               key={k.label}
