@@ -21,6 +21,12 @@ import { useState } from 'react';
  * Palette: navy → light-blue ramp ONLY (no green/red, no rainbow). Highest
  * band (760+) is the lightest blue, lowest band (<620) is navy — the strong
  * end of the same ramp.
+ *
+ * SIZE + HOVER (Brodie's reference notes): the donut is COMPACT so it sits in
+ * a corner of its panel beside the approval-trend line — not stretched full
+ * width. Hover is RESTRAINED: a gentle segment highlight (a hair of extra
+ * stroke + the rest dimmed) and a QUIET center % readout — NO dramatic
+ * arc-thickening, no jumpy center swap.
  */
 
 export interface DonutSegment {
@@ -35,8 +41,11 @@ export interface DonutSegment {
   color: string;
 }
 
-const RADIUS = 52;
-const STROKE = 18;
+/* Compact geometry — the donut sits in a corner, not stretched. */
+const SIZE = 108;
+const CENTER = SIZE / 2;
+const RADIUS = 40;
+const STROKE = 14;
 const CIRC = 2 * Math.PI * RADIUS;
 
 export function CreditDonut({
@@ -51,10 +60,10 @@ export function CreditDonut({
   if (total === 0 || segments.length === 0) {
     // Honest-empty — no scored applications on record.
     return (
-      <div className="flex flex-col items-center justify-center py-10 text-center">
+      <div className="flex flex-col items-center justify-center py-8 text-center">
         <div
-          className="mb-3 h-20 w-20 rounded-full"
-          style={{ boxShadow: 'inset 0 0 0 18px #EEF1F5' }}
+          className="mb-3 h-16 w-16 rounded-full"
+          style={{ boxShadow: 'inset 0 0 0 14px #EEF1F5' }}
           aria-hidden
         />
         <p className="text-sm font-medium text-muted">No credit data yet</p>
@@ -71,17 +80,17 @@ export function CreditDonut({
   let cursor = 0;
 
   return (
-    <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:gap-6">
+    <div className="flex flex-row items-center gap-5">
       <div
         className="relative shrink-0"
-        style={{ width: 140, height: 140 }}
+        style={{ width: SIZE, height: SIZE }}
         onMouseLeave={() => setActive(null)}
       >
-        <svg width={140} height={140} viewBox="0 0 140 140" className="-rotate-90">
+        <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="-rotate-90">
           {/* Track */}
           <circle
-            cx={70}
-            cy={70}
+            cx={CENTER}
+            cy={CENTER}
             r={RADIUS}
             fill="none"
             stroke="#EEF1F5"
@@ -92,18 +101,22 @@ export function CreditDonut({
             const offset = cursor;
             cursor += len;
             const isActive = active === s.key;
+            const dim = active !== null && !isActive;
             return (
               <circle
                 key={s.key}
-                cx={70}
-                cy={70}
+                cx={CENTER}
+                cy={CENTER}
                 r={RADIUS}
                 fill="none"
                 stroke={s.color}
-                strokeWidth={isActive ? STROKE + 4 : STROKE}
+                /* Restrained hover: NO arc-thickening. Highlight is a gentle
+                   +1px on the active arc and a quiet dim on the rest. */
+                strokeWidth={isActive ? STROKE + 1 : STROKE}
+                strokeOpacity={dim ? 0.45 : 1}
                 strokeDasharray={`${Math.max(len - 1, 0)} ${CIRC}`}
                 strokeDashoffset={-offset}
-                className="cursor-pointer transition-[stroke-width] duration-150"
+                className="cursor-pointer transition-[stroke-opacity,stroke-width] duration-150"
                 onMouseEnter={() => setActive(s.key)}
                 role="img"
                 aria-label={`${s.label}: ${Math.round(s.fraction * 100)} percent, ${s.count} applications`}
@@ -111,30 +124,20 @@ export function CreditDonut({
             );
           })}
         </svg>
-        {/* Center readout — defaults to total; reflects the hovered band. */}
+        {/* Center readout — quiet. The total stays put; on hover only the small
+            sub-line swaps to the band's % (no big jumpy number swap). */}
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-          {activeSeg ? (
-            <>
-              <span className="numeric text-[20px] font-bold leading-none tracking-tight text-ink">
-                {Math.round(activeSeg.fraction * 100)}%
-              </span>
-              <span className="numeric mt-0.5 text-[10px] text-muted">
-                {activeSeg.count} {activeSeg.count === 1 ? 'app' : 'apps'}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="numeric text-[22px] font-bold leading-none tracking-tight text-ink">
-                {total}
-              </span>
-              <span className="mt-0.5 text-[9px] uppercase tracking-[0.1em] text-soft">scored</span>
-            </>
-          )}
+          <span className="numeric text-[18px] font-bold leading-none tracking-tight text-ink">
+            {activeSeg ? `${Math.round(activeSeg.fraction * 100)}%` : total}
+          </span>
+          <span className="mt-0.5 text-[9px] uppercase tracking-[0.1em] text-soft">
+            {activeSeg ? `${activeSeg.count} ${activeSeg.count === 1 ? 'app' : 'apps'}` : 'scored'}
+          </span>
         </div>
       </div>
 
       {/* Legend — hover a row to drive the same active state as the arcs. */}
-      <ul className="min-w-0 flex-1 space-y-1.5" role="list">
+      <ul className="min-w-0 flex-1 space-y-1" role="list">
         {segments.map((s) => {
           const isActive = active === s.key;
           return (

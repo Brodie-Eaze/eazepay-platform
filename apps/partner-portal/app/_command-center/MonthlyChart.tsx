@@ -18,8 +18,14 @@ import { useState } from 'react';
  *   - Empty months stay INERT: no bar, no tooltip, no fabricated value — a
  *     hairline dashed baseline tick only.
  *
- * Palette: bars use the A&E light-blue accent; tooltip is a hairline card,
- * tabular numerics, navy text. No green/red here (that's KPI-deltas only).
+ * Palette: bars are LIGHT GREY (Brodie's reference note — "blue is a bit too
+ * much, use light grey"): slate-200 (#E2E8F0) resting, a touch darker
+ * (slate-300 / #CBD5E1) on hover. Tooltip is a hairline card, tabular
+ * numerics, navy text. No blue, no green/red here (that's KPI-deltas only).
+ *
+ * The axis is a FULL trailing-12-months span (server-built, ending the current
+ * month), so every chart shows 12 columns even when a month has zero records —
+ * those render a hairline baseline tick, never a fabricated bar.
  */
 
 export interface MonthPoint {
@@ -61,7 +67,7 @@ export function MonthlyChart({
               {p.populated ? (
                 <span
                   className={`w-full rounded-t-sm transition-colors ${
-                    isActive ? 'bg-blue-500' : 'bg-blue-500/85'
+                    isActive ? 'bg-slate-300' : 'bg-slate-200'
                   }`}
                   style={{ height: Math.max(p.heightPx, 3) }}
                 />

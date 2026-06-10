@@ -8,51 +8,49 @@ import {
 } from '../lib/partner-health';
 import { MonthlyChart, type MonthPoint } from './_command-center/MonthlyChart';
 import { CreditDonut, type DonutSegment } from './_command-center/CreditDonut';
+import {
+  HeroBand,
+  type PeriodKey,
+  type PeriodMetrics,
+  type HeroDelta,
+} from './_command-center/HeroBand';
+import { ApprovalTrendLine, type TrendPoint } from './_command-center/ApprovalTrendLine';
 
 /**
  * Master Command Center — the daily-driver portfolio view, rebuilt to the
- * A&E command-center standard (navy hero band → clickable monthly volume +
- * funded charts → Partner Portfolio & Concentration).
+ * A&E command-center standard and then reworked against Brodie's reference
+ * hero image (the A&E Solutions Intelligence hero band).
  *
  * ONE honesty rule governs this page — the same rule as /insights: every
  * number is DERIVED at render from the application records the platform
  * actually has (lib/master-data.ts applications[] / partners[]).
  *
- * Brodie's three walkthrough asks, layered on without regressing the rebuild:
- *   #1 HOVER A BAR → SEE ITS NUMBER. Both monthly charts now render the
- *      client MonthlyChart (_command-center/MonthlyChart.tsx): hover/focus a
- *      populated bar → A&E tooltip with that month's exact value. Bars stay
- *      click-through Links to /applications?month=YYYY-MM; empty months inert.
- *   #2 CREDIT INSIGHTS DONUT, REAL. A real FICO-band distribution derived
- *      from applications[].fico (standard bands), rendered as the A&E donut
- *      (_command-center/CreditDonut.tsx) with hover-% per segment. Honest-
- *      empty ("No credit data yet") when nothing is scored. Navy→light-blue
- *      ramp only. Changes daily as real credit flows through applications.
- *   #3 KPI DELTAS, light green-up / light red-down — the ONE sanctioned
- *      green/red on this page (Brodie override of the house no-green/red rule,
- *      Command Center KPI deltas ONLY). kpiDelta() builds the mechanism; it
- *      lights up automatically when a REAL prior period exists. There is NO
- *      prior-period data on record today, so deltas render absent — NEVER
- *      fabricated to show the colors.
+ * What the reference pass changed (kept everything Brodie loves —
+ * real-derived data, no leaderboard, honest-or-empty):
+ *   #1 HERO BAND → compact navy band matching the reference anatomy: eyebrow /
+ *      thin subtitle / one big funded number / a working period segmented
+ *      control (Today · WTD · MTD · QTD · YTD · T12 · All) / six hairline-
+ *      separated KPI columns. The SERVER derives a metrics bucket per period
+ *      from the real application dates; the client HeroBand switches between
+ *      them. A period with no records shows 0 / "—", never fabricated. Default
+ *      = T12 so the demo data (Apr–May 2026) is visible on load.
+ *   #2 MONTHLY CHARTS → full trailing-12-months axis (ending the current
+ *      month); LIGHT GREY bars (Brodie: blue was too much). Hover still shows
+ *      the exact number; click still routes to /applications?month=YYYY-MM.
+ *      Empty months render a baseline tick, not a fake bar.
+ *   #3 CREDIT INSIGHTS → compact donut in a corner, restrained hover, sitting
+ *      beside a real approval-rate-by-month LINE chart (both derived).
+ *   #4 PARTNER PORTFOLIO → four properly-aligned columns
+ *      (PARTNER | FUNDED $ · SHARE | APPROVAL | HEALTH) with the share + health
+ *      bars rendering at their true widths.
  *
- * What this page replaced (the amateur tells that were here before):
- *   - Partner LEADERBOARD + trophy on #1 → Partner Portfolio &
- *     Concentration: top partners framed as RISK (funded $, share-of-total
- *     as the anchor column, approval, health). A quiet "concentration" tag
- *     marks a partner whose share clears the threshold — never red, never a
- *     winner.
- *   - Hardcoded KPIs ('478' submitted, '70' approved, fixed +12% / −15%
- *     deltas) → real counts off applications[]. Deltas now go through
- *     kpiDelta() and only render when a REAL prior period exists (#3).
- *   - Monthly chart arrays with zeroed future months (Apr/May = 0) → real
- *     per-month buckets derived from application dates; the axis spans only
- *     the months the records actually cover. Every month with data is a
- *     CLICKABLE bar → /applications?month=YYYY-MM, now with a hover tooltip
- *     (#1). Months with no records are inert + visibly empty (no fake bar).
- *   - Credit-insights donut (center "35" while the legend summed to 44,
- *     unlabeled) → rebuilt REAL (#2): a FICO-band distribution derived from
- *     applications[].fico, with hover-% per band; honest-empty when nothing
- *     is scored. Never hardcoded.
+ * The honesty machinery is unchanged from the rebuild:
+ *   - Partner Portfolio & Concentration (NOT a leaderboard): top partners
+ *     framed as RISK, share-of-total the anchor, quiet concentration tag.
+ *   - KPI deltas are the ONE sanctioned green/red (Brodie override) and only
+ *     light up when a REAL prior period exists — none on record today, so they
+ *     render absent. Never fabricated to show the colors.
+ *   - Credit donut + approval line are derived live and honest-empty.
  */
 
 /* ----------------------------------------------------------------------- */
@@ -82,8 +80,199 @@ function fmtDay(iso: string | undefined): string {
   return `${MONTH_FULL[Number(m) - 1] ?? ''} ${Number(d)}, ${y}`;
 }
 
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_TITLE = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+/** Date → "Tuesday, June 10" for the hero eyebrow. */
+function fmtEyebrowDate(d: Date): string {
+  return `${WEEKDAYS[d.getUTCDay()]}, ${MONTH_TITLE[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+/** Date → "May 9" — for compact window labels. */
+function fmtShortDay(d: Date): string {
+  return `${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
 /* ----------------------------------------------------------------------- */
-/*  Derivations — every figure on this page traces to applications[].       */
+/*  The "now" anchor — the records date, so the demo data is always live.    */
+/*                                                                          */
+/*  Brodie's records run ~Apr–May 2026 while the wall-clock may be later.    */
+/*  Anchoring "now" to the latest application date keeps every relative      */
+/*  period (Today / WTD / MTD / …) meaningful against the data that exists,  */
+/*  instead of pointing at an empty wall-clock month. The eyebrow shows this */
+/*  anchor date so nothing is misrepresented.                               */
+/* ----------------------------------------------------------------------- */
+
+const sortedDates = applications.map((a) => a.date).sort();
+const firstDate = sortedDates[0];
+const lastDate = sortedDates[sortedDates.length - 1];
+
+const NOW = lastDate ? new Date(`${lastDate}T00:00:00Z`) : new Date('2026-05-09T00:00:00Z');
+
+/** Parse an application ISO date ("2026-05-04") to a UTC Date. */
+function parseDay(iso: string): Date {
+  return new Date(`${iso}T00:00:00Z`);
+}
+
+/* ----------------------------------------------------------------------- */
+/*  Period windows — derived from the real application dates (Brodie ask #1) */
+/*                                                                          */
+/*  Each period resolves to an inclusive [start, end] UTC window relative   */
+/*  to NOW (the records anchor). The server slices applications[] per window */
+/*  and computes a full metrics bucket; the client HeroBand switches between */
+/*  them. A window with no applications yields 0 / "—" — honest, never faked. */
+/* ----------------------------------------------------------------------- */
+
+function startOfWeek(d: Date): Date {
+  // Week starts Monday (ISO-ish): back up to the most recent Monday.
+  const day = d.getUTCDay(); // 0 = Sun
+  const diff = (day + 6) % 7; // days since Monday
+  const s = new Date(d);
+  s.setUTCDate(d.getUTCDate() - diff);
+  return s;
+}
+function startOfQuarter(d: Date): Date {
+  const qStartMonth = Math.floor(d.getUTCMonth() / 3) * 3;
+  return new Date(Date.UTC(d.getUTCFullYear(), qStartMonth, 1));
+}
+function monthsBack(d: Date, n: number): Date {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - n, d.getUTCDate()));
+}
+
+function periodWindow(key: PeriodKey): { start: Date; end: Date } {
+  const end = NOW;
+  switch (key) {
+    case 'today':
+      return { start: NOW, end };
+    case 'wtd':
+      return { start: startOfWeek(NOW), end };
+    case 'mtd':
+      return { start: new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1)), end };
+    case 'qtd':
+      return { start: startOfQuarter(NOW), end };
+    case 'ytd':
+      return { start: new Date(Date.UTC(NOW.getUTCFullYear(), 0, 1)), end };
+    case 't12':
+      return { start: monthsBack(NOW, 12), end };
+    case 'all':
+    default:
+      return { start: firstDate ? parseDay(firstDate) : new Date('1970-01-01T00:00:00Z'), end };
+  }
+}
+
+interface RawMetrics {
+  total: number;
+  approvedPlus: number;
+  declined: number;
+  decided: number;
+  fundedCount: number;
+  fundedCents: number;
+  approvalRate: number | null;
+  avgDealCents: number | null;
+  pullThrough: number | null;
+  start: Date;
+  end: Date;
+}
+
+function metricsForWindow(start: Date, end: Date): RawMetrics {
+  const rows = applications.filter((a) => {
+    const d = parseDay(a.date);
+    return d >= start && d <= end;
+  });
+  const funded = rows.filter((a) => a.status === 'funded');
+  const fundedCount = funded.length;
+  const fundedCents = funded.reduce((s, a) => s + a.amountCents, 0);
+  const approvedPlus = rows.filter((a) => a.status === 'approved' || a.status === 'funded').length;
+  const declined = rows.filter((a) => a.status === 'declined').length;
+  const decided = approvedPlus + declined;
+  return {
+    total: rows.length,
+    approvedPlus,
+    declined,
+    decided,
+    fundedCount,
+    fundedCents,
+    approvalRate: decided > 0 ? approvedPlus / decided : null,
+    avgDealCents: fundedCount > 0 ? Math.round(fundedCents / fundedCount) : null,
+    pullThrough: rows.length > 0 ? fundedCount / rows.length : null,
+    start,
+    end,
+  };
+}
+
+/* Build the six KPI columns Brodie named, in display order, for a window:
+   Applications received · Approval rate · Funded loans · Avg deal ·
+   Pull-through · Declined. Deltas pass undefined (no prior period on record). */
+function buildKpis(m: RawMetrics): PeriodMetrics['kpis'] {
+  const noDelta: HeroDelta | null = null; // seam for real prior-period history.
+  return [
+    {
+      label: 'Applications received',
+      value: String(m.total),
+      sub: m.total === 1 ? '1 record in period' : `${m.total} records in period`,
+      delta: noDelta,
+    },
+    {
+      label: 'Approval rate',
+      value: m.approvalRate !== null ? fmtPct(m.approvalRate) : '—',
+      sub: m.decided > 0 ? `${m.approvedPlus} of ${m.decided} decided` : 'no decided apps',
+      delta: noDelta,
+    },
+    {
+      label: 'Funded loans',
+      value: String(m.fundedCount),
+      sub: 'status = funded',
+      delta: noDelta,
+    },
+    {
+      label: 'Avg deal',
+      value: m.avgDealCents !== null ? fmtUsd(m.avgDealCents) : '—',
+      sub: 'per funded loan',
+      delta: noDelta,
+    },
+    {
+      label: 'Pull-through',
+      value: m.pullThrough !== null ? fmtPct(m.pullThrough) : '—',
+      sub: `${m.fundedCount} funded of ${m.total} received`,
+      delta: noDelta,
+    },
+    {
+      label: 'Declined',
+      value: String(m.declined),
+      sub: m.decided > 0 ? `${fmtPct(m.decided > 0 ? m.declined / m.decided : 0, 0)} of decided` : 'none decided',
+      delta: noDelta,
+    },
+  ];
+}
+
+function windowLabel(m: RawMetrics, key: PeriodKey): string {
+  if (m.total === 0) return 'no records in this period';
+  const loans = `${m.fundedCount} ${m.fundedCount === 1 ? 'loan' : 'loans'}`;
+  if (key === 'today') return `${fmtShortDay(m.end)} · ${loans}`;
+  return `${fmtShortDay(m.start)} – ${fmtShortDay(m.end)} · ${loans}`;
+}
+
+const PERIOD_KEYS: PeriodKey[] = ['today', 'wtd', 'mtd', 'qtd', 'ytd', 't12', 'all'];
+
+const periodBuckets = PERIOD_KEYS.reduce((acc, key) => {
+  const { start, end } = periodWindow(key);
+  const m = metricsForWindow(start, end);
+  acc[key] = {
+    windowLabel: windowLabel(m, key),
+    fundedVolume: fmtUsd(m.fundedCents),
+    kpis: buildKpis(m),
+  };
+  return acc;
+}, {} as Record<PeriodKey, PeriodMetrics>);
+
+/* Default to the period that actually shows the demo data. The records sit in
+   the trailing 12 months, so default = T12 (never empty on load); every other
+   selector still functions and is honest. */
+const DEFAULT_PERIOD: PeriodKey = 't12';
+
+/* ----------------------------------------------------------------------- */
+/*  All-time totals — still used by the panel chrome counts below.          */
 /* ----------------------------------------------------------------------- */
 
 const totalApps = applications.length;
@@ -91,31 +280,14 @@ const fundedApps = applications.filter((a) => a.status === 'funded');
 const fundedCount = fundedApps.length;
 const fundedCents = fundedApps.reduce((s, a) => s + a.amountCents, 0);
 
-const approvedPlus = applications.filter(
-  (a) => a.status === 'approved' || a.status === 'funded',
-).length;
-const declinedCount = applications.filter((a) => a.status === 'declined').length;
-const decidedCount = approvedPlus + declinedCount;
-
-const approvalRate = decidedCount > 0 ? approvedPlus / decidedCount : null;
-const avgDealCents = fundedCount > 0 ? Math.round(fundedCents / fundedCount) : null;
-const pullThrough = totalApps > 0 ? fundedCount / totalApps : null;
-
-/* Actual record window — derived from the data, never an invented period. */
-const sortedDates = applications.map((a) => a.date).sort();
-const firstDate = sortedDates[0];
-const lastDate = sortedDates[sortedDates.length - 1];
-const recordWindow = `${fmtDay(firstDate)} – ${fmtDay(lastDate)}`;
-
 /* ----------------------------------------------------------------------- */
-/*  Monthly series — derived buckets across the REAL record range only.     */
+/*  Monthly series — FULL trailing-12-months axis (Brodie ask #2).          */
 /*                                                                          */
-/*  The axis spans first→last application month inclusive (no future        */
-/*  months invented). Each month carries its real application count and     */
-/*  real funded-dollar sum; months the records don't touch render inert     */
-/*  and visibly empty. A month with ANY application data is clickable and    */
-/*  routes to /applications?month=YYYY-MM (the applications page reads that  */
-/*  param to pre-select its month filter).                                  */
+/*  The axis is the 12 months ending the current (NOW) month, one bucket    */
+/*  per month, even months with zero records — those render a baseline tick */
+/*  in the chart, never a fabricated bar. Each month carries its real        */
+/*  application count + real funded-dollar sum; a populated month is a       */
+/*  clickable Link → /applications?month=YYYY-MM.                            */
 /* ----------------------------------------------------------------------- */
 
 interface MonthBucket {
@@ -124,31 +296,26 @@ interface MonthBucket {
   short: string; // May
   apps: number;
   fundedCents: number;
+  /* decided/positives for the approval-rate trend line. */
+  positives: number;
+  decided: number;
 }
 
-function buildMonthAxis(): MonthBucket[] {
-  if (!firstDate || !lastDate) return [];
-  const start = firstDate.slice(0, 7).split('-');
-  const end = lastDate.slice(0, 7).split('-');
-  const sy = Number(start[0]);
-  const sm = Number(start[1]);
-  const ey = Number(end[0]);
-  const em = Number(end[1]);
-  if (!sy || !sm || !ey || !em) return [];
-
+function buildTrailing12Axis(): MonthBucket[] {
   const axis: MonthBucket[] = [];
-  let y = sy;
-  let m = sm;
-  // Guard the loop so a malformed range can't spin forever.
-  for (let guard = 0; guard < 240; guard += 1) {
-    const ym = `${y}-${String(m).padStart(2, '0')}`;
-    axis.push({ ym, label: monthLabel(ym), short: MONTH_ABBR[m - 1] ?? ym, apps: 0, fundedCents: 0 });
-    if (y === ey && m === em) break;
-    m += 1;
-    if (m > 12) {
-      m = 1;
-      y += 1;
-    }
+  // Start 11 months before NOW's month, walk forward to NOW's month inclusive.
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - i, 1));
+    const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    axis.push({
+      ym,
+      label: monthLabel(ym),
+      short: MONTH_ABBR[d.getUTCMonth()] ?? ym,
+      apps: 0,
+      fundedCents: 0,
+      positives: 0,
+      decided: 0,
+    });
   }
   const byYm = new Map(axis.map((b) => [b.ym, b]));
   for (const a of applications) {
@@ -156,17 +323,20 @@ function buildMonthAxis(): MonthBucket[] {
     if (!b) continue;
     b.apps += 1;
     if (a.status === 'funded') b.fundedCents += a.amountCents;
+    if (a.status === 'approved' || a.status === 'funded') {
+      b.positives += 1;
+      b.decided += 1;
+    } else if (a.status === 'declined') {
+      b.decided += 1;
+    }
   }
   return axis;
 }
 
-const monthAxis = buildMonthAxis();
+const monthAxis = buildTrailing12Axis();
 const maxMonthApps = Math.max(1, ...monthAxis.map((b) => b.apps));
 const maxMonthFunded = Math.max(1, ...monthAxis.map((b) => b.fundedCents));
 
-/* The chart heights are computed here (server) so the client MonthlyChart
- * stays a thin interactivity shell. heightPx scales each populated month
- * against the metric's max; empty months get 0 and render as a baseline tick. */
 const CHART_BODY_PX = 168 - 22; // chart height minus the on-bar label row.
 
 function toMonthPoints(
@@ -204,20 +374,25 @@ const fundedPoints = toMonthPoints(
   (b) => `${b.label} · ${fmtUsd(b.fundedCents)} funded`,
 );
 
+/* Approval-rate-by-month trend line (Brodie ask #3 — the metric beside the
+   donut). Derived from the SAME trailing-12 axis: rate = positives ÷ decided
+   per month; a month with no decided applications is a GAP (rate null), never
+   a fabricated 0%. */
+const approvalTrend: TrendPoint[] = monthAxis.map((b) => {
+  const rate = b.decided > 0 ? b.positives / b.decided : null;
+  return {
+    ym: b.ym,
+    short: b.short,
+    rate,
+    tooltip:
+      rate !== null
+        ? `${b.label} · ${fmtPct(rate, 0)} approved · ${b.positives} of ${b.decided} decided`
+        : `${b.label} · no decided applications`,
+  };
+});
+
 /* ----------------------------------------------------------------------- */
-/*  Credit Insights — REAL FICO-band distribution (Brodie ask #2).          */
-/*                                                                          */
-/*  Bucketed straight off applications[].fico into the standard bands. This */
-/*  is DERIVED at render: it shifts as new scored applications land, exactly */
-/*  as Brodie wants ("that circle should change daily based on the credit   */
-/*  actually being checked"). Nothing about the distribution is hardcoded.  */
-/*                                                                          */
-/*  Honest-empty: applications with no usable score (fico <= 0 / NaN) are    */
-/*  excluded; if none qualify, segments is empty and the donut shows "No     */
-/*  credit data yet" rather than an invented ring.                          */
-/*                                                                          */
-/*  Colors: A&E navy→light-blue ramp only — highest band the lightest blue,  */
-/*  lowest band navy. No green/red, no rainbow.                              */
+/*  Credit Insights — REAL FICO-band distribution (unchanged honesty).      */
 /* ----------------------------------------------------------------------- */
 
 interface FicoBandDef {
@@ -227,7 +402,6 @@ interface FicoBandDef {
   color: string; // A&E navy→light-blue ramp
 }
 
-/** Standard FICO bands, ordered high → low (light blue → navy on the ramp). */
 const FICO_BANDS: FicoBandDef[] = [
   { key: '760+', label: '760+ · Super-prime', min: 760, color: '#BFDBFE' },
   { key: '700-759', label: '700–759 · Prime', min: 700, color: '#60A5FA' },
@@ -245,7 +419,6 @@ for (const a of scoredApps) {
   if (band) ficoCounts.set(band.key, (ficoCounts.get(band.key) ?? 0) + 1);
 }
 
-/* Only bands that actually occur become segments (no zero-width arcs). */
 const creditSegments: DonutSegment[] = FICO_BANDS.map((band) => {
   const count = ficoCounts.get(band.key) ?? 0;
   return {
@@ -258,71 +431,13 @@ const creditSegments: DonutSegment[] = FICO_BANDS.map((band) => {
 }).filter((seg) => seg.count > 0);
 
 /* ----------------------------------------------------------------------- */
-/*  KPI delta mechanism (Brodie ask #3) — the ONE sanctioned green/red on    */
-/*  this page. Brodie explicitly overrode the house no-green/red rule for    */
-/*  Command Center KPI deltas ONLY: light green ▲ for up, light red ▼ for    */
-/*  down. Everything else on the page stays strictly A&E navy/blue.          */
-/*                                                                          */
-/*  HONESTY: kpiDelta() returns null unless a REAL prior-period value is     */
-/*  passed. There is NO prior-period history on record today, so every call  */
-/*  below passes `undefined` and NO delta renders — the colors stay dark     */
-/*  until real history flows. We do NOT fabricate a prior value to show the  */
-/*  green/red. When period history lands, pass it in and the deltas light    */
-/*  up automatically.                                                        */
+/*  Partner Portfolio & Concentration — fixed column alignment + bars       */
+/*  (Brodie ask #4). The leaderboard's honest replacement: top partners by   */
+/*  funded $, framed as RISK; share-of-total is the anchor.                  */
 /* ----------------------------------------------------------------------- */
 
-interface KpiDelta {
-  /** Formatted magnitude, e.g. "+8.2%". */
-  value: string;
-  direction: 'up' | 'down' | 'flat';
-  /** Tailwind tint class — the sanctioned soft green/red (no bright tones). */
-  tint: string;
-  arrow: string;
-}
-
-/**
- * Build a KPI delta from a current + prior value. Returns null when there is
- * no real prior period — the mechanism that lights up once history exists.
- * `prior` is intentionally optional so callers can wire it the day a true
- * prior-period figure is available; passing undefined = no delta (today).
- */
-function kpiDelta(current: number, prior: number | undefined): KpiDelta | null {
-  if (prior === undefined || !Number.isFinite(prior) || prior === 0) return null;
-  const pct = (current - prior) / Math.abs(prior);
-  if (Math.abs(pct) < 0.0005) {
-    return { value: '0.0%', direction: 'flat', tint: 'text-muted', arrow: '–' };
-  }
-  const up = pct > 0;
-  return {
-    value: `${up ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`,
-    direction: up ? 'up' : 'down',
-    // Soft tints — the sanctioned green/red. Not bright (no -500/-600 saturation jumps).
-    tint: up ? 'text-emerald-600' : 'text-rose-600',
-    arrow: up ? '▲' : '▼',
-  };
-}
-
-/* Prior-period values are not on record yet → undefined everywhere. This is
- * the seam: when a real prior period exists, replace `undefined` with the
- * prior figure and the colored delta appears with no other change. */
-const totalAppsDelta = kpiDelta(totalApps, undefined);
-const approvalRateDelta = approvalRate !== null ? kpiDelta(approvalRate, undefined) : null;
-const fundedCountDelta = kpiDelta(fundedCount, undefined);
-const avgDealDelta = avgDealCents !== null ? kpiDelta(avgDealCents, undefined) : null;
-const pullThroughDelta = pullThrough !== null ? kpiDelta(pullThrough, undefined) : null;
-
-/* ----------------------------------------------------------------------- */
-/*  Partner Portfolio & Concentration — the leaderboard's honest            */
-/*  replacement. Top partners by funded $, framed as RISK: the anchor       */
-/*  column is SHARE of total funded, not rank. A partner clearing the       */
-/*  concentration threshold gets a quiet muted tag (never red, never a      */
-/*  trophy).                                                                 */
-/* ----------------------------------------------------------------------- */
-
-/** Share above this fraction of total funded earns the concentration tag. */
 const CONCENTRATION_THRESHOLD = 0.22;
 
-/** Reference date for the health score — fixed so server render is stable. */
 const HEALTH_AS_OF = lastDate ? new Date(`${lastDate}T00:00:00Z`) : new Date('2026-05-09T00:00:00Z');
 
 interface PortfolioRow {
@@ -334,8 +449,6 @@ interface PortfolioRow {
   health: PartnerHealth | null;
 }
 
-/* Funded $ per partner is the partner roster's own net figure where it
- * exists (the canonical all-time funded volume), grouped by partner id. */
 const totalNetCents = partners.reduce((s, p) => s + p.netCents, 0);
 
 const portfolioRows: PortfolioRow[] = partners
@@ -369,46 +482,15 @@ const portfolioRows: PortfolioRow[] = partners
 const concentratedShare = portfolioRows[0]?.share ?? 0;
 
 /* ----------------------------------------------------------------------- */
-/*  A&E table chrome — same grid pattern as /insights + /control-panel.     */
+/*  A&E table chrome — shared grid template so HEAD + ROW cells line up.    */
+/*                                                                          */
+/*  FIX (Brodie ask #4): one explicit grid template drives BOTH the header  */
+/*  and every row, so PARTNER | FUNDED $ · SHARE | APPROVAL | HEALTH stay    */
+/*  in lockstep. Numerics right-align; column widths are fixed.             */
 /* ----------------------------------------------------------------------- */
 
-const TBL_HEAD =
-  'grid grid-cols-12 px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2';
-const TBL_ROW =
-  'grid grid-cols-12 items-center px-5 py-3 text-[12px] border-b border-line2 last:border-b-0 hover:bg-paper/70';
-
-function HeroKpi({
-  label,
-  value,
-  hint,
-  delta,
-}: {
-  label: string;
-  value: React.ReactNode;
-  hint?: string;
-  /* The ONE sanctioned green/red on this page (Brodie ask #3). null = no real
-   * prior period on record → nothing renders (no fabricated colored delta). */
-  delta?: KpiDelta | null;
-}) {
-  return (
-    <div>
-      <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/45">{label}</p>
-      <div className="mt-0.5 flex items-baseline gap-1.5">
-        <p className="numeric text-[15px] font-semibold tracking-tight">{value}</p>
-        {delta && (
-          <span
-            className={`numeric inline-flex items-center gap-0.5 rounded px-1 text-[10px] font-semibold bg-white/10 ${delta.tint}`}
-            title={`vs prior period: ${delta.value}`}
-          >
-            <span aria-hidden>{delta.arrow}</span>
-            {delta.value}
-          </span>
-        )}
-      </div>
-      {hint && <p className="text-[10px] leading-tight text-white/40">{hint}</p>}
-    </div>
-  );
-}
+const PORTFOLIO_COLS =
+  'grid items-center gap-4 grid-cols-[minmax(0,1fr)_180px_84px_180px] px-5';
 
 const BAND_LABEL: Record<HealthBand, string> = {
   healthy: 'Healthy',
@@ -435,141 +517,80 @@ export default function CommandCenter() {
         <span aria-current="page">Command Center</span>
       </nav>
 
-      {/* Navy hero band — one real headline number + a rail of real KPIs. */}
-      <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] p-4 text-white lg:p-5">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 opacity-[0.06]"
-          style={{
-            backgroundImage:
-              'linear-gradient(rgba(255,255,255,0.4) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.4) 1px, transparent 1px)',
-            backgroundSize: '32px 32px',
-          }}
-        />
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -right-24 -top-24 h-[300px] w-[300px] rounded-full opacity-25"
-          style={{
-            background: 'radial-gradient(circle, rgba(96,165,250,0.7) 0%, rgba(96,165,250,0) 70%)',
-          }}
-        />
-        <div className="relative">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
-            COMMAND CENTER · PORTFOLIO &amp; FUNDING · RECORDS {recordWindow}
-          </p>
-          <h1 className="mt-1.5 text-[15px] font-semibold tracking-tight">Funded volume</h1>
-          <p className="numeric mt-2 text-[30px] font-bold leading-none tracking-tight">
-            {fmtUsd(fundedCents)}
-          </p>
-          <p className="mt-1.5 text-[11px] text-white/40">
-            total funded · sum of funded applications&apos; amounts · {fundedCount} loans
-          </p>
+      {/* Hero band (#1) — compact navy band, working period control, six KPI
+          columns. Server derives every period bucket; client switches. */}
+      <HeroBand
+        eyebrowDate={fmtEyebrowDate(NOW)}
+        buckets={periodBuckets}
+        defaultPeriod={DEFAULT_PERIOD}
+      />
 
-          {/* KPI rail — each figure with its derivation, no deltas. */}
-          <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/10 pt-3 md:grid-cols-3 lg:grid-cols-5">
-            {/* Deltas (#3) are wired through but null today — no prior period
-                on record, so the sanctioned green/red stays absent. */}
-            <HeroKpi
-              label="Applications received"
-              value={String(totalApps)}
-              hint="all application records"
-              delta={totalAppsDelta}
-            />
-            <HeroKpi
-              label="Approval rate"
-              value={approvalRate !== null ? fmtPct(approvalRate) : '—'}
-              hint={
-                decidedCount > 0 ? `${approvedPlus} of ${decidedCount} decided` : 'no decided applications'
-              }
-              delta={approvalRateDelta}
-            />
-            <HeroKpi
-              label="Funded loans"
-              value={String(fundedCount)}
-              hint="status = funded"
-              delta={fundedCountDelta}
-            />
-            <HeroKpi
-              label="Avg deal"
-              value={avgDealCents !== null ? fmtUsd(avgDealCents) : '—'}
-              hint="per funded loan"
-              delta={avgDealDelta}
-            />
-            <HeroKpi
-              label="Pull-through"
-              value={pullThrough !== null ? fmtPct(pullThrough) : '—'}
-              hint={`${fundedCount} funded of ${totalApps} received`}
-              delta={pullThroughDelta}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Row 1 — clickable monthly charts (application volume + funded $). */}
+      {/* Row 1 — full-12-month charts, LIGHT GREY bars (#2). */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel>
           <PanelHeader
             title="Application volume by month"
-            description="Derived from application record dates — click a month to drill in"
+            description="Trailing 12 months — click a populated month to drill in"
             action={<span className="numeric text-[11px] text-soft">{totalApps} total</span>}
           />
           <div className="p-5">
-            {monthAxis.length === 0 ? (
-              <p className="py-6 text-sm text-soft">No application records on file.</p>
-            ) : (
-              <MonthlyChart
-                points={appPoints}
-                metricNote="applications per month, derived from record dates"
-              />
-            )}
+            <MonthlyChart
+              points={appPoints}
+              metricNote="applications per month, derived from record dates"
+            />
           </div>
         </Panel>
 
         <Panel>
           <PanelHeader
             title="Funded amount by month"
-            description="Sum of funded applications per month — click a month to drill in"
+            description="Trailing 12 months — sum of funded applications per month"
             action={<span className="numeric text-[11px] text-soft">{fmtUsdCompact(fundedCents)}</span>}
           />
           <div className="p-5">
-            {monthAxis.length === 0 ? (
-              <p className="py-6 text-sm text-soft">No funded records on file.</p>
-            ) : (
-              <MonthlyChart
-                points={fundedPoints}
-                metricNote="funded $ per month, sum of funded amounts"
-              />
-            )}
+            <MonthlyChart
+              points={fundedPoints}
+              metricNote="funded $ per month, sum of funded amounts"
+            />
           </div>
         </Panel>
       </div>
 
-      {/* Row 1.5 — Credit Insights donut (#2): REAL FICO-band distribution
-          derived from applications[].fico, hover-% per segment, honest-empty
-          when nothing is scored. Navy→light-blue ramp only. */}
+      {/* Row 1.5 — Credit Insights (#3): compact donut in the corner +
+          approval-rate-by-month line beside it. Both real-derived, honest-
+          empty. */}
       <Panel>
         <PanelHeader
           title="Credit insights"
-          description="FICO-band mix across scored applications — derived live from the application flow"
+          description="FICO-band mix + approval-rate trend — derived live from the application flow"
           action={
             <span className="numeric text-[11px] text-soft">
               {scoredCount} scored of {totalApps}
             </span>
           }
         />
-        <div className="p-5">
-          <CreditDonut segments={creditSegments} total={scoredCount} />
-          <p className="mt-4 border-t border-line2 pt-2.5 text-[10.5px] text-soft">
-            bands bucketed from applications[].fico (760+ / 700–759 / 660–699 / 620–659 / &lt;620) ·
-            shifts as new credit is checked through the application flow · hover a segment for its
-            share &amp; count · honest-empty when no application carries a score.
-          </p>
+        <div className="grid grid-cols-1 gap-5 p-5 lg:grid-cols-2 lg:gap-8">
+          {/* Compact donut — sits in its corner, not stretched. */}
+          <div>
+            <p className="eyebrow mb-3">FICO-band mix · scored applications</p>
+            <CreditDonut segments={creditSegments} total={scoredCount} />
+          </div>
+          {/* Approval-rate trend line — A&E styling, hairline grid, real data. */}
+          <div className="lg:border-l lg:border-line2 lg:pl-8">
+            <p className="eyebrow mb-3">Approval rate by month · trailing 12</p>
+            <ApprovalTrendLine points={approvalTrend} />
+          </div>
         </div>
+        <p className="border-t border-line2 px-5 py-2.5 text-[10.5px] text-soft">
+          bands bucketed from applications[].fico (760+ / 700–759 / 660–699 / 620–659 / &lt;620) ·
+          approval rate = (approved + funded) ÷ decided, per month · both shift as new credit flows
+          through the application flow · honest-empty when no application carries a score or no month
+          is decided.
+        </p>
       </Panel>
 
-      {/* Row 2 — Partner Portfolio & Concentration (the leaderboard's
-          honest replacement: top partners framed as RISK, share-of-total
-          the anchor column, quiet concentration tag — no trophy). */}
+      {/* Row 2 — Partner Portfolio & Concentration (#4): four aligned columns,
+          working share + health bars. The leaderboard's honest replacement. */}
       <Panel>
         <PanelHeader
           title="Partner portfolio &amp; concentration"
@@ -584,18 +605,24 @@ export default function CommandCenter() {
           <p className="px-5 py-6 text-sm text-soft">No partner funding on record.</p>
         ) : (
           <>
-            <div className={TBL_HEAD}>
-              <div className="col-span-4">Partner</div>
-              <div className="col-span-3 text-right">Funded $ · share</div>
-              <div className="col-span-2 text-right">Approval</div>
-              <div className="col-span-3">Health</div>
+            <div
+              className={`${PORTFOLIO_COLS} py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2`}
+            >
+              <div>Partner</div>
+              <div className="text-right">Funded $ · share</div>
+              <div className="text-right">Approval</div>
+              <div>Health</div>
             </div>
             {portfolioRows.map((p) => {
               const concentrated = p.share >= CONCENTRATION_THRESHOLD;
+              const sharePct = Math.max(2, Math.round(p.share * 100));
               return (
-                <div key={p.name} className={TBL_ROW}>
+                <div
+                  key={p.name}
+                  className={`${PORTFOLIO_COLS} py-3 text-[12px] border-b border-line2 last:border-b-0 hover:bg-paper/70`}
+                >
                   {/* PARTNER */}
-                  <div className="col-span-4 min-w-0 flex items-center gap-2">
+                  <div className="min-w-0 flex items-center gap-2">
                     {p.id ? (
                       <Link
                         href={`/control-panel/${p.id}`}
@@ -615,32 +642,39 @@ export default function CommandCenter() {
                       </span>
                     )}
                   </div>
-                  {/* FUNDED $ · SHARE — the anchor column. Share leads the eye. */}
-                  <div className="col-span-3 text-right">
-                    <span className="numeric text-[12.5px] font-bold tracking-tight text-ink">
-                      {fmtPct(p.share, 0)}
-                    </span>
-                    <span className="numeric text-[11px] text-muted"> · {fmtUsdCompact(p.fundedCents)}</span>
-                    {/* Share bar — the visual weight of the concentration. */}
-                    <div className="mt-1 ml-auto bar-track w-24">
+
+                  {/* FUNDED $ · SHARE — the anchor column. Numbers right-aligned,
+                      share bar sits under them at its true width. */}
+                  <div>
+                    <div className="flex items-baseline justify-end gap-1.5">
+                      <span className="numeric text-[12.5px] font-bold tracking-tight text-ink">
+                        {fmtPct(p.share, 0)}
+                      </span>
+                      <span className="numeric text-[11px] text-muted">
+                        {fmtUsdCompact(p.fundedCents)}
+                      </span>
+                    </div>
+                    <div className="bar-track mt-1.5 w-full">
                       <div
                         className={`h-full rounded-full ${concentrated ? 'bg-ink' : 'bg-blue-500'}`}
-                        style={{ width: `${Math.max(2, Math.round(p.share * 100))}%` }}
+                        style={{ width: `${sharePct}%` }}
                       />
                     </div>
                   </div>
+
                   {/* APPROVAL */}
-                  <div className="numeric col-span-2 text-right text-[12px] text-ink2">
+                  <div className="numeric text-right text-[12px] text-ink2">
                     {p.approvalRate !== null ? fmtPct(p.approvalRate, 0) : '—'}
                   </div>
-                  {/* HEALTH */}
-                  <div className="col-span-3">
+
+                  {/* HEALTH — score bar at its true width + band label. */}
+                  <div>
                     {p.health ? (
                       <div
                         className="flex items-center gap-2"
                         title={p.health.reasons[0] ?? 'No active risk factors'}
                       >
-                        <HealthBar score={p.health.score} band={p.health.band} width="w-16" />
+                        <HealthBar score={p.health.score} band={p.health.band} width="w-20" />
                         <span className="text-[10.5px] text-muted">{BAND_LABEL[p.health.band]}</span>
                       </div>
                     ) : (
