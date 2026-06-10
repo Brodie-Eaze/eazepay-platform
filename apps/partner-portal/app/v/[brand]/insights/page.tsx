@@ -27,6 +27,8 @@ import {
   partnerShareOfBrand,
   partnerVariance,
 } from '../../../../lib/partner-profile';
+import { HeroBand } from '../../../_command-center/HeroBand';
+import { deriveCommandHero, DEFAULT_PERIOD } from '../../../../lib/command-hero';
 import {
   marketplaceLenders,
   marketplaces,
@@ -751,6 +753,12 @@ export default function BrandInsightsPage() {
   if (!partnerCtx) notFound();
   const partnerApps = applicationsForPartner(partnerCtx.id);
 
+  // Shared command-centre hero — the partner's OWN pipeline + funding,
+  // period-switchable, six KPI columns. Same <HeroBand> the master
+  // /insights uses; deriveCommandHero accepts the pre-scoped partner set,
+  // so the master call sites are untouched (additive).
+  const hero = useMemo(() => deriveCommandHero(partnerApps), [partnerApps]);
+
   // Per-partner scaled profile. Volume metrics (funnel, fundedLoans30d,
   // dollars) are scaled down by partner share of brand volume; rates
   // (approval %, latency, take-up) get a small deterministic variance
@@ -975,6 +983,17 @@ export default function BrandInsightsPage() {
         }
       />
       <PageBody>
+        {/* Command-centre hero band — matches the master /insights surface,
+            scoped to this merchant's own application set. */}
+        <div className="mb-4">
+          <HeroBand
+            eyebrowDate={hero.eyebrowDate}
+            buckets={hero.buckets}
+            defaultPeriod={DEFAULT_PERIOD}
+            context={`${spec.name.toUpperCase()} · INSIGHTS`}
+            subtitleTemplate={`${partnerCtx.legalName} · pipeline & funding {period}`}
+          />
+        </div>
         {/* Tenant-isolation banner — every figure below is for this
             business only. partnerCtx is non-null by construction (the
             page notFound()s above if resolution fails). */}

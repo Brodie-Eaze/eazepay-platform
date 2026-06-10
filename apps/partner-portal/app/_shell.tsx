@@ -1,6 +1,6 @@
 'use client';
 import type { ReactNode } from 'react';
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import './ae-theme.css';
@@ -638,10 +638,11 @@ export function Shell({ children }: { children: ReactNode }) {
   // nowhere to go "back" to, so no Back there. A detail/sub-page (e.g.
   // /control-panel/p_atlas, /onboarding-pipeline/biz_x, /clients/abc) isn't a
   // nav destination → Back appears so you can climb back out one level.
-  const topLevelPaths = useMemo(
-    () => new Set(groups.flatMap((g) => g.items.map((i) => i.href))),
-    [groups],
-  );
+  // NOTE: plain Set, NOT useMemo — this line sits AFTER the NAKED_ROUTES early
+  // return above, so a hook here would be conditionally reached and violate the
+  // rules of hooks ("rendered more hooks than during the previous render" on
+  // naked/brand routes). The allocation is trivial; correctness wins.
+  const topLevelPaths = new Set(groups.flatMap((g) => g.items.map((i) => i.href)));
   const showBack = !topLevelPaths.has(pathname);
   // Brand block: "EazePay" wordmark over a small tracked-uppercase
   // product line — the A&E "A&E Solutions / INTELLIGENCE" treatment.
