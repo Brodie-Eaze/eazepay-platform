@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   PageHeader,
   PageBody,
@@ -63,9 +64,33 @@ const MONTH_OPTIONS = [
   'Dec 2025',
 ] as const;
 
+type MonthOption = (typeof MONTH_OPTIONS)[number];
+
+/**
+ * Map a `?month=YYYY-MM` deep-link (e.g. the Command Center's clickable
+ * monthly bars) onto one of the MONTH_OPTIONS labels. Anything that
+ * doesn't resolve to a known option falls back to "All Months" — never an
+ * invented period.
+ */
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function monthParamToOption(param: string | null): MonthOption {
+  if (!param) return 'All Months';
+  const [y, m] = param.split('-');
+  const idx = Number(m) - 1;
+  if (!y || idx < 0 || idx > 11) return 'All Months';
+  const label = `${MONTH_ABBR[idx]} ${y}` as MonthOption;
+  return (MONTH_OPTIONS as readonly string[]).includes(label) ? label : 'All Months';
+}
+
 export default function FinanceApplicationsPage() {
+  const searchParams = useSearchParams();
   const [search, setSearch] = useState('');
-  const [month, setMonth] = useState<(typeof MONTH_OPTIONS)[number]>('All Months');
+  // Initialise the month filter from a `?month=YYYY-MM` deep-link (the
+  // Command Center's clickable monthly bars route here). Computed once on
+  // mount so a later in-page selection isn't clobbered by the param.
+  const [month, setMonth] = useState<MonthOption>(() =>
+    monthParamToOption(searchParams.get('month')),
+  );
   const [monthOpen, setMonthOpen] = useState(false);
 
   /**
