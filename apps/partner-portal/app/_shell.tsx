@@ -148,17 +148,6 @@ const masterGroups: NavGroup[] = [
     ],
   },
   {
-    label: 'Products',
-    items: [
-      { href: '/coach-pay', label: 'CoachPay', icon: <CrownIcon /> },
-      { href: '/trade-pay', label: 'TradePay', icon: <BankIcon /> },
-      { href: '/eaze-med-pay', label: 'MedPay', icon: <HeartPulseIcon /> },
-      { href: '/eaze-processing', label: 'EAZE Processing', icon: <CardIcon /> },
-      { href: '/dialerpay', label: 'DialerPay', icon: <PhoneIcon /> },
-      { href: '/ez-check', label: 'EZ Check', icon: <ShieldIcon /> },
-    ],
-  },
-  {
     label: 'Developer',
     items: [
       { href: '/docs', label: 'Documentation', icon: <DocIcon /> },
