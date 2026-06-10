@@ -88,6 +88,15 @@ function notificationRecipientForBrand(brand: BrandCode): string {
  */
 const masterGroups: NavGroup[] = [
   {
+    // The daily driver — the live application queue is the home screen of
+    // a real lending back office (THE-EDGE: "the work queue is the home").
+    // Added ABOVE Command Center; the Command Center stays put until Brodie
+    // decides which becomes the literal home. Its own group so it reads as
+    // the first thing an operator reaches for, not buried in a section.
+    label: 'Work',
+    items: [{ href: '/queue', label: 'Queue', icon: <QueueIcon /> }],
+  },
+  {
     label: 'Command Centre',
     items: [
       { href: '/', label: 'Command Center', icon: <GaugeIcon /> },

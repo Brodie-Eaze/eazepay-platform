@@ -263,6 +263,54 @@ function localAdminSubmittedApps(opts?: {
     .filter((a) => (opts?.status ? a.status === opts.status : true));
 }
 
+/**
+ * Paginated admin fetcher for the live application QUEUE (/queue).
+ *
+ * Unlike `fetchApplicationsForAdmin` (which flattens to the legacy
+ * dashboard row shape and discards the cursor), this preserves the raw
+ * API row shape AND the `nextCursor` so the queue can do real
+ * server-side pagination — built for thousands of rows, not render-all.
+ *
+ * Honest-empty contract: when the API is unreachable (no operator
+ * session, or DATABASE_URL not provisioned → 403 / 503 / network), we
+ * return `source: 'unavailable'` with an empty page and a null cursor.
+ * The queue renders an honest "connect the database" empty state rather
+ * than fabricating rows from the redacted localStorage substrate — the
+ * queue is the operator's source of truth, and a synthesised work
+ * surface would be a lie the operator acts on.
+ */
+export type AdminApplicationsPage = {
+  source: 'api' | 'unavailable';
+  items: ApiApplicationRow[];
+  nextCursor: string | null;
+};
+
+export async function fetchAdminApplicationsPage(opts?: {
+  brand?: SubmittedAppBrand;
+  status?: 'submitted' | 'in_review' | 'approved' | 'funded' | 'declined';
+  cursor?: string | null;
+  limit?: number;
+}): Promise<AdminApplicationsPage> {
+  const params = new URLSearchParams();
+  if (opts?.brand) params.set('brand', opts.brand);
+  if (opts?.status) params.set('status', opts.status);
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  params.set('limit', String(opts?.limit ?? 50));
+  try {
+    const res = await fetch(`/api/admin/applications?${params}`, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { source: 'unavailable', items: [], nextCursor: null };
+    }
+    const body = (await res.json()) as ApiResponse;
+    return { source: 'api', items: body.items, nextCursor: body.nextCursor };
+  } catch {
+    return { source: 'unavailable', items: [], nextCursor: null };
+  }
+}
+
 export type ApplicationStatusCounts = {
   submitted: number;
   in_review: number;

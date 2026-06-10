@@ -75,8 +75,24 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   // for a non-existent application should 404, not "200 with empty
   // events" — the latter would let a caller probe for application
   // ids by watching the response shape.
+  // Hero facts for the lifecycle case view (/queue/[appId]) come back
+  // with the application so the case view never has to guess the amount
+  // or status — it reads the real row. Consumer name is masked to a
+  // first-name + last-initial here exactly as the status BFF does, so no
+  // unmasked PII leaves the operator boundary by this path.
   const appRows = await db
-    .select({ id: applications.id, brand: applications.brand, partnerId: applications.partnerId })
+    .select({
+      id: applications.id,
+      brand: applications.brand,
+      partnerId: applications.partnerId,
+      consumerFirst: applications.consumerFirst,
+      consumerLast: applications.consumerLast,
+      amountCents: applications.amountCents,
+      tier: applications.tier,
+      selectedLender: applications.selectedLender,
+      status: applications.status,
+      createdAt: applications.createdAt,
+    })
     .from(applications)
     .where(eq(applications.id, id))
     .limit(1);
@@ -103,8 +119,21 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const rows = hasMore ? events.slice(0, limit) : events;
   const nextCursor = hasMore ? (rows[rows.length - 1]?.createdAt.toISOString() ?? null) : null;
 
+  const app = appRows[0]!;
   return NextResponse.json({
-    application: appRows[0],
+    application: {
+      id: app.id,
+      brand: app.brand,
+      partnerId: app.partnerId,
+      // Masked consumer — first name + last initial, matching the
+      // status BFF. Never the full surname.
+      consumer: `${app.consumerFirst} ${app.consumerLast.slice(0, 1)}.`,
+      amountCents: app.amountCents,
+      tier: app.tier,
+      selectedLender: app.selectedLender,
+      status: app.status,
+      createdAt: app.createdAt.toISOString(),
+    },
     items: rows.map((e) => ({
       id: e.id,
       type: e.type,
