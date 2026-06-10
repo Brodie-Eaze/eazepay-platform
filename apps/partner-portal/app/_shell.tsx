@@ -94,7 +94,13 @@ const masterGroups: NavGroup[] = [
     // decides which becomes the literal home. Its own group so it reads as
     // the first thing an operator reaches for, not buried in a section.
     label: 'Work',
-    items: [{ href: '/queue', label: 'Queue', icon: <QueueIcon /> }],
+    items: [
+      { href: '/queue', label: 'Queue', icon: <QueueIcon /> },
+      // Events lives here now (was the floating "Reconnecting · N events"
+      // strip at the top of every page) — the live event feed belongs in
+      // the operator's daily-work group.
+      { href: '/events', label: 'Events', icon: <BoltIcon /> },
+    ],
   },
   {
     label: 'Command Centre',
@@ -785,10 +791,8 @@ export function Shell({ children }: { children: ReactNode }) {
           tabIndex={-1}
           className="flex-1 overflow-auto px-4 sm:px-6 py-5 min-w-0 bg-bg"
         >
-          {/* Live Activity strip — master operator only. Streams every
-              fleet event in real-time. Hidden on per-brand surfaces so
-              merchants never see other tenants. */}
-          {!activeBrand && <LiveActivityStrip />}
+          {/* The live event feed moved into the Work › Events nav item
+              (was a floating strip here). Master operator only. */}
           {children}
         </main>
       </div>

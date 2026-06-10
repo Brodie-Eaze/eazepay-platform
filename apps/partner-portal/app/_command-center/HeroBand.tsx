@@ -122,7 +122,10 @@ export function HeroBand({
             <p className="mt-1 text-[12px] text-white/60">
               {subtitleTemplate.replace('{period}', PERIOD_PHRASE[period])}
             </p>
-            <p className="numeric mt-1.5 text-[31px] font-bold leading-none tracking-tight">
+            {/* The headline number — a touch smaller, with a white→light-blue
+                sheen so it reads premium instead of flat (Brodie: "bring it
+                to life with that bluish tinge"). */}
+            <p className="numeric mt-1.5 bg-gradient-to-b from-white to-[#93C5FD] bg-clip-text text-[27px] font-bold leading-none tracking-tight text-transparent">
               {active.fundedVolume}
             </p>
             <p className="mt-1 text-[11px] text-white/40">{active.windowLabel}</p>
