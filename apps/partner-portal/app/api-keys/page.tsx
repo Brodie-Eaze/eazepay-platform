@@ -16,6 +16,7 @@ import {
   ShieldIcon,
 } from '@eazepay/ui/web';
 import { apiKeys, type ApiKey } from '../../lib/mock-data';
+import DemoBanner from '../../components/DemoBanner';
 
 const buildColumns = (
   onRotate: (id: string) => void,
@@ -106,11 +107,15 @@ export default function ApiKeysPage() {
           : k,
       ),
     );
-    flash('Key rotated — old key disabled in 60s grace window');
+    flash(
+      'Demo — key rotated in this session only. Production rotation gives the old key a 60s grace window.',
+    );
   }
   function revoke(id: string) {
     setRows((prev) => prev.map((k) => (k.id === id ? { ...k, revoked: true } : k)));
-    flash('Key revoked — immediate effect, audit logged');
+    flash(
+      'Demo — key revoked in this session only. Production revocation is immediate and audit-logged.',
+    );
   }
   function generate() {
     const env: ApiKey['env'] = 'sandbox';
@@ -128,7 +133,9 @@ export default function ApiKeysPage() {
       },
       ...prev,
     ]);
-    flash('New sandbox key created — copy secret immediately, only shown once');
+    flash(
+      'Demo — sandbox key created in this session only. Production secrets are shown once at creation.',
+    );
   }
   const columns = buildColumns(rotate, revoke);
   return (
@@ -144,6 +151,7 @@ export default function ApiKeysPage() {
         }
       />
       <PageBody>
+        <DemoBanner />
         <Banner intent="warning" className="mb-4" title="Treat live keys like production secrets">
           Rotate after any team member with access leaves. We auto-expire keys with no usage in 180
           days. All requests are logged to your audit chain with IP, scope, and replay-protection

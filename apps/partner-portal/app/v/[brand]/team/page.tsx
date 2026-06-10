@@ -43,7 +43,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_01',
     name: 'Brodie Tatum',
-    email: 'brodie@amalafinance.com.au',
+    email: 'operator@eazepay.test',
     role: 'Owner',
     status: 'active',
     lastSeen: '2 min ago',
@@ -52,7 +52,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_02',
     name: 'Lena Park',
-    email: 'lena@amalafinance.com.au',
+    email: 'lena@eazepay.test',
     role: 'Admin',
     status: 'active',
     lastSeen: '14 min ago',
@@ -61,7 +61,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_03',
     name: 'Cole Ramirez',
-    email: 'cole@amalafinance.com.au',
+    email: 'cole@eazepay.test',
     role: 'Operator',
     status: 'active',
     lastSeen: '1h ago',
@@ -70,7 +70,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_04',
     name: 'Devin Cho',
-    email: 'devin@amalafinance.com.au',
+    email: 'devin@eazepay.test',
     role: 'Operator',
     status: 'active',
     lastSeen: '3h ago',
@@ -79,7 +79,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_05',
     name: 'Maya Patel',
-    email: 'maya@amalafinance.com.au',
+    email: 'maya@eazepay.test',
     role: 'Compliance',
     status: 'active',
     lastSeen: 'Today',
@@ -88,7 +88,7 @@ const SEED: TeamMember[] = [
   {
     id: 'u_06',
     name: 'Tarun Singh',
-    email: 'tarun@amalafinance.com.au',
+    email: 'tarun@eazepay.test',
     role: 'Viewer',
     status: 'invited',
     lastSeen: '—',

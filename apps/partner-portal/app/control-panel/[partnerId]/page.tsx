@@ -169,9 +169,9 @@ function seedActivity(partnerId: string): ActivityEvent[] {
     {
       kind: 'status',
       text: 'Partner status changed: Pending → Approved',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
-    { kind: 'user', text: 'Invited new user as Operator', actor: 'brodie@amalafinance.com.au' },
+    { kind: 'user', text: 'Invited new user as Operator', actor: 'operator@eazepay.test' },
     {
       kind: 'lender',
       text: 'Lender override added: SageHeal disabled — compliance review',
@@ -182,12 +182,12 @@ function seedActivity(partnerId: string): ActivityEvent[] {
     {
       kind: 'note',
       text: 'Quarterly review note added by operator',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
     {
       kind: 'login',
-      text: 'User signed in from 73.2.18.4 (San Francisco)',
-      actor: 'sarah.park@partner.com',
+      text: 'User signed in from 198.51.100.4 (San Francisco)',
+      actor: 'sarah.park@partner.test',
     },
     {
       kind: 'application',
@@ -198,29 +198,29 @@ function seedActivity(partnerId: string): ActivityEvent[] {
     {
       kind: 'status',
       text: 'Brand assignment changed: MedPay → Multi-brand',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
-    { kind: 'user', text: 'Role changed: Operator → Admin', actor: 'brodie@amalafinance.com.au' },
+    { kind: 'user', text: 'Role changed: Operator → Admin', actor: 'operator@eazepay.test' },
     { kind: 'application', text: 'Application a_007 funded — $39,600', actor: 'system' },
     { kind: 'note', text: 'KYB re-verified, expires 2027-01', actor: 'compliance@eaze.internal' },
     { kind: 'payout', text: 'Payout scheduled for T+1 (2026-05-16)', actor: 'system' },
     {
       kind: 'lender',
       text: 'Kestrel Trade Finance toggled OFF for this partner',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
     {
       kind: 'login',
       text: 'Master operator viewed sensitive PII field (audited)',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
     { kind: 'application', text: 'Application declined — DTI > 50%', actor: 'system' },
     {
       kind: 'status',
       text: 'Commission rate adjusted: 1.4% → 1.6%',
-      actor: 'brodie@amalafinance.com.au',
+      actor: 'operator@eazepay.test',
     },
-    { kind: 'user', text: 'Removed user (Operator)', actor: 'brodie@amalafinance.com.au' },
+    { kind: 'user', text: 'Removed user (Operator)', actor: 'operator@eazepay.test' },
     { kind: 'note', text: 'AAN delivery confirmed for declined applicant', actor: 'system' },
   ];
   const now = Date.now();

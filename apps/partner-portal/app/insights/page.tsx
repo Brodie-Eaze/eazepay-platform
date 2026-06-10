@@ -20,6 +20,7 @@ import {
   ficoBandApproval,
 } from '../../lib/mock-data';
 import { marketplaceLenders, marketplaces, tierLabel } from '../../lib/marketplace-data';
+import DemoBanner from '../../components/DemoBanner';
 
 /* ----------------------------------------------------------------------- */
 /*  Inline data — institutional-grade dummy figures                         */
@@ -1050,6 +1051,7 @@ export default function InsightsPage() {
         }
       />
       <PageBody>
+        <DemoBanner />
         <Banner intent="info" className="mb-5">
           The fair-lending monitoring engine evaluates disparate impact + equalized odds on each
           decisioned cohort weekly. Quarterly written review is exported to your bank-partner audit

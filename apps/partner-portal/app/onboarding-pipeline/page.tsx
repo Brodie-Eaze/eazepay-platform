@@ -82,8 +82,8 @@ const ago = seedAgo;
 /* Hard-coded operator identity for the demo — matches the email used
  * elsewhere in the master operator surfaces. Once Clerk wires in,
  * pull this from `useUser()`. */
-const OPERATOR_EMAIL = 'brodie@amalafinance.com.au';
-const OPERATOR_ID = 'op_brodie_amalafinance_com_au';
+const OPERATOR_EMAIL = 'operator@eazepay.test';
+const OPERATOR_ID = 'op_operator_eazepay_test';
 
 type InviteBrand = 'medpay' | 'tradepay' | 'coachpay';
 type InviteStatus = 'active' | 'expired' | 'redeemed';

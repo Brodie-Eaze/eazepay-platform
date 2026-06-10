@@ -56,7 +56,7 @@ import {
 
 const ago = seedAgo;
 
-const OPERATOR_EMAIL = 'brodie@amalafinance.com.au';
+const OPERATOR_EMAIL = 'operator@eazepay.test';
 
 const checkTone = (s: CheckState): 'success' | 'warning' | 'neutral' | 'info' =>
   s === 'pass'

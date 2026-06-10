@@ -37,6 +37,7 @@ type ButtonProps = {
 };
 const Button: React.FC<ButtonProps> = (props) => <_Button {...(props as any)} />;
 import { partners as MASTER_PARTNERS } from '../../lib/master-data';
+import DemoBanner from '../../components/DemoBanner';
 
 /**
  * Reports — operational analytics console. Left rail of saved reports,
@@ -167,7 +168,7 @@ const INITIAL_SCHEDULES: ScheduledReport[] = [
     id: 's_1',
     reportId: 'finperf',
     frequency: 'weekly',
-    recipients: 'brodie@amalafinance.com.au, finance@eaze.test',
+    recipients: 'operator@eazepay.test, finance@eaze.test',
     nextRun: '2026-05-19',
   },
   {
@@ -255,6 +256,7 @@ export default function ReportsPage() {
       />
 
       <PageBody>
+        <DemoBanner />
         <div className="grid grid-cols-12 gap-4">
           {/* LEFT RAIL — Report Library */}
           <aside className="col-span-12 lg:col-span-3" aria-label="Report library">
@@ -1070,7 +1072,7 @@ function AuditTrailReport({ range }: { range: DateRange }) {
       ts: new Date(Date.now() - i * 1000 * 60 * 60 * Math.ceil(r() * 6)).toISOString(),
       event: evt,
       actor:
-        ['brodie@amalafinance.com.au', 'compliance@eaze.internal', 'risk@eaze.internal'][
+        ['operator@eazepay.test', 'compliance@eaze.internal', 'risk@eaze.internal'][
           Math.floor(r() * 3)
         ] ?? 'system',
       target: MASTER_PARTNERS[Math.floor(r() * MASTER_PARTNERS.length)]!.legalName,
@@ -1673,7 +1675,7 @@ function ScheduledPanel({
                 value={recipients}
                 onChange={(e) => setRecipients(e.target.value)}
                 required
-                placeholder="brodie@amalafinance.com.au, finance@…"
+                placeholder="operator@eazepay.test, finance@…"
                 className="mt-1.5 w-full h-10 rounded-md border border-border bg-bg-elevated px-3 text-[13px] outline-none"
               />
             </label>

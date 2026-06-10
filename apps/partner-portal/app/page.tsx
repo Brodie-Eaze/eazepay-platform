@@ -15,6 +15,7 @@ import {
 } from '@eazepay/ui/web';
 import { formatCurrency } from '../lib/api-client';
 import { partners, applications, masterKpis } from '../lib/master-data';
+import DemoBanner from '../components/DemoBanner';
 
 /**
  * Master Command Centre — direct port of the Lovable reference.
@@ -92,6 +93,7 @@ export default function CommandCenter() {
         description="Real-time picture of merchants, applications, funding, and credit distribution."
       />
       <PageBody>
+        <DemoBanner />
         {/* ── KPI grid (6 cards) ── */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
           <Kpi label="Submitted" value="478" delta={12} />

@@ -270,7 +270,7 @@ const PARTNERS: Record<string, PartnerInfo> = {
   medfirst: {
     id: 'medfirst',
     name: 'MedFirst Solutions',
-    email: 'james@medfirst.com',
+    email: 'james@medfirst.example.com',
     phone: '(212) 555-0202',
     industry: 'Medical',
     product: 'MedPay',
@@ -311,7 +311,7 @@ const PARTNERS: Record<string, PartnerInfo> = {
   tradeforce: {
     id: 'tradeforce',
     name: 'TradeForce Pro',
-    email: 'mike@tradeforce.com',
+    email: 'mike@tradeforce.example.com',
     phone: '(415) 555-0303',
     industry: 'Trades',
     product: 'TradePay',

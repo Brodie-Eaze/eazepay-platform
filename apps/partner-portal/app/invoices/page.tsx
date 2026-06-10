@@ -19,6 +19,7 @@ import { readInvoiceOverrides } from '../../lib/invoicing';
 import { MonthlyBillingTab } from './_components/MonthlyBillingTab';
 import { CollectionsTab } from './_components/CollectionsTab';
 import { AutomationTab } from './_components/AutomationTab';
+import DemoBanner from '../../components/DemoBanner';
 
 /**
  * Billing — AUREAN-pattern 3-tab workspace.
@@ -133,6 +134,7 @@ export default function InvoicesPage() {
         description="Platform-fee invoicing for every active merchant · accounts-team workspace"
       />
       <PageBody>
+        <DemoBanner />
         {/* Tabs */}
         <div className="flex items-center gap-1 mb-4 border-b border-border">
           {TABS.map((t) => {

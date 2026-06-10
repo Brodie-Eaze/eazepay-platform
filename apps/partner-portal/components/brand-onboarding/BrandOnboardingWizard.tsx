@@ -892,8 +892,8 @@ export function BrandOnboardingPage({ config }: { config: BrandOnboardingConfig 
 }
 
 function friendlyOperatorLabel(email: string): string {
-  /* Hand-rolled formatter — turn `brodie@amalafinance.com.au` into
-   * `Brodie at AmalaFinance`. Falls back to the raw email if we can't
+  /* Hand-rolled formatter — turn `operator@eazepay.test` into
+   * `Operator at Eazepay`. Falls back to the raw email if we can't
    * parse it. */
   const at = email.indexOf('@');
   if (at <= 0) return email;

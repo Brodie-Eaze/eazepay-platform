@@ -15,6 +15,7 @@ import {
   Banner,
   type Column,
 } from '@eazepay/ui/web';
+import DemoBanner from '../../components/DemoBanner';
 
 interface Settlement {
   id: string;
@@ -164,6 +165,7 @@ export default function SettlementsPage() {
         }
       />
       <PageBody>
+        <DemoBanner />
         {/* Tab strip mirrors /applications so the operator can flip
             between the two views with one click. The standalone
             "Settlements" sidebar entry was removed — both surfaces
