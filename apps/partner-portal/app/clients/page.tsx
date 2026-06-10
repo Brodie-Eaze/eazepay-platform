@@ -44,6 +44,24 @@ const STATUS_BADGE: Partial<Record<ApplicationRow['status'], string>> = {
 
 const PAGE_SIZE = 25;
 
+/* Period filter — Today / Week / Month / Quarter / All. Windows are anchored
+ * to the latest record date (see periodStart) so each shows a real slice. */
+type PeriodKey = 'today' | 'week' | 'month' | 'quarter' | 'all';
+const PERIOD_DAYS: Record<PeriodKey, number | null> = {
+  today: 1,
+  week: 7,
+  month: 30,
+  quarter: 90,
+  all: null,
+};
+const PERIOD_OPTIONS: { key: PeriodKey; label: string }[] = [
+  { key: 'today', label: 'Today' },
+  { key: 'week', label: 'Week' },
+  { key: 'month', label: 'Month' },
+  { key: 'quarter', label: 'Quarter' },
+  { key: 'all', label: 'All' },
+];
+
 /* Vertical filter options — derived from the brand map, with an "all" head. */
 const VERTICAL_OPTIONS: FilterOption[] = [
   { value: '', label: 'All verticals' },
@@ -67,7 +85,21 @@ function ClientsInner() {
 
   const [search, setSearch] = useState('');
   const [vertical, setVertical] = useState<string>('');
+  const [period, setPeriod] = useState<PeriodKey>('all');
   const [page, setPage] = useState(1);
+
+  /* Period windows anchor to the LATEST record date in the data (not the
+   * wall clock), so Today/Week/Month/Quarter each surface a real slice of
+   * the demo book instead of an empty window. YYYY-MM-DD sorts lexically. */
+  const periodStart = useMemo(() => {
+    const days = PERIOD_DAYS[period];
+    if (days === null) return null; // 'all'
+    const anchor = allRows.reduce((mx, c) => (c.date > mx ? c.date : mx), '');
+    if (!anchor) return null;
+    const d = new Date(`${anchor}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - (days - 1));
+    return d.toISOString().slice(0, 10);
+  }, [allRows, period]);
 
   /* The active FICO band is URL-driven (deep-linkable from the donut).
    * We read it from ?band= and let a "clear" chip strip it back out. */
@@ -91,6 +123,7 @@ function ClientsInner() {
   function clearFilters() {
     setSearch('');
     setVertical('');
+    setPeriod('all');
     clearBand();
   }
 
@@ -103,15 +136,16 @@ function ClientsInner() {
       }
       if (vertical && c.vertical !== vertical) return false;
       if (activeBand && (c.fico < activeBand.min || c.fico > activeBand.max)) return false;
+      if (periodStart && c.date < periodStart) return false;
       return true;
     });
-  }, [allRows, search, vertical, activeBand]);
+  }, [allRows, search, vertical, activeBand, periodStart]);
 
   /* Any filter change snaps back to page 1 so we never land on a slice
    * that no longer exists after narrowing. */
   useEffect(() => {
     setPage(1);
-  }, [search, vertical, bandKey]);
+  }, [search, vertical, bandKey, period]);
 
   /* KPI strip — all derived over the FULL roster (not the filtered view),
    * so the headline cohort stats stay stable while filtering the table. */
@@ -135,7 +169,7 @@ function ClientsInner() {
   const rangeFrom = filtered.length === 0 ? 0 : pageStart + 1;
   const rangeTo = Math.min(pageStart + PAGE_SIZE, filtered.length);
 
-  const anyFilter = Boolean(search || vertical || activeBand);
+  const anyFilter = Boolean(search || vertical || activeBand || period !== 'all');
 
   return (
     <>
@@ -192,6 +226,32 @@ function ClientsInner() {
               </button>
             )}
           </label>
+          {/* Period — Today / Week / Month / Quarter / All. Windows anchor to
+              the latest record so each shows a real slice (Brodie: every data
+              page needs a daily/weekly/monthly/quarterly view). */}
+          <div
+            role="tablist"
+            aria-label="Period"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5"
+          >
+            {PERIOD_OPTIONS.map((p) => {
+              const active = p.key === period;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPeriod(p.key)}
+                  className={`rounded-md px-2.5 h-8 text-[12px] font-medium transition-colors ${
+                    active ? 'bg-ink text-white' : 'text-muted hover:bg-paper hover:text-ink'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
           <FilterDropdown
             label="Filter by vertical"
             options={VERTICAL_OPTIONS}

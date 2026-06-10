@@ -48,6 +48,11 @@ import {
 
 export type SendableBrand = BrandCode | 'master';
 
+// Re-export so the partner-portal welcome builder (lib/welcome-email.ts)
+// resolves the SAME brand context (from-address, accent, legal entity)
+// without re-importing the framework-free package entry point itself.
+export { resolveBrandContext };
+
 /** Resend test mode flag — when set the API doesn't deliver but
  *  validates the payload + returns a real id, useful for E2E. */
 const RESEND_TEST_MODE = process.env.RESEND_TEST_MODE === 'true';
@@ -303,6 +308,34 @@ ${brand.brandName} · NMLS #2456701`;
     subject,
     html,
     text,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
+/**
+ * Partner-portal welcome email — fires on "Approve · go live" (master
+ * onboarding) and on team-member invite (partner side). Richer than the
+ * package's `renderWelcomeEmail`: intro + getting-started + set-password
+ * + sign-in. Body is built by lib/welcome-email.buildPartnerWelcomeEmail;
+ * imported lazily so server-email stays free of a circular import (the
+ * builder imports resolveBrandContext from here).
+ */
+export async function sendPartnerWelcomeEmail(input: {
+  brand: SendableBrand;
+  to: string;
+  vars: import('./welcome-email').PartnerWelcomeVars;
+  /** Stable per logical send — `welcome-<businessId>` (master) or
+   *  `team-welcome-<inviteToken>` (team) — so Resend dedupes retries. */
+  idempotencyKey: string;
+}): Promise<SendBrandedEmailResult> {
+  const { buildPartnerWelcomeEmail } = await import('./welcome-email');
+  const built = buildPartnerWelcomeEmail(input.vars);
+  return dispatchBrandedEmail({
+    brand: input.brand,
+    to: input.to,
+    subject: built.subject,
+    html: built.html,
+    text: built.text,
     idempotencyKey: input.idempotencyKey,
   });
 }

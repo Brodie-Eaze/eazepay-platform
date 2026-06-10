@@ -42,6 +42,7 @@ import {
   type DocStatus,
 } from '../../../lib/onboarding-docs-store';
 import { pushNotificationWithMasterMirror } from '../../../lib/notifications';
+import { csrfHeaders } from '../../../lib/client-csrf';
 
 /**
  * Per-business onboarding control room.
@@ -134,12 +135,14 @@ export default function OnboardingBusinessDetail() {
   const biz = seed;
   const invitedByOperator = useInvitedByOperator(biz.primaryContact.email);
 
-  // Approve → promote into the directory + flip status, then drop back to
-  // the queue (where this business is now gone from the active tabs).
+  // Approve → promote into the directory + flip status, fire the branded
+  // partner-portal welcome (best-effort), then drop back to the queue
+  // (where this business is now gone from the active tabs).
   // TODO(DB): real version is POST /v1/onboarding/{id}/approve — writes the
   // status transition + mints the tenant-scoped partner row, idempotency-
-  // keyed + audit-logged. The directory then reads /v1/partners.
-  const approveAndGoLive = () => {
+  // keyed + audit-logged, and ENQUEUES the welcome on the notification
+  // worker. The directory then reads /v1/partners.
+  const approveAndGoLive = async () => {
     setStatus(biz.id, 'approved');
     promoteToDirectory({
       id: biz.id,
@@ -149,6 +152,45 @@ export default function OnboardingBusinessDetail() {
       product: productFor(biz),
       approvedOn: todayIso(),
     });
+
+    // Welcome is best-effort — never blocks go-live. Resend mocks until
+    // keyed, so we report "queued" honestly and drop a durable artifact in
+    // the operator bell for the audit trail. A dispatch failure still lets
+    // the approve proceed; the operator can resend from the directory.
+    try {
+      const res = await fetch(`/api/onboarding/${biz.id}/welcome`, {
+        method: 'POST',
+        headers: { ...csrfHeaders() },
+        credentials: 'include',
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        queued?: boolean;
+        provider?: 'resend' | 'mock';
+      };
+      const queued = res.ok && body.queued === true;
+      pushNotificationWithMasterMirror({
+        recipient: 'master',
+        kind: 'system',
+        title: queued
+          ? `Welcome email queued to ${biz.primaryContact.email}`
+          : `Welcome email not sent — ${biz.legalName}`,
+        body: queued
+          ? body.provider === 'mock'
+            ? 'Branded welcome queued — Resend mocked (no API key). Will send once keyed.'
+            : 'Branded welcome dispatched to the primary contact.'
+          : 'Approve went live, but the welcome could not be dispatched. Resend from the partner directory.',
+        href: `/onboarding-pipeline/${biz.id}`,
+      });
+    } catch {
+      pushNotificationWithMasterMirror({
+        recipient: 'master',
+        kind: 'system',
+        title: `Welcome email not sent — ${biz.legalName}`,
+        body: 'Approve went live, but the welcome dispatch errored. Resend from the partner directory.',
+        href: `/onboarding-pipeline/${biz.id}`,
+      });
+    }
+
     router.push('/onboarding-pipeline');
   };
 
@@ -176,7 +218,7 @@ export default function OnboardingBusinessDetail() {
             <Button size="sm" variant="secondary" onClick={() => decline(false)}>
               Decline
             </Button>
-            <Button size="sm" onClick={approveAndGoLive}>
+            <Button size="sm" onClick={() => void approveAndGoLive()}>
               Approve · go live
             </Button>
           </div>

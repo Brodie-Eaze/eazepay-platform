@@ -27,8 +27,9 @@ import {
   listTeamInvites,
   type TeamInviteBrand,
 } from '../../../../../../lib/team-invites-store';
-import { sendTeamInviteEmail } from '../../../../../../lib/server-email';
+import { sendPartnerWelcomeEmail } from '../../../../../../lib/server-email';
 import { partners as MASTER_PARTNERS } from '../../../../../../lib/master-data';
+import { BRANDS } from '@eazepay/shared-types';
 
 const BrandEnum = z.enum(['medpay', 'tradepay', 'coachpay']);
 const RoleEnum = z.enum(['Owner', 'Admin', 'Operator', 'Viewer', 'Compliance']);
@@ -109,19 +110,28 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ bra
   const origin = req.headers.get('origin') ?? `${req.nextUrl.protocol}//${req.nextUrl.host}`;
   const acceptUrl = `${origin}${invite.acceptUrl}`;
 
-  // Dispatch the branded email. Failures don't roll back the invite —
-  // the operator can resend from the UI.
+  // Dispatch the branded welcome — a teammate gets the SAME shape as a new
+  // partner: welcome to <vertical>, set-password (the accept link), and a
+  // sign-in link. The invite's one-time accept URL doubles as the set-
+  // password entry point. Failures don't roll back the invite — the Owner
+  // can resend from the UI.
+  const businessName = MASTER_PARTNERS.find((p) => p.id === partnerId)?.legalName ?? 'your team';
+  const loginUrl = `${origin}/v/${BRANDS[brand].slug}`;
   try {
-    await sendTeamInviteEmail({
-      brand: brand,
+    await sendPartnerWelcomeEmail({
+      brand,
       to: parsed.data.recipientEmail,
-      idempotencyKey: `team-invite-${invite.token}`,
+      // team-welcome- prefix keeps this distinct from the master welcome
+      // key so a teammate + a primary contact never collide at Resend.
+      idempotencyKey: `team-welcome-${invite.token}`,
       vars: {
-        recipientName: MASTER_PARTNERS.find((p) => p.id === partnerId)?.legalName ?? 'there',
-        inviterName: parsed.data.inviterName,
-        roleLabel: parsed.data.role,
-        acceptUrl,
-        inviterNote: parsed.data.inviterNote,
+        brand,
+        // No teammate name captured at invite time — greet by the role's
+        // function until they complete setup; never invent a name.
+        contactName: 'there',
+        businessName,
+        loginUrl,
+        resetUrl: acceptUrl,
       },
     });
   } catch (err) {
@@ -129,7 +139,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ bra
     console.error(
       JSON.stringify({
         level: 'error',
-        event: 'team_invite.email_failed',
+        event: 'team_welcome.email_failed',
         token: invite.token,
         msg: (err as Error).message,
       }),

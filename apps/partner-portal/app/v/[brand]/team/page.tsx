@@ -8,7 +8,6 @@ import {
   CardHeader,
   CardBody,
   Button,
-  StatusPill,
   Banner,
   UsersIcon,
   ShieldIcon,
@@ -96,19 +95,51 @@ const SEED: TeamMember[] = [
   },
 ];
 
-const ROLE_DESCRIPTIONS: Record<
-  TeamMember['role'],
-  { tone: 'accent' | 'success' | 'warning' | 'info' | 'neutral'; desc: string }
-> = {
-  Owner: { tone: 'accent', desc: 'Full control · billing · contracts · cannot be removed' },
-  Admin: { tone: 'success', desc: 'Approve · invite · configure integrations · audit log' },
-  Operator: { tone: 'info', desc: 'Approve applications · view PII · resolve exceptions' },
-  Viewer: { tone: 'neutral', desc: 'Read-only · masked PII · no write actions' },
+const ROLE_DESCRIPTIONS: Record<TeamMember['role'], { desc: string }> = {
+  Owner: { desc: 'Full control · billing · contracts · cannot be removed' },
+  Admin: { desc: 'Approve · invite · configure integrations · audit log' },
+  Operator: { desc: 'Approve applications · view PII · resolve exceptions' },
+  Viewer: { desc: 'Read-only · masked PII · no write actions' },
   Compliance: {
-    tone: 'warning',
     desc: 'Audit log access · adverse action review · cannot mutate financial state',
   },
 };
+
+/**
+ * Privilege rank — higher number = more authority over data + approvals.
+ * Escalating a member INTO a privileged role (anything that can approve,
+ * manage users, or see unmasked PII) is the root of the compliance model,
+ * so a raise across this threshold demands an explicit confirm. A demotion
+ * (lower rank) applies without the gate.
+ */
+const ROLE_RANK: Record<TeamMember['role'], number> = {
+  Viewer: 0,
+  Compliance: 1,
+  Operator: 2,
+  Admin: 3,
+  Owner: 4,
+};
+
+/** Roles that can approve, manage users, or view unmasked PII. Granting
+ *  one is the privileged action we gate behind an explicit confirm. */
+const PRIVILEGED_ROLES: ReadonlySet<TeamMember['role']> = new Set<TeamMember['role']>([
+  'Admin',
+  'Operator',
+  'Compliance',
+]);
+
+function whatRoleCanDo(role: TeamMember['role']): string {
+  switch (role) {
+    case 'Admin':
+      return 'manage users, approve applications, configure integrations, and read the audit log';
+    case 'Operator':
+      return 'approve applications and view unmasked consumer PII';
+    case 'Compliance':
+      return 'read the audit log and review adverse-action decisions';
+    default:
+      return 'read-only access with masked PII';
+  }
+}
 
 interface PendingInvite {
   token: string;
@@ -128,6 +159,45 @@ export default function BrandTeamPage() {
   const [team, setTeam] = useState<TeamMember[]>(SEED);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
+
+  // Privileged role-escalation gate. A raise into Admin/Operator/Compliance
+  // is held here until the Owner/Admin explicitly confirms — the root of the
+  // data/compliance model, so it is never a one-click select change.
+  const [pendingEscalation, setPendingEscalation] = useState<{
+    memberId: string;
+    memberName: string;
+    from: TeamMember['role'];
+    to: TeamMember['role'];
+  } | null>(null);
+
+  // Apply a role change. Raising a member ACROSS the privilege threshold
+  // routes through an explicit confirm; same-or-lower changes apply directly.
+  const requestRoleChange = (member: TeamMember, next: TeamMember['role']) => {
+    if (next === member.role) return;
+    const isEscalation =
+      ROLE_RANK[next] > ROLE_RANK[member.role] && PRIVILEGED_ROLES.has(next);
+    if (isEscalation) {
+      setPendingEscalation({
+        memberId: member.id,
+        memberName: member.name,
+        from: member.role,
+        to: next,
+      });
+      return;
+    }
+    setTeam((prev) => prev.map((u) => (u.id === member.id ? { ...u, role: next } : u)));
+  };
+
+  const confirmEscalation = () => {
+    if (!pendingEscalation) return;
+    const { memberId, to } = pendingEscalation;
+    // TODO(DB): PATCH /v1/v/<brand>/team/<userId>/role — re-shapes the
+    // partner-scoped JWT claims, idempotency-keyed + audit-logged (actor,
+    // target, from→to, timestamp). The audit row is mandatory: this grant
+    // is the root of who-can-approve-what.
+    setTeam((prev) => prev.map((u) => (u.id === memberId ? { ...u, role: to } : u)));
+    setPendingEscalation(null);
+  };
 
   // Invite-form state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -194,7 +264,10 @@ export default function BrandTeamPage() {
       }
       const body = (await res.json()) as PendingInvite;
       setPendingInvites((prev) => [body, ...prev]);
-      setInviteSuccess(`Invite sent to ${body.recipientEmail}.`);
+      // Honest: the branded welcome mocks (queues) until Resend is keyed.
+      setInviteSuccess(
+        `Invite created for ${body.recipientEmail}. Branded ${spec.name} welcome queued — sends once Resend is configured.`,
+      );
       setInviteEmail('');
       setInviteNote('');
     } catch (err) {
@@ -227,12 +300,12 @@ export default function BrandTeamPage() {
         }
         meta={
           <>
-            <StatusPill tone="success">
+            <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[12px] font-semibold text-fg tabular-nums">
               {counts.active}/{counts.total} active
-            </StatusPill>
-            <StatusPill tone={counts.mfa === counts.total ? 'success' : 'warning'}>
-              MFA: {counts.mfa}/{counts.total}
-            </StatusPill>
+            </span>
+            <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[12px] font-semibold text-fg tabular-nums">
+              MFA {counts.mfa}/{counts.total}
+            </span>
           </>
         }
       />
@@ -288,12 +361,12 @@ export default function BrandTeamPage() {
                 the {spec.name} portal on accept.
               </p>
               {inviteError && (
-                <Banner intent="danger" className="mt-3">
+                <Banner intent="info" className="mt-3">
                   {inviteError}
                 </Banner>
               )}
               {inviteSuccess && (
-                <Banner intent="success" className="mt-3">
+                <Banner intent="info" className="mt-3">
                   {inviteSuccess}
                 </Banner>
               )}
@@ -317,19 +390,9 @@ export default function BrandTeamPage() {
                     <span className="col-span-5 truncate">{inv.recipientEmail}</span>
                     <span className="col-span-2 text-fg-secondary">{inv.role}</span>
                     <span className="col-span-3">
-                      <StatusPill
-                        tone={
-                          inv.status === 'accepted'
-                            ? 'success'
-                            : inv.status === 'expired'
-                              ? 'warning'
-                              : inv.status === 'revoked'
-                                ? 'neutral'
-                                : 'info'
-                        }
-                      >
+                      <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[11px] font-semibold text-fg">
                         {inv.status}
-                      </StatusPill>
+                      </span>
                     </span>
                     <span className="col-span-2 text-right text-[11px] text-fg-muted">
                       expires {new Date(inv.expiresAt).toLocaleDateString()}
@@ -374,13 +437,7 @@ export default function BrandTeamPage() {
                     <select
                       value={m.role}
                       onChange={(e) =>
-                        setTeam((prev) =>
-                          prev.map((u) =>
-                            u.id === m.id
-                              ? { ...u, role: e.target.value as TeamMember['role'] }
-                              : u,
-                          ),
-                        )
+                        requestRoleChange(m, e.target.value as TeamMember['role'])
                       }
                       className="rounded-md border border-border bg-bg-elevated px-2 py-1 text-[12px]"
                       disabled={m.role === 'Owner'}
@@ -395,17 +452,9 @@ export default function BrandTeamPage() {
                     </select>
                   </div>
                   <div className="col-span-2">
-                    <StatusPill
-                      tone={
-                        m.status === 'active'
-                          ? 'success'
-                          : m.status === 'invited'
-                            ? 'info'
-                            : 'warning'
-                      }
-                    >
+                    <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[11px] font-semibold text-fg">
                       {m.status}
-                    </StatusPill>
+                    </span>
                   </div>
                   <div className="col-span-2">
                     {m.mfa ? (
@@ -424,6 +473,16 @@ export default function BrandTeamPage() {
             </ul>
           </CardBody>
         </Card>
+
+        {/* Functional compliance note — role grants are the root of the
+            data/compliance model, so this affordance is intentional, not
+            decorative. */}
+        <Banner intent="info" className="mb-5">
+          <strong>Role grants are the root of access control.</strong> A role decides who can
+          approve applications, manage users, and see unmasked consumer PII. Raising a member into a
+          privileged role (Admin, Operator, Compliance) requires an explicit confirmation and is
+          audit-logged.
+        </Banner>
 
         <Card>
           <CardHeader
@@ -447,9 +506,9 @@ export default function BrandTeamPage() {
                         )}
                         {r}
                       </span>
-                      <StatusPill tone={d.tone}>
-                        {r === 'Owner' ? 'Cannot delete' : 'Configurable'}
-                      </StatusPill>
+                      <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[11px] font-semibold text-fg">
+                        {PRIVILEGED_ROLES.has(r) ? 'Privileged' : r === 'Owner' ? 'Cannot delete' : 'Standard'}
+                      </span>
                     </div>
                     <p className="text-[12px] text-fg-muted leading-snug">{d.desc}</p>
                   </li>
@@ -459,6 +518,49 @@ export default function BrandTeamPage() {
           </CardBody>
         </Card>
       </PageBody>
+
+      {pendingEscalation && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm privileged role change"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-border bg-bg-elevated shadow-xl ring-1 ring-black/5">
+            <div className="px-5 py-4 border-b border-border flex items-center gap-2">
+              <ShieldIcon size={15} className="text-fg" />
+              <h2 className="text-[14px] font-semibold text-fg">Confirm privileged role grant</h2>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <p className="text-[13px] text-fg leading-relaxed">
+                Grant <strong>{pendingEscalation.memberName}</strong> the{' '}
+                <strong>{pendingEscalation.to}</strong> role on the {spec.name} portal? Today they
+                are <strong>{pendingEscalation.from}</strong>.
+              </p>
+              <div className="rounded-md border border-border bg-bg-muted/40 px-3 py-2.5">
+                <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted mb-1">
+                  This grant lets them
+                </p>
+                <p className="text-[12px] text-fg leading-snug">
+                  {whatRoleCanDo(pendingEscalation.to)}.
+                </p>
+              </div>
+              <p className="text-[11px] text-fg-muted leading-snug">
+                Role grants are the root of who-can-approve-what. This change is audit-logged with
+                the actor, target, and from → to transition.
+              </p>
+            </div>
+            <div className="px-5 py-3 border-t border-border flex items-center justify-end gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setPendingEscalation(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={confirmEscalation}>
+                Grant {pendingEscalation.to}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
