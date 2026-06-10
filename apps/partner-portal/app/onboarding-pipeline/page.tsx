@@ -313,12 +313,17 @@ export default function OnboardingPipelinePage() {
           ) : (
             <Card>
               <CardBody className="p-0">
+                {/* Status column dropped from the row — status lives only in
+                    the top filter tabs now (click-through to filter). The
+                    stages are wired to the onboarding lifecycle.
+                    TODO: live status when the onboarding form per vertical is
+                    connected — these stages must eventually be driven by the
+                    real onboarding form progression per vertical, not seed. */}
                 <div className="hidden md:grid grid-cols-12 px-5 py-2.5 text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted bg-bg-muted/40 border-b border-border">
                   <span className="col-span-4">Business</span>
                   <span className="col-span-2">Brand</span>
-                  <span className="col-span-2">Status</span>
-                  <span className="col-span-2">Integrations</span>
-                  <span className="col-span-1 text-right">Last activity</span>
+                  <span className="col-span-3">Integrations</span>
+                  <span className="col-span-2 text-right">Last activity</span>
                   <span className="col-span-1 text-right">Actions</span>
                 </div>
                 {rows.length === 0 ? (
@@ -429,13 +434,7 @@ function PipelineRow({
             </span>
           ))}
         </div>
-        <div className="md:col-span-2 flex md:block items-center gap-2">
-          <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-            Status
-          </span>
-          <StatusPill tone={statusPillTone(biz.status)}>{STATUS_LABEL[biz.status]}</StatusPill>
-        </div>
-        <div className="md:col-span-2">
+        <div className="md:col-span-3">
           <div className="flex items-center gap-2">
             <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
               Integrations
@@ -459,7 +458,7 @@ function PipelineRow({
             </span>
           </div>
         </div>
-        <div className="md:col-span-1 md:text-right text-[11px] text-fg-muted">
+        <div className="md:col-span-2 md:text-right text-[11px] text-fg-muted">
           <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted mr-1">
             Last:
           </span>
@@ -1039,3 +1038,6 @@ void ClockIcon;
 void OPERATOR_ID;
 void AlertIcon;
 void UsersIcon;
+/* statusPillTone is retained for the per-vertical onboarding status surface
+ * (TODO above) — kept off the row pending the real form-driven stages. */
+void statusPillTone;

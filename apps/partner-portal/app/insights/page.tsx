@@ -136,6 +136,11 @@ const commentary: string[] = [
 /*  (app/v/[brand]/insights/page.tsx) — top 3 per brand, pct = share of     */
 /*  that brand's declines. Labeled as brand-level mix in the panel so the   */
 /*  provenance is explicit.                                                 */
+/*                                                                          */
+/*  Reason LABELS use the standard vertical-agnostic decline set — credit  */
+/*  score · DTI · income · credit lines · delinquencies — so the same      */
+/*  taxonomy reads across every vertical. The mix (which reasons rank, and  */
+/*  the pct shares) stays brand-level; only the label vocabulary is shared. */
 /* ----------------------------------------------------------------------- */
 
 const BRAND_DECLINE_MIX: Array<{
@@ -145,25 +150,25 @@ const BRAND_DECLINE_MIX: Array<{
   {
     brand: 'MedPay',
     reasons: [
-      { code: 'min_fico_floor', label: 'FICO below floor', pct: 24 },
-      { code: 'insurance_verification_failed', label: 'Insurance verification failed', pct: 19 },
-      { code: 'debt_to_income_high', label: 'DTI > policy', pct: 17 },
+      { code: 'credit_score', label: 'Credit score', pct: 24 },
+      { code: 'income', label: 'Income', pct: 19 },
+      { code: 'dti', label: 'DTI', pct: 17 },
     ],
   },
   {
     brand: 'TradePay',
     reasons: [
-      { code: 'dti_high', label: 'DTI above policy', pct: 26 },
-      { code: 'lien_position_concern', label: 'Lien position concerns', pct: 18 },
-      { code: 'min_fico_floor', label: 'FICO below floor', pct: 17 },
+      { code: 'dti', label: 'DTI', pct: 26 },
+      { code: 'credit_lines', label: 'Credit lines', pct: 18 },
+      { code: 'credit_score', label: 'Credit score', pct: 17 },
     ],
   },
   {
     brand: 'CoachPay',
     reasons: [
-      { code: 'income_variability', label: 'Income variability', pct: 23 },
-      { code: 'min_fico_floor', label: 'FICO below floor', pct: 19 },
-      { code: 'program_unaccredited', label: 'Program not on approved list', pct: 16 },
+      { code: 'income', label: 'Income', pct: 23 },
+      { code: 'credit_score', label: 'Credit score', pct: 19 },
+      { code: 'delinquencies', label: 'Delinquencies', pct: 16 },
     ],
   },
 ];
@@ -365,9 +370,15 @@ export default function InsightsPage() {
                       >
                         <p className="truncate text-[11.5px] text-ink2">{r.label}</p>
                         <div className="bar-track">
+                          {/* softer A&E tint (blue-300 #93C5FD) for the decline
+                              bars — overrides bar-fill's bright #3b82f6 here only,
+                              the shared theme class is untouched. */}
                           <div
                             className="bar-fill"
-                            style={{ width: `${(r.pct / MAX_REASON_PCT) * 100}%` }}
+                            style={{
+                              width: `${(r.pct / MAX_REASON_PCT) * 100}%`,
+                              background: '#93C5FD',
+                            }}
                           />
                         </div>
                         <p className="numeric text-right text-[11px] text-muted">{r.pct}%</p>

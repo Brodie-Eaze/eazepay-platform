@@ -128,6 +128,11 @@ const SORT_LABEL: Record<SortKey, string> = {
   health: 'health score',
 };
 
+/* Client-side page size. Pagination runs over the *sorted+filtered* array,
+ * so it's purely presentational here; when the live API paginates
+ * server-side this becomes the `limit` query param and `page` the offset. */
+const PAGE_SIZE = 10;
+
 export default function ControlPanelPage() {
   const router = useRouter();
   const [rows, setRows] = useState<LocalPartner[]>(seed);
@@ -136,6 +141,9 @@ export default function ControlPanelPage() {
   const [status, setStatus] = useState<LocalPartner['uiStatus'] | ''>('');
   const [sortKey, setSortKey] = useState<SortKey>('net');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
+  /* Current page (1-indexed). Resets to 1 whenever the filtered set changes
+   * so the operator never lands on an empty page after narrowing a search. */
+  const [page, setPage] = useState(1);
   const [openKebab, setOpenKebab] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -166,6 +174,12 @@ export default function ControlPanelPage() {
       return true;
     });
   }, [rows, search, niche, status]);
+
+  /* Any filter change snaps the view back to page 1 — paging into a slice
+   * that no longer exists after a narrow would show a blank table. */
+  useEffect(() => {
+    setPage(1);
+  }, [search, niche, status]);
 
   /* Health score per partner — pure compute, reacts to live Suspend/Reactivate
    * uiStatus and to invoice overrides once they hydrate. */
@@ -211,6 +225,21 @@ export default function ControlPanelPage() {
       return 0;
     });
   }, [filtered, sortKey, sortDir, healthById]);
+
+  /* Pagination — slice the sorted+filtered array into the current page.
+   * `pageCount` floors at 1 so an empty result still reads "page 1 of 1".
+   * `safePage` clamps in case `sorted` shrank under the current page
+   * (e.g. a Suspend removed the only row on the last page). */
+  const pageCount = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageStart = (safePage - 1) * PAGE_SIZE;
+  const paged = useMemo(
+    () => sorted.slice(pageStart, pageStart + PAGE_SIZE),
+    [sorted, pageStart],
+  );
+  /* 1-indexed display bounds for the "Showing X–Y of N" footer. */
+  const rangeFrom = sorted.length === 0 ? 0 : pageStart + 1;
+  const rangeTo = Math.min(pageStart + PAGE_SIZE, sorted.length);
 
   function toggleSort(key: SortKey) {
     if (key === sortKey) {
@@ -448,11 +477,11 @@ export default function ControlPanelPage() {
                   </td>
                 </tr>
               )}
-              {sorted.map((p, idx) => {
+              {paged.map((p, idx) => {
                 const health = healthById.get(p.id);
                 /* Last row borderless — the footer's border-t draws the close. */
                 const cell = `px-5 py-3 align-middle ${
-                  idx === sorted.length - 1 ? '' : 'border-b border-line2'
+                  idx === paged.length - 1 ? '' : 'border-b border-line2'
                 }`;
                 return (
                   <tr
@@ -596,15 +625,38 @@ export default function ControlPanelPage() {
               })}
             </tbody>
           </table>
-          {/* Footer scaffold — page controls slot in on the right once the
-           * live API paginates server-side. No fake buttons until then. */}
+          {/* Footer — client-side pagination, 10 per page. The math runs over
+           * the sorted+filtered array; when the live API paginates server-side
+           * Prev/Next become offset bumps and N comes from the response total. */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-line2">
-            <p className="text-[12px] text-muted">
-              Showing {sorted.length} of {rows.length} partners
+            <p className="text-[12px] text-muted" role="status" aria-live="polite">
+              Showing{' '}
+              <span className="numeric text-ink2">
+                {rangeFrom}–{rangeTo}
+              </span>{' '}
+              of <span className="numeric text-ink2">{sorted.length}</span>
             </p>
-            <p className="text-[11px] text-soft">
-              All partners loaded — pagination arrives with the live API
-            </p>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-soft numeric" aria-hidden>
+                Page {safePage} / {pageCount}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setPage((pg) => Math.max(1, pg - 1))}
+                disabled={safePage <= 1}
+              >
+                Prev
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setPage((pg) => Math.min(pageCount, pg + 1))}
+                disabled={safePage >= pageCount}
+              >
+                Next
+              </Button>
+            </div>
           </div>
         </Panel>
       </PageBody>
