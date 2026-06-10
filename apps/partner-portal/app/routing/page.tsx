@@ -104,7 +104,9 @@ function lenderName(l: RegistryLender): string {
   return l.name ?? l.displayName;
 }
 
-const VERTICALS: BrandCode[] = ['medpay', 'tradepay', 'coachpay', 'direct'];
+// EazePay Direct is not a partner vertical — only the three partner verticals
+// get a routing cascade card (Brodie).
+const VERTICALS: BrandCode[] = ['medpay', 'tradepay', 'coachpay'];
 
 /** SLA target for a lender decision, in hours. The conservative ops
  *  default until per-vertical SLAs land with the decisioning service —

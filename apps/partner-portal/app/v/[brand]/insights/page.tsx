@@ -66,10 +66,12 @@ const FICO_BANDS: { key: string; label: string; min: number; color: string }[] =
 /* ----------------------------------------------------------------------- */
 
 const FUNNEL_W = 320;
-const FUNNEL_BAND_H = 58;
+const FUNNEL_BAND_H = 76; // tall bands — room for a LARGE count over a small label, both inside
 const FUNNEL_GAP = 34;
 const FUNNEL_PAD_Y = 8;
-const FUNNEL_MIN_W = 0.16; // floor so a zero/near-zero last stage still renders a sliver
+// Hard geometric floor (~42% of full width ≈ 134px), not a data sliver: even the
+// narrowest band (Funded) must hold the big count + "Funded · 24%" fully INSIDE.
+const FUNNEL_MIN_W = 0.42;
 /* navy → light-blue, deepening toward the bottom (Funded). */
 const FUNNEL_FILL = ['#93C5FD', '#60A5FA', '#3B82F6', '#1D4ED8'];
 
@@ -288,7 +290,7 @@ export default function BrandInsightsPage(): JSX.Element {
                 <svg
                   viewBox={`0 0 ${FUNNEL_W} ${funnelHeight}`}
                   preserveAspectRatio="xMidYMid meet"
-                  className="h-full max-h-[340px] w-full"
+                  className="h-full max-h-[440px] w-full"
                   role="img"
                   aria-label={`Pipeline funnel: ${funnelStages
                     .map((s) => `${s.label} ${s.count}`)
@@ -310,11 +312,12 @@ export default function BrandInsightsPage(): JSX.Element {
                       />
                     );
                   })}
-                  {/* stage bands — label + count inside wide bands; narrow bands put
-                      their label to the right in ink so it never gets cramped. */}
+                  {/* stage bands — the COUNT is the hero: a large white number
+                      centred in each band, with the stage name + share% as a
+                      smaller line beneath it. Everything lives INSIDE the band
+                      (the floor width guarantees even Funded is wide enough). */}
                   {funnelGeo.map((g) => {
                     const countLabel = g.count.toLocaleString('en-US');
-                    const labelInside = g.w > 160;
                     return (
                       <g key={g.label} className="group">
                         <rect
@@ -328,57 +331,31 @@ export default function BrandInsightsPage(): JSX.Element {
                         >
                           <title>{`${g.label}: ${countLabel} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
                         </rect>
-                        {labelInside ? (
-                          <>
-                            <text
-                              x={FUNNEL_W / 2}
-                              y={g.y + g.bandH / 2 - 5}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={12.5}
-                              fontWeight={600}
-                              fill="#FFFFFF"
-                            >
-                              {g.label}
-                            </text>
-                            <text
-                              x={FUNNEL_W / 2}
-                              y={g.y + g.bandH / 2 + 12}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11}
-                              fill="#FFFFFF"
-                              opacity={0.92}
-                            >
-                              {`${countLabel} · ${fmtPct(g.sharePct, 0)}`}
-                            </text>
-                          </>
-                        ) : (
-                          <>
-                            <text
-                              x={g.x + g.w / 2}
-                              y={g.y + g.bandH / 2 + 4}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11.5}
-                              fontWeight={600}
-                              fill="#FFFFFF"
-                            >
-                              {countLabel}
-                            </text>
-                            <text
-                              x={g.x + g.w + 10}
-                              y={g.y + g.bandH / 2 + 4}
-                              textAnchor="start"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11.5}
-                              fontWeight={600}
-                              fill="#1E293B"
-                            >
-                              {`${g.label} · ${fmtPct(g.sharePct, 0)}`}
-                            </text>
-                          </>
-                        )}
+                        {/* large hero count */}
+                        <text
+                          x={FUNNEL_W / 2}
+                          y={g.y + g.bandH / 2 - 2}
+                          textAnchor="middle"
+                          className="numeric pointer-events-none select-none"
+                          fontSize={27}
+                          fontWeight={700}
+                          fill="#FFFFFF"
+                        >
+                          {countLabel}
+                        </text>
+                        {/* secondary: stage name · share% */}
+                        <text
+                          x={FUNNEL_W / 2}
+                          y={g.y + g.bandH / 2 + 18}
+                          textAnchor="middle"
+                          className="numeric pointer-events-none select-none"
+                          fontSize={11}
+                          fontWeight={500}
+                          fill="#FFFFFF"
+                          opacity={0.88}
+                        >
+                          {`${g.label} · ${fmtPct(g.sharePct, 0)}`}
+                        </text>
                         {/* conversion drop-off, centred in the taper gap above this
                             band — labelled so it's self-explanatory. */}
                         {g.dropPct !== null && (

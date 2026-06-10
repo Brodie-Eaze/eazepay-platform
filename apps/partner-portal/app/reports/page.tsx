@@ -8,7 +8,6 @@ import {
   CardBody,
   CardHeader,
   Button as _Button,
-  StatusPill,
   Money,
   DocIcon,
   ClockIcon,
@@ -16,7 +15,6 @@ import {
   ArrowRightIcon,
   CheckIcon,
   XIcon,
-  AlertIcon,
   TrendUpIcon,
   TrendDownIcon,
   EmptyState,
@@ -37,6 +35,19 @@ type ButtonProps = {
 };
 const Button: React.FC<ButtonProps> = (props) => <_Button {...(props as any)} />;
 import { partners as MASTER_PARTNERS } from '../../lib/master-data';
+import {
+  buildFinancingWindow,
+  computeFpKpis,
+  partnerVolumeRows,
+  allPartnersVolumeCsv,
+  partnerApplicationsCsv,
+  downloadBlob,
+  rangeLabel,
+  RANGE_OPTIONS,
+  VERTICAL_OPTIONS,
+  type RangeKey,
+  type Vertical,
+} from '../../lib/financing-performance';
 
 /**
  * Reports — operational analytics console. Left rail of saved reports,
@@ -44,9 +55,10 @@ import { partners as MASTER_PARTNERS } from '../../lib/master-data';
  * partner-portal cross-link, bottom rail of saved views, settings tab for
  * scheduled reports.
  *
- * All numbers synthesise from the master data + a deterministic hash so
- * brand filters meaningfully change the figures (MedPay smaller, TradePay
- * larger, CoachPay mid).
+ * The Financing Performance report is honest-derived: its chart, KPIs, and
+ * exports all read the canonical master application/partner seed via
+ * lib/financing-performance. The remaining reports still synthesise from
+ * the master data + a deterministic hash until their BFF routes land.
  */
 
 type ReportId =
@@ -56,13 +68,15 @@ type ReportId =
   | 'payouts'
   | 'audit'
   | 'compliance'
-  | 'leaderboard'
-  | 'cohort'
-  | 'echo'
-  | 'risk';
+  | 'leaderboard';
 
-type BrandFilter = 'All' | 'MedPay' | 'TradePay' | 'CoachPay';
-type DateRange = '7d' | '30d' | '90d' | 'qtd' | 'ytd';
+/* The shared filter rail speaks the canonical vocabulary from
+ * lib/financing-performance: `Vertical` (MedPay/TradePay/CoachPay) and the
+ * seven cadence buckets in `RangeKey`. The legacy synthesised reports
+ * (lender/funnel/etc.) consume the same two filters via the multiplier
+ * helpers below so the whole page stays in lock-step. */
+type BrandFilter = Vertical;
+type DateRange = RangeKey;
 
 interface ReportDef {
   id: ReportId;
@@ -75,7 +89,7 @@ const REPORTS: ReportDef[] = [
   {
     id: 'finperf',
     title: 'Financing Performance',
-    desc: 'Funded volume by month × brand',
+    desc: 'Funded volume by period × vertical',
     category: 'Financial',
   },
   {
@@ -113,24 +127,6 @@ const REPORTS: ReportDef[] = [
     title: 'Partner Leaderboard',
     desc: 'Top funded volume, approval, retention',
     category: 'Operations',
-  },
-  {
-    id: 'cohort',
-    title: 'Cohort Performance',
-    desc: 'Vintage cohorts × delinquency triangle',
-    category: 'Risk',
-  },
-  {
-    id: 'echo',
-    title: 'ECHO Attribution',
-    desc: 'Pixel events fired vs. lead quality',
-    category: 'Operations',
-  },
-  {
-    id: 'risk',
-    title: 'Risk Snapshot',
-    desc: 'SENTRY composite scores + velocity flags',
-    category: 'Risk',
   },
 ];
 
@@ -208,7 +204,22 @@ function brandMultiplier(brand: BrandFilter): number {
   }
 }
 function rangeMultiplier(r: DateRange): number {
-  return r === '7d' ? 0.18 : r === '30d' ? 0.6 : r === '90d' ? 1.45 : r === 'qtd' ? 1.05 : 4.2;
+  switch (r) {
+    case 'daily':
+      return 0.12;
+    case 'weekly':
+      return 0.42;
+    case 'biweekly':
+      return 0.7;
+    case 'monthly':
+      return 1;
+    case '3m':
+      return 2.4;
+    case '6m':
+      return 3.6;
+    case '12m':
+      return 5.2;
+  }
 }
 
 /* ----------------------------------------------------------------------- */
@@ -218,7 +229,7 @@ function rangeMultiplier(r: DateRange): number {
 export default function ReportsPage() {
   const [reportId, setReportId] = useState<ReportId>('finperf');
   const [brand, setBrand] = useState<BrandFilter>('All');
-  const [range, setRange] = useState<DateRange>('30d');
+  const [range, setRange] = useState<DateRange>('monthly');
   const [partner, setPartner] = useState<string>('all');
   const [showSchedules, setShowSchedules] = useState(false);
   const [schedules, setSchedules] = useState<ScheduledReport[]>(INITIAL_SCHEDULES);
@@ -369,7 +380,16 @@ export default function ReportsPage() {
                 setRange={setRange}
                 partner={partner}
                 setPartner={setPartner}
-                onExport={(fmt) => flash(`Export queued (${fmt})`)}
+                onExport={(fmt) => {
+                  // Financing Performance ships real client-side exports off
+                  // the canonical seed; the other (synthesised) reports keep
+                  // the queued-export affordance until their BFF lands.
+                  if (current.id === 'finperf') {
+                    runFinancingExport(fmt, { range, vertical: brand, partner }, flash);
+                  } else {
+                    flash(`Export queued (${fmt})`);
+                  }
+                }}
               />
             )}
           </main>
@@ -420,9 +440,11 @@ function ReportCanvas({
       <Card>
         <CardHeader
           title={
-            <span className="inline-flex items-center gap-2">
+            <span className="inline-flex items-baseline gap-2.5">
               {report.title}
-              <StatusPill tone="neutral">{report.category}</StatusPill>
+              <span className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted">
+                {report.category}
+              </span>
             </span>
           }
           description={report.desc}
@@ -465,24 +487,13 @@ function ReportCanvas({
               label="Range"
               value={range}
               onChange={(v) => setRange(v as DateRange)}
-              options={[
-                ['7d', 'Last 7 days'],
-                ['30d', 'Last 30 days'],
-                ['90d', 'Last 90 days'],
-                ['qtd', 'QTD'],
-                ['ytd', 'YTD'],
-              ]}
+              options={RANGE_OPTIONS as Array<[string, string]>}
             />
             <FilterChip
-              label="Brand"
+              label="Vertical"
               value={brand}
               onChange={(v) => setBrand(v as BrandFilter)}
-              options={[
-                ['All', 'All brands'],
-                ['MedPay', 'MedPay'],
-                ['TradePay', 'TradePay'],
-                ['CoachPay', 'CoachPay'],
-              ]}
+              options={VERTICAL_OPTIONS as Array<[string, string]>}
             />
             <FilterChip
               label="Partner"
@@ -523,9 +534,6 @@ function ReportCanvas({
       {report.id === 'audit' && <AuditTrailReport range={range} />}
       {report.id === 'compliance' && <ComplianceReport brand={brand} range={range} />}
       {report.id === 'leaderboard' && <LeaderboardReport brand={brand} />}
-      {report.id === 'cohort' && <CohortReport brand={brand} />}
-      {report.id === 'echo' && <EchoReport brand={brand} range={range} />}
-      {report.id === 'risk' && <RiskReport brand={brand} />}
     </div>
   );
 }
@@ -573,76 +581,64 @@ function FinancingPerformanceReport({
   range: DateRange;
   partner: string;
 }) {
-  const mult = brandMultiplier(brand) * rangeMultiplier(range);
-  const partnerMult = partner === 'all' ? 1 : 0.18;
-  const months = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May'];
-  const r = rand(hashStr(`finperf-${brand}-${range}-${partner}`));
-  const data = months.map((m, i) => ({
-    label: m,
-    value: Math.floor((400 + r() * 700) * mult * partnerMult),
-    medpay: Math.floor((150 + r() * 200) * mult * partnerMult),
-    tradepay: Math.floor((200 + r() * 300) * mult * partnerMult),
-    coachpay: Math.floor((80 + r() * 150) * mult * partnerMult),
-  }));
-  const totalFunded = data.reduce((s, d) => s + d.value, 0);
-  const avgTicket = Math.floor((totalFunded * 100) / Math.max(1, data.length * 14));
-  const yoy = Math.floor((r() - 0.4) * 60);
+  // Single derivation off the canonical seed — KPI strip, chart, and table
+  // all read from `win` so they recompute together when range / vertical /
+  // partner change and can never disagree.
+  const win = useMemo(
+    () => buildFinancingWindow({ range, vertical: brand, partner }),
+    [range, brand, partner],
+  );
+  const kpis = useMemo(() => computeFpKpis(win), [win]);
+  const tableRows = useMemo(
+    () => partnerVolumeRows({ range, vertical: brand, partner }),
+    [range, brand, partner],
+  );
 
-  // Table — top partners by funded volume in window.
-  const tableRows = MASTER_PARTNERS.filter((p) => partner === 'all' || p.id === partner)
-    .map((p) => {
-      const r2 = rand(hashStr(p.id + brand + range));
-      const fundedK = Math.floor(p.netCents / 100_000) * mult;
-      return {
-        partner: p.legalName,
-        partnerId: p.id,
-        apps: Math.max(1, Math.floor(p.fundedCount * mult * 2.4 * (0.5 + r2()))),
-        funded: Math.max(1, Math.floor(p.fundedCount * mult * (0.5 + r2()))),
-        volumeCents: Math.floor(fundedK * 100),
-        avgTicketCents: Math.floor((fundedK * 100) / Math.max(1, p.fundedCount)),
-        approvalRate: 38 + Math.floor(r2() * 42),
-      };
-    })
-    .sort((a, b) => b.volumeCents - a.volumeCents);
+  // Line series — one per vertical, hidden when a single vertical is
+  // selected (the other two are necessarily flat zero).
+  const series = useMemo(() => {
+    const all: Array<{ key: Vertical; label: string; color: string; points: number[] }> = [
+      { key: 'MedPay', label: 'MedPay', color: '#0F172A', points: win.buckets.map((b) => b.medpayCents) },
+      { key: 'TradePay', label: 'TradePay', color: '#3B82F6', points: win.buckets.map((b) => b.tradepayCents) },
+      { key: 'CoachPay', label: 'CoachPay', color: '#93C5FD', points: win.buckets.map((b) => b.coachpayCents) },
+    ];
+    return brand === 'All' ? all : all.filter((s) => s.key === brand);
+  }, [win, brand]);
 
   return (
     <>
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
-        <Kpi label="Funded volume" value={`$${(totalFunded / 1000).toFixed(1)}M`} delta={yoy} />
-        <Kpi label="Avg ticket" value={`$${(avgTicket / 100).toLocaleString()}`} />
-        <Kpi label="Funded apps" value={String(tableRows.reduce((s, r) => s + r.funded, 0))} />
-        <Kpi
-          label="Approval rate"
-          value={`${Math.floor(50 + r() * 22)}%`}
-          delta={Math.floor(r() * 8) - 3}
-        />
+        <Kpi label="Funded volume" value={<Money cents={kpis.fundedVolumeCents} compact />} />
+        <Kpi label="Avg ticket" value={<Money cents={kpis.avgTicketCents} noFractions />} />
+        <Kpi label="Funded apps" value={String(kpis.fundedApps)} />
+        <Kpi label="Approval rate" value={`${kpis.approvalRatePct}%`} hint="decisioned apps" />
         <Kpi
           label="Top partner"
-          value={(tableRows[0]?.partner ?? '—').split(' ')[0] ?? '—'}
-          hint="by volume"
+          value={kpis.topPartner === '—' ? '—' : (kpis.topPartner.split(' ')[0] ?? '—')}
+          hint="by funded volume"
         />
       </div>
 
       <Card>
-        <CardHeader title="Funded volume by month — stacked by brand" />
+        <CardHeader title={`Funded volume — ${rangeLabel(range)} (${win.startIso} → ${win.endIso})`} />
         <CardBody>
-          <StackedBars
-            data={data.map((d) => ({
-              label: d.label,
-              segments: [
-                // Navy → light-grey ramp so the three brands read as
-                // tonal layers, not three competing accent colours.
-                { value: d.medpay, color: '#0d1530', label: 'MedPay' },
-                { value: d.tradepay, color: '#475569', label: 'TradePay' },
-                { value: d.coachpay, color: '#94a3b8', label: 'CoachPay' },
-              ],
-            }))}
-          />
-          <div className="flex gap-4 text-[11px] mt-3 px-2">
-            <LegendSwatch color="#0d1530" label="MedPay" />
-            <LegendSwatch color="#475569" label="TradePay" />
-            <LegendSwatch color="#94a3b8" label="CoachPay" />
-          </div>
+          {kpis.fundedApps === 0 ? (
+            <div className="py-14 text-center text-[12px] text-fg-muted">
+              No funded volume in this window. Widen the range or clear filters.
+            </div>
+          ) : (
+            <>
+              <LineChart
+                labels={win.buckets.map((b) => b.label)}
+                series={series.map((s) => ({ label: s.label, color: s.color, points: s.points }))}
+              />
+              <div className="flex flex-wrap gap-4 text-[11px] mt-3 px-2">
+                {series.map((s) => (
+                  <LegendSwatch key={s.key} color={s.color} label={s.label} />
+                ))}
+              </div>
+            </>
+          )}
         </CardBody>
       </Card>
 
@@ -662,6 +658,13 @@ function FinancingPerformanceReport({
             ),
           },
           {
+            key: 'vertical',
+            label: 'Vertical',
+            render: (r: (typeof tableRows)[number]) => (
+              <span className="text-fg-muted">{r.vertical}</span>
+            ),
+          },
+          {
             key: 'apps',
             label: 'Apps',
             align: 'right',
@@ -674,30 +677,143 @@ function FinancingPerformanceReport({
             render: (r: (typeof tableRows)[number]) => r.funded,
           },
           {
-            key: 'volumeCents',
+            key: 'fundedVolumeCents',
             label: 'Volume',
             align: 'right',
-            render: (r: (typeof tableRows)[number]) => <Money cents={r.volumeCents} noFractions />,
-          },
-          {
-            key: 'avgTicketCents',
-            label: 'Avg ticket',
-            align: 'right',
             render: (r: (typeof tableRows)[number]) => (
-              <Money cents={r.avgTicketCents} noFractions />
+              <Money cents={r.fundedVolumeCents} noFractions />
             ),
           },
           {
-            key: 'approvalRate',
+            key: 'approvalRatePct',
             label: 'Approval',
             align: 'right',
-            render: (r: (typeof tableRows)[number]) => `${r.approvalRate}%`,
+            render: (r: (typeof tableRows)[number]) => `${r.approvalRatePct}%`,
           },
         ]}
         rows={tableRows}
+        emptyLabel="No applications for this vertical in the selected window."
       />
     </>
   );
+}
+
+/* ----------------------------------------------------------------------- */
+/*  Financing-performance exports — wired to the live filters              */
+/* ----------------------------------------------------------------------- */
+
+function runFinancingExport(
+  fmt: 'CSV' | 'PDF' | 'Email',
+  filters: { range: RangeKey; vertical: Vertical; partner: string },
+  flash: (msg: string) => void,
+): void {
+  const partner = MASTER_PARTNERS.find((p) => p.id === filters.partner);
+  const stampParts = [filters.range, filters.vertical.toLowerCase()];
+  if (partner) stampParts.push(partner.legalName.replace(/[^a-z0-9]+/gi, '-').toLowerCase());
+  const stamp = stampParts.join('-');
+
+  if (fmt === 'Email') {
+    flash('Email delivery queues when /v1/admin/scheduled-reports lands');
+    return;
+  }
+
+  if (fmt === 'CSV') {
+    if (partner) {
+      // Per-partner drill: that partner's applications + outcomes.
+      downloadBlob(
+        `financing-${stamp}-applications.csv`,
+        partnerApplicationsCsv(filters),
+        'text/csv;charset=utf-8;',
+      );
+      flash(`Exported ${partner.legalName} applications (CSV)`);
+    } else {
+      // All-partners volume roll-up.
+      downloadBlob(
+        `financing-${stamp}-all-partners-volume.csv`,
+        allPartnersVolumeCsv(filters),
+        'text/csv;charset=utf-8;',
+      );
+      flash('Exported all-partners volume (CSV)');
+    }
+    return;
+  }
+
+  // PDF — print-stylesheet route: render a clean printable HTML report into
+  // a popup and trigger the browser's print-to-PDF. Honest + dependency-free.
+  openFinancingPdf(filters);
+  flash('Print dialog opened — choose "Save as PDF"');
+}
+
+function openFinancingPdf(filters: {
+  range: RangeKey;
+  vertical: Vertical;
+  partner: string;
+}): void {
+  if (typeof window === 'undefined') return;
+  const partner = MASTER_PARTNERS.find((p) => p.id === filters.partner);
+  const win = buildFinancingWindow(filters);
+  const kpis = computeFpKpis(win);
+  const rows = partnerVolumeRows(filters);
+
+  const esc = (s: string): string =>
+    s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'));
+  const usd = (cents: number): string =>
+    `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+
+  const subtitle = partner ? esc(partner.legalName) : 'All partners';
+  const bodyRows = partner
+    ? win.windowedApps
+        .slice()
+        .sort((a, b) => (a.date < b.date ? 1 : -1))
+        .map(
+          (a) =>
+            `<tr><td>${esc(a.date)}</td><td>${esc(a.customer)}</td><td>${esc(a.lender)}</td><td class="r">${usd(a.amountCents)}</td><td>${esc(a.status)}</td></tr>`,
+        )
+        .join('')
+    : rows
+        .map(
+          (r) =>
+            `<tr><td>${esc(r.partner)}</td><td>${esc(r.vertical)}</td><td class="r">${r.apps}</td><td class="r">${r.funded}</td><td class="r">${usd(r.fundedVolumeCents)}</td><td class="r">${r.approvalRatePct}%</td></tr>`,
+        )
+        .join('');
+  const headRow = partner
+    ? '<tr><th>Date</th><th>Customer</th><th>Lender</th><th class="r">Amount</th><th>Outcome</th></tr>'
+    : '<tr><th>Partner</th><th>Vertical</th><th class="r">Apps</th><th class="r">Funded</th><th class="r">Volume</th><th class="r">Approval</th></tr>';
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"/>
+<title>Financing Performance — ${subtitle}</title>
+<style>
+  :root{font-family:Inter,system-ui,sans-serif;color:#0F172A}
+  body{margin:32px;font-size:12px}
+  h1{font-size:18px;margin:0 0 2px}
+  .meta{color:#64748b;font-size:11px;margin-bottom:18px}
+  .kpis{display:flex;gap:24px;margin-bottom:22px;flex-wrap:wrap}
+  .kpi .l{font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:#64748b}
+  .kpi .v{font-size:18px;font-weight:700;margin-top:2px}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #e2e8f0}
+  th{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:#64748b}
+  td.r,th.r{text-align:right}
+  @media print{body{margin:12mm}}
+</style></head><body>
+  <h1>Financing Performance — ${subtitle}</h1>
+  <div class="meta">${esc(filters.vertical)} · ${esc(rangeLabel(filters.range))} · ${win.startIso} → ${win.endIso}</div>
+  <div class="kpis">
+    <div class="kpi"><div class="l">Funded volume</div><div class="v">${usd(kpis.fundedVolumeCents)}</div></div>
+    <div class="kpi"><div class="l">Avg ticket</div><div class="v">${usd(kpis.avgTicketCents)}</div></div>
+    <div class="kpi"><div class="l">Funded apps</div><div class="v">${kpis.fundedApps}</div></div>
+    <div class="kpi"><div class="l">Approval rate</div><div class="v">${kpis.approvalRatePct}%</div></div>
+    <div class="kpi"><div class="l">Top partner</div><div class="v">${esc(kpis.topPartner)}</div></div>
+  </div>
+  <table><thead>${headRow}</thead><tbody>${bodyRows || '<tr><td colspan="6">No rows in window.</td></tr>'}</tbody></table>
+  <script>window.onload=function(){window.print();}</script>
+</body></html>`;
+
+  const w = window.open('', '_blank', 'noopener,noreferrer,width=900,height=1100');
+  if (!w) return;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
 }
 
 function LenderWinLossReport({ brand, range }: { brand: BrandFilter; range: DateRange }) {
@@ -1031,11 +1147,19 @@ function PayoutScheduleReport({ brand, range }: { brand: BrandFilter; range: Dat
             key: 'status',
             label: 'Status',
             render: (r: (typeof rows)[number]) => (
-              <StatusPill
-                tone={r.status === 'paid' ? 'success' : r.status === 'settled' ? 'info' : 'warning'}
+              // No colored status bubble — paid reads settled/weighted, the
+              // rest are quieter. All navy.
+              <span
+                className={
+                  r.status === 'paid'
+                    ? 'font-semibold text-fg'
+                    : r.status === 'settled'
+                      ? 'font-medium text-fg-secondary'
+                      : 'text-fg-muted'
+                }
               >
                 {r.status}
-              </StatusPill>
+              </span>
             ),
           },
         ]}
@@ -1127,17 +1251,19 @@ function AuditTrailReport({ range }: { range: DateRange }) {
             key: 'severity',
             label: 'Severity',
             render: (r: (typeof rows)[number]) => (
-              <StatusPill
-                tone={
+              // No colored severity bubble — weight carries the signal.
+              // Critical reads heaviest, info lightest, all in navy.
+              <span
+                className={
                   r.severity === 'critical'
-                    ? 'danger'
+                    ? 'font-semibold text-fg'
                     : r.severity === 'warning'
-                      ? 'warning'
-                      : 'info'
+                      ? 'font-medium text-fg-secondary'
+                      : 'text-fg-muted'
                 }
               >
                 {r.severity}
-              </StatusPill>
+              </span>
             ),
           },
         ]}
@@ -1332,261 +1458,6 @@ function LeaderboardReport({ brand }: { brand: BrandFilter }) {
           },
         ]}
         rows={rows}
-      />
-    </>
-  );
-}
-
-function CohortReport({ brand }: { brand: BrandFilter }) {
-  const r = rand(hashStr(`cohort-${brand}`));
-  const cohorts = ['2025-Q3', '2025-Q4', '2026-Q1', '2026-Q2'];
-  const matrix = cohorts.map((c, i) => {
-    const cells = Array.from({ length: 5 }, (_, j) => {
-      if (j > i + 1) return null;
-      const base = 0.4 + j * 0.6 + r() * 0.4;
-      return Math.min(8, Number(base.toFixed(2)));
-    });
-    return { cohort: c, cells };
-  });
-  return (
-    <>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Kpi label="Vintage 2025-Q3 30+ dpd" value="2.3%" hint="at month 12" tone="success" />
-        <Kpi label="Vintage 2026-Q1 30+ dpd" value="1.8%" hint="at month 3" tone="success" />
-        <Kpi label="Net charge-off (ytd)" value="0.4%" />
-        <Kpi label="Reserves" value="2.1%" hint="of book" />
-      </div>
-      <Card>
-        <CardHeader title="Delinquency triangle — % 30+dpd by months on book" />
-        <CardBody>
-          <div
-            className="overflow-x-auto"
-            role="region"
-            aria-label="Delinquency triangle"
-            tabIndex={0}
-          >
-            <table className="text-[11px] w-full min-w-[480px] border-collapse">
-              <caption className="sr-only">
-                Delinquency triangle — 30+ days past due percentages by cohort vintage across months
-                on book.
-              </caption>
-              <thead className="bg-bg-muted/40">
-                <tr>
-                  <th
-                    scope="col"
-                    className="px-3 py-1.5 text-left font-semibold text-fg-muted uppercase text-[10px] tracking-wider"
-                  >
-                    Cohort
-                  </th>
-                  {[0, 3, 6, 9, 12].map((m) => (
-                    <th
-                      key={m}
-                      scope="col"
-                      className="px-3 py-1.5 text-right font-semibold text-fg-muted uppercase text-[10px] tracking-wider"
-                    >
-                      M+{m}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {matrix.map((row) => (
-                  <tr key={row.cohort} className="border-t border-border">
-                    <th scope="row" className="px-3 py-2 font-mono font-medium text-fg text-left">
-                      {row.cohort}
-                    </th>
-                    {row.cells.map((c, i) => (
-                      <td
-                        key={i}
-                        className={`px-3 py-2 text-right tabular-nums ${c === null ? 'text-fg-muted/40' : c > 3 ? 'text-danger font-semibold' : c > 1.5 ? 'text-warning' : 'text-fg-secondary'}`}
-                      >
-                        {c === null ? '—' : `${c}%`}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </CardBody>
-      </Card>
-    </>
-  );
-}
-
-function EchoReport({ brand, range }: { brand: BrandFilter; range: DateRange }) {
-  const mult = brandMultiplier(brand) * rangeMultiplier(range);
-  const r = rand(hashStr(`echo-${brand}-${range}`));
-  const events = [
-    { name: 'page_view', fired: Math.floor(48_200 * mult), qualified: Math.floor(8_600 * mult) },
-    {
-      name: 'lead_form_start',
-      fired: Math.floor(12_400 * mult),
-      qualified: Math.floor(7_400 * mult),
-    },
-    {
-      name: 'lead_form_submit',
-      fired: Math.floor(6_200 * mult),
-      qualified: Math.floor(5_100 * mult),
-    },
-    {
-      name: 'pixel_kyc_started',
-      fired: Math.floor(4_800 * mult),
-      qualified: Math.floor(4_100 * mult),
-    },
-    {
-      name: 'pixel_kyc_passed',
-      fired: Math.floor(3_900 * mult),
-      qualified: Math.floor(3_900 * mult),
-    },
-    {
-      name: 'application_funded',
-      fired: Math.floor(1_840 * mult),
-      qualified: Math.floor(1_840 * mult),
-    },
-  ];
-  return (
-    <>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Kpi
-          label="Total pixel events"
-          value={events.reduce((s, e) => s + e.fired, 0).toLocaleString()}
-        />
-        <Kpi label="Qualified leads" value={events[2]!.qualified.toLocaleString()} />
-        <Kpi
-          label="Funded / qualified"
-          value={`${Math.round((events[5]!.qualified / events[2]!.qualified) * 100)}%`}
-        />
-        <Kpi
-          label="Pixel coverage"
-          value={`${75 + Math.floor(r() * 22)}%`}
-          hint="of partner pages"
-        />
-      </div>
-      <Card>
-        <CardHeader title="Pixel events → qualified pipeline" />
-        <CardBody>
-          <ul className="space-y-2.5">
-            {events.map((e) => (
-              <li key={e.name}>
-                <div className="flex items-center justify-between text-[12px] mb-1">
-                  <span className="font-mono text-fg-secondary">{e.name}</span>
-                  <span className="text-fg-muted tabular-nums">
-                    {e.fired.toLocaleString()} fired · {e.qualified.toLocaleString()} qualified
-                  </span>
-                </div>
-                <div className="h-2.5 rounded-full bg-bg-muted overflow-hidden flex">
-                  <div
-                    className="h-full bg-accent"
-                    style={{ width: `${Math.max(2, (e.qualified / e.fired) * 100)}%` }}
-                  />
-                </div>
-              </li>
-            ))}
-          </ul>
-        </CardBody>
-      </Card>
-    </>
-  );
-}
-
-function RiskReport({ brand }: { brand: BrandFilter }) {
-  const r = rand(hashStr(`risk-${brand}`));
-  const partners = MASTER_PARTNERS.map((p) => ({
-    partner: p.legalName,
-    partnerId: p.id,
-    composite: 45 + Math.floor(r() * 55),
-    velocityFlag: r() > 0.7,
-    nsfRate: Number((r() * 4).toFixed(2)),
-    chargeoff: Number((r() * 1.8).toFixed(2)),
-    fraud: Math.floor(r() * 6),
-  }));
-  partners.sort((a, b) => b.composite - a.composite);
-  return (
-    <>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Kpi
-          label="SENTRY median"
-          value={String(
-            Math.round(partners.reduce((s, p) => s + p.composite, 0) / partners.length),
-          )}
-          hint="composite risk score"
-        />
-        <Kpi
-          label="Velocity flags"
-          value={String(partners.filter((p) => p.velocityFlag).length)}
-          tone={partners.filter((p) => p.velocityFlag).length > 2 ? 'warning' : 'neutral'}
-        />
-        <Kpi
-          label="High-risk partners"
-          value={String(partners.filter((p) => p.composite > 75).length)}
-          hint="composite > 75"
-        />
-        <Kpi
-          label="Fraud signals"
-          value={String(partners.reduce((s, p) => s + p.fraud, 0))}
-          hint="last 30d"
-        />
-      </div>
-      <ReportTable
-        title="SENTRY composite scores"
-        columns={[
-          {
-            key: 'partner',
-            label: 'Partner',
-            render: (r: (typeof partners)[number]) => (
-              <Link
-                href={`/control-panel/${r.partnerId}`}
-                className="font-medium text-fg hover:underline"
-              >
-                {r.partner}
-              </Link>
-            ),
-          },
-          {
-            key: 'composite',
-            label: 'Composite',
-            align: 'right',
-            render: (r: (typeof partners)[number]) => (
-              <span
-                className={`font-bold tabular-nums ${r.composite > 75 ? 'text-danger' : r.composite > 60 ? 'text-warning' : 'text-success'}`}
-              >
-                {r.composite}
-              </span>
-            ),
-          },
-          {
-            key: 'velocityFlag',
-            label: 'Velocity',
-            render: (r: (typeof partners)[number]) =>
-              r.velocityFlag ? (
-                <StatusPill tone="warning" icon={<AlertIcon size={10} />}>
-                  Flagged
-                </StatusPill>
-              ) : (
-                <StatusPill tone="success">OK</StatusPill>
-              ),
-          },
-          {
-            key: 'nsfRate',
-            label: 'NSF %',
-            align: 'right',
-            render: (r: (typeof partners)[number]) => `${r.nsfRate}%`,
-          },
-          {
-            key: 'chargeoff',
-            label: 'Charge-off %',
-            align: 'right',
-            render: (r: (typeof partners)[number]) => `${r.chargeoff}%`,
-          },
-          {
-            key: 'fraud',
-            label: 'Fraud signals',
-            align: 'right',
-            render: (r: (typeof partners)[number]) => r.fraud,
-          },
-        ]}
-        rows={partners}
       />
     </>
   );
@@ -1822,42 +1693,42 @@ function Kpi({
   );
 }
 
-function LegendDot({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-fg-muted">
-      <span className={`size-2 rounded-full ${color}`} />
-      {label}
-    </span>
-  );
-}
-
 /**
- * Stacked bar chart. Each column carries 3 segments stacked vertically
- * (MedPay/TradePay/CoachPay). Bar width is fixed and proportional so
- * the columns never look like mismatched rectangles. Values rail sits
- * above the bars on a fixed y; month label sits below on a fixed y.
- * `seg.color` is now a literal CSS colour string (not a Tailwind class)
- * so we can speak navy → grey → light-grey directly without dragging
- * the platform's semantic accent tokens into a chart that's not about
- * accents.
+ * Multi-series line chart — one navy/light-blue line per vertical of funded
+ * volume (cents) across the selected period's buckets. Hairline dashed
+ * gridlines, a shared y-scale, tabular-nums axis readouts, and per-bucket
+ * hover dots with a native `<title>` tooltip. House palette only
+ * (navy / light-blue), no green/red, no fill gradients.
  */
-function StackedBars({
-  data,
-  height = 240,
+function LineChart({
+  labels,
+  series,
+  height = 260,
 }: {
-  data: Array<{ label: string; segments: Array<{ value: number; color: string; label: string }> }>;
+  labels: string[];
+  series: Array<{ label: string; color: string; points: number[] }>;
   height?: number;
 }) {
-  const width = 720;
-  const padTop = 24;
-  const padBottom = 28;
-  const padLeft = 16;
+  const width = 760;
+  const padTop = 18;
+  const padBottom = 30;
+  const padLeft = 56;
   const padRight = 16;
   const chartH = height - padTop - padBottom;
-  const totals = data.map((d) => d.segments.reduce((s, x) => s + x.value, 0));
-  const max = Math.max(...totals, 1);
-  const colW = (width - padLeft - padRight) / data.length;
-  const barW = Math.min(48, colW * 0.62);
+  const chartW = width - padLeft - padRight;
+
+  const allPoints = series.flatMap((s) => s.points);
+  const max = Math.max(...allPoints, 1);
+  const n = labels.length;
+  const x = (i: number): number => (n <= 1 ? padLeft : padLeft + (i / (n - 1)) * chartW);
+  const y = (v: number): number => padTop + chartH * (1 - v / max);
+  const usdAxis = (cents: number): string => {
+    const d = cents / 100;
+    if (d >= 1000) return `$${(d / 1000).toFixed(d >= 10000 ? 0 : 1)}k`;
+    return `$${Math.round(d)}`;
+  };
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1];
 
   return (
     <svg
@@ -1865,81 +1736,65 @@ function StackedBars({
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label="Funded volume by month, stacked by brand"
+      aria-label="Funded volume over the selected period, one line per vertical"
       style={{ display: 'block' }}
     >
-      {/* Y grid */}
-      {[0.25, 0.5, 0.75, 1].map((t) => (
-        <line
-          key={t}
-          x1={padLeft}
-          x2={width - padRight}
-          y1={padTop + chartH * (1 - t)}
-          y2={padTop + chartH * (1 - t)}
-          stroke="#e2e8f0"
-          strokeDasharray="2 4"
-        />
-      ))}
-      {/* Baseline */}
-      <line
-        x1={padLeft}
-        x2={width - padRight}
-        y1={padTop + chartH + 0.5}
-        y2={padTop + chartH + 0.5}
-        stroke="#cbd5e1"
-      />
-
-      {data.map((d, i) => {
-        const cx = padLeft + i * colW + colW / 2;
-        const x = cx - barW / 2;
-        let yCursor = padTop + chartH;
-        const totalForLabel = totals[i]!;
+      {/* Hairline gridlines + y-axis readouts */}
+      {gridLines.map((t) => {
+        const gy = padTop + chartH * (1 - t);
         return (
-          <g key={d.label}>
-            {/* Stacked segments, drawn bottom-up */}
-            {d.segments.map((seg, si) => {
-              const h = (seg.value / max) * chartH;
-              yCursor -= h;
-              // Only round the top of the topmost segment so the stack
-              // reads as a single bar.
-              const isTop = si === d.segments.length - 1;
-              return (
-                <rect
-                  key={seg.label}
-                  x={x}
-                  y={yCursor}
-                  width={barW}
-                  height={Math.max(0, h)}
-                  rx={isTop ? 4 : 0}
-                  fill={seg.color}
-                >
-                  <title>{`${d.label} · ${seg.label}: $${seg.value}K`}</title>
-                </rect>
-              );
-            })}
-            {/* Total value above the bar */}
+          <g key={t}>
+            <line
+              x1={padLeft}
+              x2={width - padRight}
+              y1={gy}
+              y2={gy}
+              stroke="#e2e8f0"
+              strokeDasharray={t === 0 ? undefined : '2 4'}
+            />
             <text
-              x={cx}
-              y={padTop - 8}
-              textAnchor="middle"
-              fontSize={11}
-              fill="#475569"
-              fontWeight={600}
+              x={padLeft - 8}
+              y={gy + 3}
+              textAnchor="end"
+              fontSize={10}
+              fill="#94a3b8"
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
-              ${totalForLabel}K
+              {usdAxis(max * t)}
             </text>
-            {/* Month label below the baseline */}
-            <text
-              x={cx}
-              y={height - 8}
-              textAnchor="middle"
-              fontSize={11}
-              fill="#0f172a"
-              fontWeight={600}
-            >
-              {d.label}
-            </text>
+          </g>
+        );
+      })}
+
+      {/* X labels */}
+      {labels.map((l, i) => (
+        <text
+          key={`${l}-${i}`}
+          x={x(i)}
+          y={height - 10}
+          textAnchor="middle"
+          fontSize={10}
+          fill="#0F172A"
+          fontWeight={600}
+          style={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {l}
+        </text>
+      ))}
+
+      {/* Series */}
+      {series.map((s) => {
+        const d = s.points
+          .map((v, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(v).toFixed(1)}`)
+          .join(' ');
+        return (
+          <g key={s.label}>
+            <path d={d} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" />
+            {s.points.map((v, i) => (
+              <circle key={i} cx={x(i)} cy={y(v)} r={2.5} fill={s.color}>
+                <title>{`${s.label} · ${labels[i]}: $${(v / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`}</title>
+              </circle>
+            ))}
           </g>
         );
       })}

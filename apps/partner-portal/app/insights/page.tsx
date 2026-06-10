@@ -82,12 +82,16 @@ const funnelStages = [
  * card. A navy→light-blue vertical scale (the only accent on the page) deepens
  * toward Funded. */
 const FUNNEL_W = 320;
-const FUNNEL_BAND_H = 58; // height of each solid stage band
-const FUNNEL_GAP = 34; // taper gap between bands (the connector trapezoid)
+const FUNNEL_BAND_H = 76; // tall bands — room for a LARGE count over a small label, both inside
+const FUNNEL_GAP = 34; // taper gap between bands (the connector trapezoid + drop-off label)
 const FUNNEL_PAD_Y = 8;
 const FUNNEL_H =
   FUNNEL_PAD_Y * 2 + funnelStages.length * FUNNEL_BAND_H + (funnelStages.length - 1) * FUNNEL_GAP;
-const FUNNEL_MIN_W = 0.16; // floor so a zero/near-zero last stage still renders a sliver
+// Floor width is a HARD geometric minimum (~42% of full width ≈ 134px), not a
+// data sliver: even the narrowest band (Funded) must be wide enough to hold the
+// big count + "Funded · 24%" label fully INSIDE. Keep the taper readable above
+// the floor so Submitted→Funded still narrows visibly.
+const FUNNEL_MIN_W = 0.42;
 
 /* navy → light-blue, deepening toward the bottom (Funded). */
 const FUNNEL_FILL = ['#93C5FD', '#60A5FA', '#3B82F6', '#1D4ED8'];
@@ -291,7 +295,7 @@ export default function InsightsPage() {
                 <svg
                   viewBox={`0 0 ${FUNNEL_W} ${FUNNEL_H}`}
                   preserveAspectRatio="xMidYMid meet"
-                  className="h-full max-h-[340px] w-full"
+                  className="h-full max-h-[440px] w-full"
                   role="img"
                   aria-label={`Pipeline funnel: ${funnelStages
                     .map((s) => `${s.label} ${s.count}`)
@@ -313,16 +317,12 @@ export default function InsightsPage() {
                       />
                     );
                   })}
-                  {/* stage bands — refined, with label + count set inside, and an
-                      elegant conversion delta on the right of each connector. */}
+                  {/* stage bands — the COUNT is the hero: a large white number
+                      centred in each band, with the stage name + share% as a
+                      smaller line beneath it. Everything lives INSIDE the band
+                      (the floor width guarantees even Funded is wide enough). */}
                   {funnelGeo.map((g) => {
                     const countLabel = g.count.toLocaleString('en-US');
-                    // A band only holds its label inside if it's genuinely wide
-                    // enough — otherwise the count (which can run to THOUSANDS)
-                    // overflows. Narrow bands (e.g. Funded) put their label to
-                    // the RIGHT in ink, so it never gets cramped no matter the
-                    // magnitude.
-                    const labelInside = g.w > 160;
                     return (
                       <g key={g.label} className="group">
                         <rect
@@ -336,59 +336,31 @@ export default function InsightsPage() {
                         >
                           <title>{`${g.label}: ${countLabel} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
                         </rect>
-                        {labelInside ? (
-                          <>
-                            <text
-                              x={FUNNEL_W / 2}
-                              y={g.y + g.bandH / 2 - 5}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={12.5}
-                              fontWeight={600}
-                              fill="#FFFFFF"
-                            >
-                              {g.label}
-                            </text>
-                            <text
-                              x={FUNNEL_W / 2}
-                              y={g.y + g.bandH / 2 + 12}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11}
-                              fill="#FFFFFF"
-                              opacity={0.92}
-                            >
-                              {`${countLabel} · ${fmtPct(g.sharePct, 0)}`}
-                            </text>
-                          </>
-                        ) : (
-                          <>
-                            {/* count INSIDE the narrow band (short, always fits),
-                                full label in ink to the RIGHT (room to breathe). */}
-                            <text
-                              x={g.x + g.w / 2}
-                              y={g.y + g.bandH / 2 + 4}
-                              textAnchor="middle"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11.5}
-                              fontWeight={600}
-                              fill="#FFFFFF"
-                            >
-                              {countLabel}
-                            </text>
-                            <text
-                              x={g.x + g.w + 10}
-                              y={g.y + g.bandH / 2 + 4}
-                              textAnchor="start"
-                              className="numeric pointer-events-none select-none"
-                              fontSize={11.5}
-                              fontWeight={600}
-                              fill="#1E293B"
-                            >
-                              {`${g.label} · ${fmtPct(g.sharePct, 0)}`}
-                            </text>
-                          </>
-                        )}
+                        {/* large hero count */}
+                        <text
+                          x={FUNNEL_W / 2}
+                          y={g.y + g.bandH / 2 - 2}
+                          textAnchor="middle"
+                          className="numeric pointer-events-none select-none"
+                          fontSize={27}
+                          fontWeight={700}
+                          fill="#FFFFFF"
+                        >
+                          {countLabel}
+                        </text>
+                        {/* secondary: stage name · share% */}
+                        <text
+                          x={FUNNEL_W / 2}
+                          y={g.y + g.bandH / 2 + 18}
+                          textAnchor="middle"
+                          className="numeric pointer-events-none select-none"
+                          fontSize={11}
+                          fontWeight={500}
+                          fill="#FFFFFF"
+                          opacity={0.88}
+                        >
+                          {`${g.label} · ${fmtPct(g.sharePct, 0)}`}
+                        </text>
                         {/* conversion drop-off, centred in the taper gap above this
                             band — labelled so it's self-explanatory (Brodie: "not
                             sure what the light grey numbers represent"). */}

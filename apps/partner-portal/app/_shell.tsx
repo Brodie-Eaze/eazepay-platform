@@ -775,7 +775,12 @@ export function Shell({ children }: { children: ReactNode }) {
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <AsOfDate />
-            {!activeBrand && <BrandSwitcher activeBrand={activeBrand} />}
+            {/* The brand switcher was removed (Brodie / isolation): the EazePay
+                OS is the mothership and must NOT offer a click-through into a
+                partner portal. To demo a vertical portal you log out and log
+                back in via its sign-in tile. Partner portals stay fully
+                isolated — nothing crosses the boundary except the merchant's
+                own data, which the operator reads server-side. */}
             {/* Notification bell — scope = 'master' on operator surfaces,
                 partner merchantId on per-brand. */}
             <NotificationBell
