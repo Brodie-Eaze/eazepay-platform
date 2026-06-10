@@ -707,23 +707,15 @@ export function Shell({ children }: { children: ReactNode }) {
             <MenuIcon size={18} />
           </button>
 
-          {/* App context — page/brand name + chips (A&E "USD base" pattern). */}
-          <div className="flex items-center gap-2.5 min-w-0">
+          {/* App context — page/brand name (chips removed per Brodie). */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
             <span className="hidden md:inline text-sm font-semibold tracking-tight text-ink truncate">
               {contextTitle}
             </span>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 text-blue-500 text-[11px] font-medium tracking-tight whitespace-nowrap">
-              {envChip}
-            </span>
-            {!activeBrand && (
-              <StatusPill tone="success" className="hidden xl:inline-flex">
-                3 partners awaiting approval
-              </StatusPill>
-            )}
           </div>
 
-          {/* Search — center-right with ⌘K hint. */}
-          <div className="flex-1 flex justify-end min-w-0">
+          {/* Search — left-aligned, right after the context title. */}
+          <div className="flex-1 flex justify-start min-w-0">
             <label className="flex w-full max-w-md items-center gap-2 rounded-lg border border-line2 bg-paper px-2.5 h-8 text-[12px] text-muted focus-within:bg-surface focus-within:border-line transition-colors">
               <SearchIcon size={13} />
               <span className="sr-only">Search</span>

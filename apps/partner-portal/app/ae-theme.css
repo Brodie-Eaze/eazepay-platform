@@ -89,17 +89,14 @@ html[data-theme='light'] {
 }
 
 /* The shared libs/ui globals underline EVERY link on hover (a:hover at
- * specificity 0,1,1) — a marketing-site default that beats Tailwind's
- * `.no-underline` (0,1,0) exactly when it matters. In app chrome that
- * reads cheap (Brodie: "make it feel like a button, not a line").
- * Three overrides, in this file because it loads after the shared
- * globals:
- *   - aside/header scope: nav + topbar links never underline
- *   - .no-underline:hover (0,2,0): the utility now WINS on hover too,
- *     so declared intent anywhere in the app actually holds
- * Prose links elsewhere keep the shared hover-underline behaviour. */
-aside a:hover,
-header a:hover,
-.no-underline:hover {
+ * specificity 0,1,1) — a marketing-site default. Brodie: kill it
+ * EVERYWHERE in this platform — "anywhere I hover and it puts a line
+ * underneath, stop doing that." This is an internal operating system,
+ * not a marketing site: no link underlines on hover, full stop. We
+ * override app-wide here (this file loads after the shared globals).
+ * Links that genuinely need an underline opt IN with `hover:underline`
+ * at the call site (0,1,1 + the class) rather than getting it by
+ * default. */
+a:hover {
   text-decoration: none;
 }
