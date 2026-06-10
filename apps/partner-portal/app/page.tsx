@@ -6,6 +6,8 @@ import {
   type HealthBand,
   type PartnerHealth,
 } from '../lib/partner-health';
+import { MonthlyChart, type MonthPoint } from './_command-center/MonthlyChart';
+import { CreditDonut, type DonutSegment } from './_command-center/CreditDonut';
 
 /**
  * Master Command Center — the daily-driver portfolio view, rebuilt to the
@@ -14,9 +16,24 @@ import {
  *
  * ONE honesty rule governs this page — the same rule as /insights: every
  * number is DERIVED at render from the application records the platform
- * actually has (lib/master-data.ts applications[] / partners[]). There is
- * no period state, so no period selector and no fabricated "vs last month"
- * deltas — with no prior period on record, NO delta is shown anywhere.
+ * actually has (lib/master-data.ts applications[] / partners[]).
+ *
+ * Brodie's three walkthrough asks, layered on without regressing the rebuild:
+ *   #1 HOVER A BAR → SEE ITS NUMBER. Both monthly charts now render the
+ *      client MonthlyChart (_command-center/MonthlyChart.tsx): hover/focus a
+ *      populated bar → A&E tooltip with that month's exact value. Bars stay
+ *      click-through Links to /applications?month=YYYY-MM; empty months inert.
+ *   #2 CREDIT INSIGHTS DONUT, REAL. A real FICO-band distribution derived
+ *      from applications[].fico (standard bands), rendered as the A&E donut
+ *      (_command-center/CreditDonut.tsx) with hover-% per segment. Honest-
+ *      empty ("No credit data yet") when nothing is scored. Navy→light-blue
+ *      ramp only. Changes daily as real credit flows through applications.
+ *   #3 KPI DELTAS, light green-up / light red-down — the ONE sanctioned
+ *      green/red on this page (Brodie override of the house no-green/red rule,
+ *      Command Center KPI deltas ONLY). kpiDelta() builds the mechanism; it
+ *      lights up automatically when a REAL prior period exists. There is NO
+ *      prior-period data on record today, so deltas render absent — NEVER
+ *      fabricated to show the colors.
  *
  * What this page replaced (the amateur tells that were here before):
  *   - Partner LEADERBOARD + trophy on #1 → Partner Portfolio &
@@ -25,17 +42,17 @@ import {
  *     marks a partner whose share clears the threshold — never red, never a
  *     winner.
  *   - Hardcoded KPIs ('478' submitted, '70' approved, fixed +12% / −15%
- *     deltas) → real counts off applications[], with NO deltas.
+ *     deltas) → real counts off applications[]. Deltas now go through
+ *     kpiDelta() and only render when a REAL prior period exists (#3).
  *   - Monthly chart arrays with zeroed future months (Apr/May = 0) → real
  *     per-month buckets derived from application dates; the axis spans only
  *     the months the records actually cover. Every month with data is a
- *     CLICKABLE bar → /applications?month=YYYY-MM. Months with no records
- *     are inert + visibly empty (no fake bar).
+ *     CLICKABLE bar → /applications?month=YYYY-MM, now with a hover tooltip
+ *     (#1). Months with no records are inert + visibly empty (no fake bar).
  *   - Credit-insights donut (center "35" while the legend summed to 44,
- *     unlabeled) → removed entirely. The application records carry FICO per
- *     row but no platform-wide credit-band distribution exists to derive
- *     honestly here; /insights owns the decline taxonomy, this page does not
- *     fabricate a donut.
+ *     unlabeled) → rebuilt REAL (#2): a FICO-band distribution derived from
+ *     applications[].fico, with hover-% per band; honest-empty when nothing
+ *     is scored. Never hardcoded.
  */
 
 /* ----------------------------------------------------------------------- */
@@ -147,6 +164,153 @@ const monthAxis = buildMonthAxis();
 const maxMonthApps = Math.max(1, ...monthAxis.map((b) => b.apps));
 const maxMonthFunded = Math.max(1, ...monthAxis.map((b) => b.fundedCents));
 
+/* The chart heights are computed here (server) so the client MonthlyChart
+ * stays a thin interactivity shell. heightPx scales each populated month
+ * against the metric's max; empty months get 0 and render as a baseline tick. */
+const CHART_BODY_PX = 168 - 22; // chart height minus the on-bar label row.
+
+function toMonthPoints(
+  max: number,
+  valueFor: (b: MonthBucket) => number,
+  valueShort: (b: MonthBucket) => string,
+  tooltipFor: (b: MonthBucket) => string,
+): MonthPoint[] {
+  return monthAxis.map((b) => {
+    const populated = b.apps > 0;
+    const v = valueFor(b);
+    return {
+      ym: b.ym,
+      label: b.label,
+      short: b.short,
+      populated,
+      heightPx: max === 0 ? 0 : Math.round((v / max) * CHART_BODY_PX),
+      valueShort: populated ? valueShort(b) : '',
+      tooltip: tooltipFor(b),
+    };
+  });
+}
+
+const appPoints = toMonthPoints(
+  maxMonthApps,
+  (b) => b.apps,
+  (b) => String(b.apps),
+  (b) => `${b.label} · ${b.apps.toLocaleString('en-US')} ${b.apps === 1 ? 'submission' : 'submissions'}`,
+);
+
+const fundedPoints = toMonthPoints(
+  maxMonthFunded,
+  (b) => b.fundedCents,
+  (b) => (b.fundedCents > 0 ? fmtUsdCompact(b.fundedCents) : '$0'),
+  (b) => `${b.label} · ${fmtUsd(b.fundedCents)} funded`,
+);
+
+/* ----------------------------------------------------------------------- */
+/*  Credit Insights — REAL FICO-band distribution (Brodie ask #2).          */
+/*                                                                          */
+/*  Bucketed straight off applications[].fico into the standard bands. This */
+/*  is DERIVED at render: it shifts as new scored applications land, exactly */
+/*  as Brodie wants ("that circle should change daily based on the credit   */
+/*  actually being checked"). Nothing about the distribution is hardcoded.  */
+/*                                                                          */
+/*  Honest-empty: applications with no usable score (fico <= 0 / NaN) are    */
+/*  excluded; if none qualify, segments is empty and the donut shows "No     */
+/*  credit data yet" rather than an invented ring.                          */
+/*                                                                          */
+/*  Colors: A&E navy→light-blue ramp only — highest band the lightest blue,  */
+/*  lowest band navy. No green/red, no rainbow.                              */
+/* ----------------------------------------------------------------------- */
+
+interface FicoBandDef {
+  key: string;
+  label: string;
+  min: number; // inclusive
+  color: string; // A&E navy→light-blue ramp
+}
+
+/** Standard FICO bands, ordered high → low (light blue → navy on the ramp). */
+const FICO_BANDS: FicoBandDef[] = [
+  { key: '760+', label: '760+ · Super-prime', min: 760, color: '#BFDBFE' },
+  { key: '700-759', label: '700–759 · Prime', min: 700, color: '#60A5FA' },
+  { key: '660-699', label: '660–699 · Near-prime', min: 660, color: '#3B82F6' },
+  { key: '620-659', label: '620–659 · Subprime', min: 620, color: '#1E3A8A' },
+  { key: '<620', label: '<620 · Deep subprime', min: 0, color: '#0F172A' },
+];
+
+const scoredApps = applications.filter((a) => typeof a.fico === 'number' && a.fico > 0);
+const scoredCount = scoredApps.length;
+
+const ficoCounts = new Map<string, number>(FICO_BANDS.map((band) => [band.key, 0]));
+for (const a of scoredApps) {
+  const band = FICO_BANDS.find((band) => a.fico >= band.min);
+  if (band) ficoCounts.set(band.key, (ficoCounts.get(band.key) ?? 0) + 1);
+}
+
+/* Only bands that actually occur become segments (no zero-width arcs). */
+const creditSegments: DonutSegment[] = FICO_BANDS.map((band) => {
+  const count = ficoCounts.get(band.key) ?? 0;
+  return {
+    key: band.key,
+    label: band.label,
+    count,
+    fraction: scoredCount > 0 ? count / scoredCount : 0,
+    color: band.color,
+  };
+}).filter((seg) => seg.count > 0);
+
+/* ----------------------------------------------------------------------- */
+/*  KPI delta mechanism (Brodie ask #3) — the ONE sanctioned green/red on    */
+/*  this page. Brodie explicitly overrode the house no-green/red rule for    */
+/*  Command Center KPI deltas ONLY: light green ▲ for up, light red ▼ for    */
+/*  down. Everything else on the page stays strictly A&E navy/blue.          */
+/*                                                                          */
+/*  HONESTY: kpiDelta() returns null unless a REAL prior-period value is     */
+/*  passed. There is NO prior-period history on record today, so every call  */
+/*  below passes `undefined` and NO delta renders — the colors stay dark     */
+/*  until real history flows. We do NOT fabricate a prior value to show the  */
+/*  green/red. When period history lands, pass it in and the deltas light    */
+/*  up automatically.                                                        */
+/* ----------------------------------------------------------------------- */
+
+interface KpiDelta {
+  /** Formatted magnitude, e.g. "+8.2%". */
+  value: string;
+  direction: 'up' | 'down' | 'flat';
+  /** Tailwind tint class — the sanctioned soft green/red (no bright tones). */
+  tint: string;
+  arrow: string;
+}
+
+/**
+ * Build a KPI delta from a current + prior value. Returns null when there is
+ * no real prior period — the mechanism that lights up once history exists.
+ * `prior` is intentionally optional so callers can wire it the day a true
+ * prior-period figure is available; passing undefined = no delta (today).
+ */
+function kpiDelta(current: number, prior: number | undefined): KpiDelta | null {
+  if (prior === undefined || !Number.isFinite(prior) || prior === 0) return null;
+  const pct = (current - prior) / Math.abs(prior);
+  if (Math.abs(pct) < 0.0005) {
+    return { value: '0.0%', direction: 'flat', tint: 'text-muted', arrow: '–' };
+  }
+  const up = pct > 0;
+  return {
+    value: `${up ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`,
+    direction: up ? 'up' : 'down',
+    // Soft tints — the sanctioned green/red. Not bright (no -500/-600 saturation jumps).
+    tint: up ? 'text-emerald-600' : 'text-rose-600',
+    arrow: up ? '▲' : '▼',
+  };
+}
+
+/* Prior-period values are not on record yet → undefined everywhere. This is
+ * the seam: when a real prior period exists, replace `undefined` with the
+ * prior figure and the colored delta appears with no other change. */
+const totalAppsDelta = kpiDelta(totalApps, undefined);
+const approvalRateDelta = approvalRate !== null ? kpiDelta(approvalRate, undefined) : null;
+const fundedCountDelta = kpiDelta(fundedCount, undefined);
+const avgDealDelta = avgDealCents !== null ? kpiDelta(avgDealCents, undefined) : null;
+const pullThroughDelta = pullThrough !== null ? kpiDelta(pullThrough, undefined) : null;
+
 /* ----------------------------------------------------------------------- */
 /*  Partner Portfolio & Concentration — the leaderboard's honest            */
 /*  replacement. Top partners by funded $, framed as RISK: the anchor       */
@@ -213,11 +377,34 @@ const TBL_HEAD =
 const TBL_ROW =
   'grid grid-cols-12 items-center px-5 py-3 text-[12px] border-b border-line2 last:border-b-0 hover:bg-paper/70';
 
-function HeroKpi({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
+function HeroKpi({
+  label,
+  value,
+  hint,
+  delta,
+}: {
+  label: string;
+  value: React.ReactNode;
+  hint?: string;
+  /* The ONE sanctioned green/red on this page (Brodie ask #3). null = no real
+   * prior period on record → nothing renders (no fabricated colored delta). */
+  delta?: KpiDelta | null;
+}) {
   return (
     <div>
       <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/45">{label}</p>
-      <p className="numeric mt-0.5 text-[15px] font-semibold tracking-tight">{value}</p>
+      <div className="mt-0.5 flex items-baseline gap-1.5">
+        <p className="numeric text-[15px] font-semibold tracking-tight">{value}</p>
+        {delta && (
+          <span
+            className={`numeric inline-flex items-center gap-0.5 rounded px-1 text-[10px] font-semibold bg-white/10 ${delta.tint}`}
+            title={`vs prior period: ${delta.value}`}
+          >
+            <span aria-hidden>{delta.arrow}</span>
+            {delta.value}
+          </span>
+        )}
+      </div>
       {hint && <p className="text-[10px] leading-tight text-white/40">{hint}</p>}
     </div>
   );
@@ -228,98 +415,6 @@ const BAND_LABEL: Record<HealthBand, string> = {
   watch: 'Watch',
   'at-risk': 'At-risk',
 };
-
-/* ----------------------------------------------------------------------- */
-/*  Monthly chart — every populated month is a clickable Link; empty        */
-/*  months are inert + visibly empty. Server Component, pure CSS heights.    */
-/* ----------------------------------------------------------------------- */
-
-function MonthlyChart({
-  axis,
-  max,
-  metric,
-  valueFor,
-  formatValue,
-}: {
-  axis: MonthBucket[];
-  max: number;
-  metric: 'apps' | 'funded';
-  valueFor: (b: MonthBucket) => number;
-  formatValue: (b: MonthBucket) => string;
-}) {
-  const chartH = 168;
-  return (
-    <div>
-      <div className="flex items-end gap-2" style={{ height: chartH }} role="list">
-        {axis.map((b) => {
-          const v = valueFor(b);
-          const h = max === 0 ? 0 : Math.round((v / max) * (chartH - 22));
-          const populated = b.apps > 0;
-          const tip = `${b.label}: ${formatValue(b)}`;
-          const barInner = (
-            <>
-              <span
-                className={`numeric text-[10px] leading-none ${populated ? 'text-ink2' : 'text-soft/60'}`}
-              >
-                {populated ? formatValue(b) : ''}
-              </span>
-              {populated ? (
-                <span
-                  className="w-full rounded-t-sm bg-blue-500/85 group-hover:bg-blue-500 transition-colors"
-                  style={{ height: Math.max(h, 3) }}
-                />
-              ) : (
-                /* Empty month — a hairline baseline tick, never a fake bar. */
-                <span className="w-full border-t border-dashed border-line" />
-              )}
-            </>
-          );
-          return (
-            <div
-              key={b.ym}
-              role="listitem"
-              className="flex-1 min-w-0 flex flex-col items-center justify-end gap-1 h-full"
-            >
-              {populated ? (
-                <Link
-                  href={`/applications?month=${b.ym}`}
-                  title={`${tip} — open ${b.label} applications`}
-                  aria-label={`${tip}. Open ${b.label} applications.`}
-                  className="group flex flex-col items-center justify-end gap-1 w-full h-full rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
-                >
-                  {barInner}
-                </Link>
-              ) : (
-                <div
-                  className="flex flex-col items-center justify-end gap-1 w-full h-full"
-                  aria-label={`${b.label}: no records`}
-                >
-                  {barInner}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <div className="mt-2 flex gap-2 border-t border-line2 pt-2">
-        {axis.map((b) => (
-          <div
-            key={b.ym}
-            className={`flex-1 min-w-0 text-center text-[10px] ${b.apps > 0 ? 'text-muted' : 'text-soft/60'}`}
-          >
-            {b.short}
-          </div>
-        ))}
-      </div>
-      <p className="mt-2 text-[10.5px] text-soft">
-        {metric === 'apps'
-          ? 'applications per month, derived from record dates'
-          : 'funded $ per month, sum of funded amounts'}{' '}
-        · click a month to open its applications · empty months carry no records.
-      </p>
-    </div>
-  );
-}
 
 /* ----------------------------------------------------------------------- */
 /*  Page                                                                    */
@@ -372,10 +467,13 @@ export default function CommandCenter() {
 
           {/* KPI rail — each figure with its derivation, no deltas. */}
           <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/10 pt-3 md:grid-cols-3 lg:grid-cols-5">
+            {/* Deltas (#3) are wired through but null today — no prior period
+                on record, so the sanctioned green/red stays absent. */}
             <HeroKpi
               label="Applications received"
               value={String(totalApps)}
               hint="all application records"
+              delta={totalAppsDelta}
             />
             <HeroKpi
               label="Approval rate"
@@ -383,17 +481,25 @@ export default function CommandCenter() {
               hint={
                 decidedCount > 0 ? `${approvedPlus} of ${decidedCount} decided` : 'no decided applications'
               }
+              delta={approvalRateDelta}
             />
-            <HeroKpi label="Funded loans" value={String(fundedCount)} hint="status = funded" />
+            <HeroKpi
+              label="Funded loans"
+              value={String(fundedCount)}
+              hint="status = funded"
+              delta={fundedCountDelta}
+            />
             <HeroKpi
               label="Avg deal"
               value={avgDealCents !== null ? fmtUsd(avgDealCents) : '—'}
               hint="per funded loan"
+              delta={avgDealDelta}
             />
             <HeroKpi
               label="Pull-through"
               value={pullThrough !== null ? fmtPct(pullThrough) : '—'}
               hint={`${fundedCount} funded of ${totalApps} received`}
+              delta={pullThroughDelta}
             />
           </div>
         </div>
@@ -412,11 +518,8 @@ export default function CommandCenter() {
               <p className="py-6 text-sm text-soft">No application records on file.</p>
             ) : (
               <MonthlyChart
-                axis={monthAxis}
-                max={maxMonthApps}
-                metric="apps"
-                valueFor={(b) => b.apps}
-                formatValue={(b) => String(b.apps)}
+                points={appPoints}
+                metricNote="applications per month, derived from record dates"
               />
             )}
           </div>
@@ -433,16 +536,36 @@ export default function CommandCenter() {
               <p className="py-6 text-sm text-soft">No funded records on file.</p>
             ) : (
               <MonthlyChart
-                axis={monthAxis}
-                max={maxMonthFunded}
-                metric="funded"
-                valueFor={(b) => b.fundedCents}
-                formatValue={(b) => (b.fundedCents > 0 ? fmtUsdCompact(b.fundedCents) : '$0')}
+                points={fundedPoints}
+                metricNote="funded $ per month, sum of funded amounts"
               />
             )}
           </div>
         </Panel>
       </div>
+
+      {/* Row 1.5 — Credit Insights donut (#2): REAL FICO-band distribution
+          derived from applications[].fico, hover-% per segment, honest-empty
+          when nothing is scored. Navy→light-blue ramp only. */}
+      <Panel>
+        <PanelHeader
+          title="Credit insights"
+          description="FICO-band mix across scored applications — derived live from the application flow"
+          action={
+            <span className="numeric text-[11px] text-soft">
+              {scoredCount} scored of {totalApps}
+            </span>
+          }
+        />
+        <div className="p-5">
+          <CreditDonut segments={creditSegments} total={scoredCount} />
+          <p className="mt-4 border-t border-line2 pt-2.5 text-[10.5px] text-soft">
+            bands bucketed from applications[].fico (760+ / 700–759 / 660–699 / 620–659 / &lt;620) ·
+            shifts as new credit is checked through the application flow · hover a segment for its
+            share &amp; count · honest-empty when no application carries a score.
+          </p>
+        </div>
+      </Panel>
 
       {/* Row 2 — Partner Portfolio & Concentration (the leaderboard's
           honest replacement: top partners framed as RISK, share-of-total
