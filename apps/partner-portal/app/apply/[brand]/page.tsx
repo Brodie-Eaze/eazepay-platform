@@ -171,9 +171,17 @@ export default function ApplyLandingPage() {
   //   • no ref → stamp UNATTRIBUTED_PARTNER_ID. The row stays in the
   //     master view for triage but never surfaces in any partner-scoped
   //     portal (cross-tenant safe).
+  // `serverApplicationId` is the canonical `applications.id` (UUID) the
+  // write API mints. It — NOT the client-side `app_local_*` request id —
+  // is the identity every downstream surface must key on so a lender
+  // webhook keyed on the same UUID attaches to the right application.
+  // Null until the POST returns (or stays null when the DB is
+  // unprovisioned and the flow runs on the localStorage fallback).
   const [persisted, setPersisted] = useState(false);
+  const [serverApplicationId, setServerApplicationId] = useState<string | null>(null);
   useEffect(() => {
     if (step !== 'offers' || persisted) return;
+    setPersisted(true);
     const partnerId = ref || UNATTRIBUTED_PARTNER_ID;
     const top = eligibleLenders[0];
     saveSubmittedApp({
@@ -185,7 +193,9 @@ export default function ApplyLandingPage() {
       tier,
       lender: top?.displayName ?? 'Pending lender match',
     });
-    submitApplicationToApi({
+    // Capture the DB-minted UUID. `requestId` (the app_local_* id) stays
+    // the idempotency key so a retry returns the original row + its UUID.
+    void submitApplicationToApi({
       brand: b,
       partnerId,
       refQuery: ref || undefined,
@@ -197,8 +207,21 @@ export default function ApplyLandingPage() {
       tier,
       selectedLender: top?.displayName,
       requestId: applicationId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    }).then((result) => {
+      if (result.status === 'ok') {
+        setServerApplicationId(result.applicationId);
+        return;
+      }
+      if (result.status === 'error') {
+        // A hard failure means no persisted row → the lender loop can
+        // never attach an outcome. Surface it rather than silently
+        // advancing. `degraded` (503 db_unavailable) is the expected
+        // pre-cutover state and runs on the localStorage fallback.
+        setError(
+          'We could not submit your application. Please check your connection and try again.',
+        );
+      }
     });
-    setPersisted(true);
   }, [step, persisted, ref, eligibleLenders, intake, tier, b, applicationId]);
 
   // Hardening item 1: consent capture. Before the consumer leaves the
@@ -365,6 +388,7 @@ export default function ApplyLandingPage() {
               chosen={chosen}
               setChosen={setChosen}
               ref_={ref}
+              serverApplicationId={serverApplicationId}
             />
           )}
 
@@ -1158,6 +1182,7 @@ function OffersStep({
   chosen,
   setChosen,
   ref_,
+  serverApplicationId,
 }: {
   content: ReturnType<typeof brandContent>;
   theme: ReturnType<typeof brandTheme>;
@@ -1167,6 +1192,10 @@ function OffersStep({
   chosen: string | null;
   setChosen: (id: string) => void;
   ref_: string;
+  /** Canonical `applications.id` (UUID) — the identity the consumer's
+   * tracking keys on, populated once the write API returns. Null while
+   * the POST is in flight or when the DB is unprovisioned. */
+  serverApplicationId: string | null;
 }) {
   const effectiveAmount = amountCents > 0 ? amountCents : 20_000_00;
   const [term, setTerm] = useState<36 | 48 | 60>(48);
@@ -1535,6 +1564,15 @@ function OffersStep({
                 </>
               )}
             </p>
+            {/* The canonical application id (UUID) is the reference both
+                the consumer and the partner track this application by,
+                and the key a lender outcome attaches to. Shown once the
+                write API returns it. */}
+            {serverApplicationId && (
+              <p className="text-[11px] mt-1 text-gray-600">
+                Reference <span className="font-mono">{serverApplicationId}</span>
+              </p>
+            )}
           </div>
         </div>
       )}

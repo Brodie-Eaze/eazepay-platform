@@ -191,8 +191,14 @@ export default function TradePayApplyPage() {
   // UNATTRIBUTED_PARTNER_ID so the row stays out of every partner-scoped
   // portal. Master ops can re-attribute via admin tools.
   const [persisted, setPersisted] = useState(false);
+  // Canonical `applications.id` (UUID) the write API mints — the
+  // identity every downstream surface keys on so a lender webhook
+  // attaches to the right application. Null until the POST returns.
+  const [serverApplicationId, setServerApplicationId] = useState<string | null>(null);
+  void serverApplicationId; // surfaced once this brand's offers step shows a reference
   useEffect(() => {
     if (step !== 'offers' || persisted) return;
+    setPersisted(true);
     const partnerId = ref || UNATTRIBUTED_PARTNER_ID;
     const top = eligibleLenders[0];
     saveSubmittedApp({
@@ -204,7 +210,12 @@ export default function TradePayApplyPage() {
       tier,
       lender: top?.displayName ?? 'Pending lender match',
     });
-    submitApplicationToApi({
+    // Dual-write: also POST to the server-side database and CAPTURE the
+    // DB-minted `applications.id` (UUID). That UUID — not the
+    // `app_local_*` request id — is the identity a lender webhook keys
+    // on. `requestId` remains the idempotency key. Degrades to
+    // localStorage-only on 503; a hard error is surfaced to the consumer.
+    void submitApplicationToApi({
       brand: 'tradepay',
       partnerId,
       refQuery: ref || undefined,
@@ -216,8 +227,15 @@ export default function TradePayApplyPage() {
       tier,
       selectedLender: top?.displayName,
       requestId: applicationId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    }).then((result) => {
+      if (result.status === 'ok') {
+        setServerApplicationId(result.applicationId);
+      } else if (result.status === 'error') {
+        setError(
+          'We could not submit your application. Please check your connection and try again.',
+        );
+      }
     });
-    setPersisted(true);
   }, [step, persisted, ref, eligibleLenders, intake, tier, applicationId]);
 
   const acceptDisclaimer = async () => {

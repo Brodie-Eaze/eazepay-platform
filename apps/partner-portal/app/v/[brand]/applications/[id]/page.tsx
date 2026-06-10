@@ -2,14 +2,27 @@
 /**
  * Real-time deal-detail page for an application.
  *
- * Reachable via row-click from `/v/[brand]/applications`. Synthesizes deterministic
- * "live" telemetry from the seeded application row + Highsale snapshot — pipeline
- * progress, event stream, lender waterfall, risk panel, audit chain.
+ * Reachable via row-click from `/v/[brand]/applications`.
+ *
+ * Data sources (after the application-loop fix):
+ *   • Lender waterfall + real-time event stream read from the LIVE
+ *     status endpoint (`/api/v/<brand>/applications/<id>/status`) when
+ *     it resolves the application from real Postgres rows — i.e. the
+ *     offers + application_events a lender webhook wrote keyed on the
+ *     canonical `applications.id` (UUID). When there's no real outcome
+ *     yet we show an honest empty state, NOT fabricated lenders.
+ *   • Seeded demo rows (master-data fixtures, no DB row) keep the
+ *     deterministic synth waterfall/stream so the demo continues to
+ *     advance — gated on `live.source === 'synthetic'`.
+ *
+ * The pipeline strip, risk/fraud, documents, and audit-chain panels
+ * remain deterministic synth pending their own real data sources
+ * (TODO(Wave 4: Spine B) below) — this fix scopes to the lender
+ * waterfall + event stream, the two surfaces the webhook now feeds.
  *
  * The "real-time feel" comes from:
  *   - Pulse dots on the current pipeline stage + live event stream tail
  *   - Relative timestamps ("12s ago") instead of static dates
- *   - Stage dwell times rendered in monospace
  *   - Last-event glow + ticking second-by-second offsets
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -120,6 +133,11 @@ interface LiveStatusBody {
   offers: LiveOffer[];
   consumerContact: { firstName: string; lastInitial: string };
   lastUpdatedAt: string;
+  /** 'db' when the status route resolved this application from real
+   * Postgres rows (apply submission + lender webhook outcomes); 'synthetic'
+   * when it fell through to the seeded demo ladder. We only render the
+   * REAL lender waterfall + event stream when source === 'db'. */
+  source?: 'db' | 'synthetic';
 }
 import { BRANDS, BRAND_ORDER, type BrandCode } from '@eazepay/shared-types';
 import { applications, type ApplicationRow } from '../../../../../lib/master-data';
@@ -595,6 +613,64 @@ function buildWaterfall(app: ApplicationRow, tier: CreditTier | null): Waterfall
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Real-data adapters — map the live status response (DB-backed offers +
+// application_events) onto the page's WaterfallRow / DealEvent shapes so the
+// existing presentational components render real outcomes unchanged. No
+// fabrication: a 'pending' offer renders as declined-pending only via the
+// status route's own mapping; here we only translate what the webhook wrote.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapLiveOffersToWaterfall(offers: LiveOffer[]): WaterfallRow[] {
+  const rows: WaterfallRow[] = offers
+    // Only quotes that resolved to an approve/decline belong in the
+    // waterfall results table. 'pending' quotes are still mid-flight and
+    // surface in the Live tracker card's offers list, not here.
+    .filter((o) => o.decision === 'approved' || o.decision === 'declined')
+    .map((o) => {
+      const aprBps = typeof o.apr === 'number' ? Math.round(o.apr * 100) : 0;
+      const termMonths = o.termMonths ?? 0;
+      const amountCents = typeof o.amount === 'number' ? o.amount : 0;
+      const monthlyCents =
+        o.decision === 'approved' && termMonths > 0 ? Math.round(amountCents / termMonths) : 0;
+      return {
+        lender: o.lenderName,
+        marketplace: o.lenderId,
+        decision: o.decision === 'approved' ? 'approved' : 'declined',
+        aprBps,
+        termMonths,
+        monthlyCents,
+        // The webhook payload carries a structured decline reason; the
+        // status route doesn't surface it yet, so we leave it blank
+        // rather than invent one. TODO(Wave 4: Spine B): thread
+        // offers.declined_reason through the status endpoint.
+        topReason: '',
+        latencyMs: 0,
+        recommended: false,
+      };
+    });
+  rows.sort((a, b) => {
+    if (a.decision !== b.decision) return a.decision === 'approved' ? -1 : 1;
+    return a.aprBps - b.aprBps;
+  });
+  const topApproved = rows.find((r) => r.decision === 'approved');
+  if (topApproved) topApproved.recommended = true;
+  return rows;
+}
+
+function mapLiveTimelineToEvents(timeline: LiveTimelineEntry[]): DealEvent[] {
+  // The real event stream is the audit chain the webhook + apply flow
+  // wrote. We render the server-provided detail line verbatim under a
+  // neutral agent badge — the orchestration agent codenames are a synth
+  // construct and don't exist in the real event rows.
+  return timeline.map((t) => ({
+    ts: new Date(t.ts).getTime(),
+    agent: 'NEXUS' as AgentCode,
+    message: t.detail,
+    ref: typeof t.event === 'string' ? t.event : undefined,
+  }));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Page
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -725,10 +801,34 @@ export default function DealDetailPage() {
   const baseStart = useMemo(() => now - (tailLagSec + 60) * 1000, [now, tailLagSec]);
 
   const pipeline = useMemo(() => buildPipeline(app, baseStart), [app, baseStart]);
-  const waterfall = useMemo(() => buildWaterfall(app, tier), [app, tier]);
-  const events = useMemo(() => buildEvents(app, baseStart, waterfall), [app, baseStart, waterfall]);
 
-  // Reverse-chronological for the feed.
+  // ─── Real vs synthetic data gate ───
+  // When the status endpoint resolved this application from real DB rows
+  // (a real apply submission + lender-webhook outcomes), the lender
+  // waterfall and event stream render from `live`. Otherwise (seeded demo
+  // row, no DB) they fall back to the deterministic synth so the demo
+  // keeps advancing.
+  const liveIsReal = live?.source === 'db';
+
+  const synthWaterfall = useMemo(() => buildWaterfall(app, tier), [app, tier]);
+  const realWaterfall = useMemo(
+    () => (live ? mapLiveOffersToWaterfall(live.offers) : []),
+    [live],
+  );
+  const waterfall = liveIsReal ? realWaterfall : synthWaterfall;
+
+  const synthEvents = useMemo(
+    () => buildEvents(app, baseStart, synthWaterfall),
+    [app, baseStart, synthWaterfall],
+  );
+  const realEvents = useMemo(
+    () => (live ? mapLiveTimelineToEvents(live.timeline) : []),
+    [live],
+  );
+  const events = liveIsReal ? realEvents : synthEvents;
+
+  // Reverse-chronological for the feed. The synth stream is already
+  // ascending; the real timeline is too, so reversing gives newest-first.
   const feed = [...events].reverse();
   const lastEvent = feed[0];
 
@@ -1113,6 +1213,13 @@ export default function DealDetailPage() {
           </CardBody>
         </Card>
 
+        {/* TODO(Wave 4: Spine B): the pipeline strip, risk/fraud panel,
+            documents list, and audit chain below are still deterministic
+            synth keyed on app.id. When the drizzle spine consolidates onto
+            apps/api Prisma, source these from the real soft-pull artifact,
+            KYC/Persona result, document vault, and append-only audit log
+            respectively — same as the waterfall + event stream now read
+            from the live status endpoint. */}
         {/* ─── B. Pipeline progress strip ─── */}
         <Card className="mb-4">
           <CardBody className="py-4">
@@ -1187,6 +1294,12 @@ export default function DealDetailPage() {
               }
             />
             <CardBody padded={false}>
+              {liveIsReal && feed.length === 0 ? (
+                <div className="px-4 py-10 text-center text-[12px] text-fg-muted">
+                  No lender responses yet. Events will appear here as the application moves through
+                  the lender waterfall.
+                </div>
+              ) : null}
               <ol className="max-h-[520px] overflow-y-auto divide-y divide-border">
                 {feed.map((e, i) => (
                   <li
@@ -1240,7 +1353,13 @@ export default function DealDetailPage() {
               }
             />
             <CardBody padded={false}>
-              <DataTable columns={waterfallCols} rows={waterfall} rowKey={(w) => w.lender} dense />
+              {liveIsReal && waterfall.length === 0 ? (
+                <div className="px-4 py-10 text-center text-[12px] text-fg-muted">
+                  No lender responses yet. Quotes appear here as lenders reply to the application.
+                </div>
+              ) : (
+                <DataTable columns={waterfallCols} rows={waterfall} rowKey={(w) => w.lender} dense />
+              )}
             </CardBody>
           </Card>
         </div>

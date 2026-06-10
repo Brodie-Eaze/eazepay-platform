@@ -168,6 +168,12 @@ export default function MedPayApplyPage() {
   // AFTER `eligibleLenders` further down so the closure picks up the
   // resolved matcher.
   const [persisted, setPersisted] = useState(false);
+  // Canonical `applications.id` (UUID) the write API mints — the
+  // identity every downstream surface keys on so a lender webhook
+  // attaches to the right application. Null until the POST returns (or
+  // when the DB is unprovisioned and the flow runs on the fallback).
+  const [serverApplicationId, setServerApplicationId] = useState<string | null>(null);
+  void serverApplicationId; // surfaced once this brand's offers step shows a reference
 
   // Session-bind enforcement
   useEffect(() => {
@@ -205,6 +211,7 @@ export default function MedPayApplyPage() {
   // Master ops can re-attribute later via the admin tools.
   useEffect(() => {
     if (step !== 'offers' || persisted) return;
+    setPersisted(true);
     const partnerId = ref || UNATTRIBUTED_PARTNER_ID;
     const top = eligibleLenders[0];
     saveSubmittedApp({
@@ -216,10 +223,14 @@ export default function MedPayApplyPage() {
       tier,
       lender: top?.displayName ?? 'Pending lender match',
     });
-    // Dual-write: also POST to the server-side database. The fetch is
-    // fire-and-forget and degrades cleanly to localStorage-only when
-    // DATABASE_URL is not yet provisioned (503 db_unavailable).
-    submitApplicationToApi({
+    // Dual-write: also POST to the server-side database and CAPTURE the
+    // DB-minted `applications.id` (UUID). That UUID — not the
+    // `app_local_*` request id — is the identity a lender webhook keys
+    // on, so without capturing it the application loop stays severed.
+    // `requestId` remains the idempotency key (a retry returns the
+    // original row + UUID). Degrades to localStorage-only on 503
+    // db_unavailable; a hard error is surfaced to the consumer.
+    void submitApplicationToApi({
       brand: 'medpay',
       partnerId,
       refQuery: ref || undefined,
@@ -231,8 +242,15 @@ export default function MedPayApplyPage() {
       tier,
       selectedLender: top?.displayName,
       requestId: applicationId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    }).then((result) => {
+      if (result.status === 'ok') {
+        setServerApplicationId(result.applicationId);
+      } else if (result.status === 'error') {
+        setError(
+          'We could not submit your application. Please check your connection and try again.',
+        );
+      }
     });
-    setPersisted(true);
   }, [step, persisted, ref, eligibleLenders, intake, tier, applicationId]);
 
   const acceptDisclaimer = async () => {

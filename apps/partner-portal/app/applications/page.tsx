@@ -12,7 +12,11 @@ import {
 } from '@eazepay/ui/web';
 import { partners as MASTER_PARTNERS, applicationsForPartner } from '../../lib/master-data';
 import { type SubmittedApp } from '../../lib/submitted-applications';
-import { fetchAdminSubmittedApps } from '../../lib/applications-client';
+import {
+  fetchAdminSubmittedApps,
+  fetchAdminStatusCounts,
+  type ApplicationStatusCounts,
+} from '../../lib/applications-client';
 
 /**
  * Finance Applications — direct port of Lovable's `/admin/applications`.
@@ -37,23 +41,17 @@ interface PartnerAppsRow {
 }
 
 // Build the partner list off the canonical master roster so any link
-// out of /control-panel lands here on a matching id.
-const SEED: PartnerAppsRow[] = MASTER_PARTNERS.map((p) => {
-  const apps = applicationsForPartner(p.id);
-  // synthesise a plausible apps count when the master fixture is light
-  const count =
-    apps.length > 0
-      ? apps.length + Math.floor(p.fundedCount / 2)
-      : Math.max(2, Math.floor(p.fundedCount * 1.4));
-  return {
-    partnerId: p.id,
-    initials: p.initials,
-    name: p.legalName,
-    apps: count,
-    email: p.email,
-    niche: p.niche.charAt(0).toUpperCase() + p.niche.slice(1),
-  };
-});
+// out of /control-panel lands here on a matching id. The per-partner
+// `apps` count is the real fixture count (`applicationsForPartner`) plus
+// any live submitted rows merged in below — no fabricated multiplier.
+const SEED: PartnerAppsRow[] = MASTER_PARTNERS.map((p) => ({
+  partnerId: p.id,
+  initials: p.initials,
+  name: p.legalName,
+  apps: applicationsForPartner(p.id).length,
+  email: p.email,
+  niche: p.niche.charAt(0).toUpperCase() + p.niche.slice(1),
+}));
 
 const MONTH_OPTIONS = [
   'All Months',
@@ -97,6 +95,35 @@ export default function FinanceApplicationsPage() {
   // header — kept in state so the source is reactive when the API
   // becomes available mid-session (e.g. DATABASE_URL provisioned).
   void submittedSource;
+
+  /**
+   * Real funnel KPIs (total / funded / approved / declined). Read from
+   * the admin status-aggregate endpoint — actual COUNT-by-status over
+   * the DB, replacing the old fabricated `total * 0.38` multipliers.
+   * `countsSource === 'unavailable'` means no operator session or no
+   * DATABASE_URL: we render an honest "no live data" indicator and zeros,
+   * never invented numbers.
+   */
+  // TODO(Wave 4: Spine B): the per-partner `apps` count chip still rolls
+  // the master-data fixture + localStorage submitted rows. When the
+  // drizzle spine consolidates onto apps/api Prisma, source the
+  // per-partner count from the same status-aggregate endpoint (group by
+  // partner_id) so the row chips and the KPIs read from one query.
+  const [statusCounts, setStatusCounts] = useState<ApplicationStatusCounts | null>(null);
+  const [countsSource, setCountsSource] = useState<'api' | 'unavailable'>('unavailable');
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const { source, counts } = await fetchAdminStatusCounts();
+      if (cancelled) return;
+      setStatusCounts(counts);
+      setCountsSource(source);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const kpisLive = countsSource === 'api';
 
   const liveRows: PartnerAppsRow[] = useMemo(() => {
     if (submittedAll.length === 0) return SEED;
@@ -144,20 +171,18 @@ export default function FinanceApplicationsPage() {
           </Link>
         </div>
 
+        {!kpisLive && (
+          <div className="mb-3 inline-flex items-center gap-2 rounded-md border border-warning/30 bg-warning-bg/40 px-3 py-1.5 text-[12px] text-warning">
+            <span className="size-1.5 rounded-full bg-warning" aria-hidden />
+            No live data — funnel KPIs show zero until an operator session + application database are
+            connected.
+          </div>
+        )}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
-          <Kpi label="Total Apps" value={String(liveRows.reduce((s, p) => s + p.apps, 0))} />
-          <Kpi
-            label="Funded"
-            value={String(Math.round(liveRows.reduce((s, p) => s + p.apps, 0) * 0.38))}
-          />
-          <Kpi
-            label="Approved"
-            value={String(Math.round(liveRows.reduce((s, p) => s + p.apps, 0) * 0.21))}
-          />
-          <Kpi
-            label="Declined"
-            value={String(Math.round(liveRows.reduce((s, p) => s + p.apps, 0) * 0.09))}
-          />
+          <Kpi label="Total Apps" value={String(statusCounts?.total ?? 0)} />
+          <Kpi label="Funded" value={String(statusCounts?.funded ?? 0)} />
+          <Kpi label="Approved" value={String(statusCounts?.approved ?? 0)} />
+          <Kpi label="Declined" value={String(statusCounts?.declined ?? 0)} />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 mb-3">

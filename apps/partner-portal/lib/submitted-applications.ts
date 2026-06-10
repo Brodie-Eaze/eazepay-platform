@@ -262,17 +262,55 @@ export function saveSubmittedApp(
 }
 
 /**
- * Submit an application to the server-side database via the new write
- * API. Fire-and-forget — callers do NOT await this; the localStorage
- * write happens in parallel and a network failure here is invisible to
- * the apply flow. A 503 (db_unavailable) is logged but not surfaced.
+ * Outcome of a server-side apply submission.
+ *
+ *   • `ok` + `applicationId`  — the row landed in Postgres and the
+ *     server handed back the canonical `applications.id` (UUID v4).
+ *     This is the identity EVERY downstream surface must key on (status
+ *     poll, realtime channel, detail page) so a lender webhook keyed on
+ *     the same UUID attaches to the right application. `duplicate` is
+ *     true when the idempotency key (`requestId`) matched a prior POST
+ *     and the server returned the original row.
+ *
+ *   • `degraded` — DATABASE_URL isn't provisioned yet (503
+ *     db_unavailable). The apply flow continues on the localStorage
+ *     fallback; there is no server UUID to key on. NOT an error the
+ *     consumer should see — it's the expected pre-cutover state.
+ *
+ *   • `error` — the POST failed for any other reason (validation,
+ *     network, 5xx). The caller surfaces this to the consumer instead
+ *     of silently advancing, because without a persisted row the
+ *     lender loop can never attach an outcome.
+ */
+export type SubmitApplicationResult =
+  | { status: 'ok'; applicationId: string; duplicate: boolean }
+  | { status: 'degraded'; reason: 'db_unavailable' }
+  | { status: 'error'; httpStatus: number | null; detail: string };
+
+interface ApplicationPostResponse {
+  id: string;
+  duplicate?: boolean;
+}
+
+/**
+ * Submit an application to the server-side database via the write API
+ * and RETURN the canonical `applications.id` (UUID) the server minted.
+ *
+ * This is the load-bearing half of the application identity join: the
+ * apply flow AWAITS this and adopts the returned UUID as the id every
+ * downstream surface keys on (status poll, realtime channel, merchant
+ * detail page). Before this change the POST was fire-and-forget and the
+ * UUID was thrown away, so a lender webhook keyed on `applications.id`
+ * had nothing on the client to attach to — the loop was severed.
  *
  * The shape mirrors what `/api/v/<brand>/applications` POST expects.
- * `requestId` is the apply-form session/application id and gives us
- * idempotency — a retried POST returns the original row instead of a
- * duplicate.
+ * `requestId` is the apply-form session/application id and remains the
+ * idempotency key — a retried POST returns the original row (and its
+ * original UUID) instead of minting a duplicate.
+ *
+ * SSR-safe: returns a `degraded` result when called without `window`.
  */
-export function submitApplicationToApi(input: {
+export async function submitApplicationToApi(input: {
   brand: SubmittedAppBrand;
   partnerId: string;
   refQuery?: string;
@@ -284,28 +322,45 @@ export function submitApplicationToApi(input: {
   tier?: CreditTier;
   selectedLender?: string;
   requestId: string;
-}): void {
-  if (typeof window === 'undefined') return;
-  // Fire-and-forget: the localStorage write happened above (or is about
-  // to via saveSubmittedApp) and the apply flow doesn't gate on the API
-  // round-trip. `void` documents that we intentionally aren't awaiting
-  // and keeps the linter quiet without project-specific disables.
-  void fetch(`/api/v/${input.brand}/applications`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  })
-    .then(async (res) => {
-      if (res.ok) return;
-      // 503 (db_unavailable) is expected during cutover — log at info.
-      // Other errors are warned so we notice schema mismatches.
-      const body = await res.text().catch(() => '');
-      const log = res.status === 503 ? console.info : console.warn;
-      log(`[applications.submitApi] ${res.status}`, body.slice(0, 200));
-    })
-    .catch((err) => {
-      console.warn('[applications.submitApi] network', err);
+}): Promise<SubmitApplicationResult> {
+  if (typeof window === 'undefined') {
+    return { status: 'degraded', reason: 'db_unavailable' };
+  }
+  let res: Response;
+  try {
+    res = await fetch(`/api/v/${input.brand}/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
     });
+  } catch (err) {
+    console.warn('[applications.submitApi] network', err);
+    return { status: 'error', httpStatus: null, detail: 'network_error' };
+  }
+
+  // 503 (db_unavailable) is the expected pre-cutover state — the apply
+  // flow degrades to the localStorage fallback, no server UUID exists.
+  if (res.status === 503) {
+    console.info('[applications.submitApi] 503 db_unavailable — localStorage fallback');
+    return { status: 'degraded', reason: 'db_unavailable' };
+  }
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    console.warn(`[applications.submitApi] ${res.status}`, body.slice(0, 200));
+    return { status: 'error', httpStatus: res.status, detail: body.slice(0, 200) || 'http_error' };
+  }
+
+  let body: ApplicationPostResponse;
+  try {
+    body = (await res.json()) as ApplicationPostResponse;
+  } catch {
+    return { status: 'error', httpStatus: res.status, detail: 'malformed_response' };
+  }
+  if (!body.id || typeof body.id !== 'string') {
+    return { status: 'error', httpStatus: res.status, detail: 'missing_application_id' };
+  }
+  return { status: 'ok', applicationId: body.id, duplicate: body.duplicate === true };
 }
 
 /**

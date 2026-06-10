@@ -14,7 +14,7 @@
  */
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, desc, eq, lt, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, lt, type SQL } from 'drizzle-orm';
 import { getDb, hasDb } from '../../../../lib/db';
 import { applications } from '../../../../lib/db/schema';
 import { getSessionContext } from '../../../../lib/session';
@@ -30,6 +30,20 @@ const Query = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+/** Status counts the master /applications KPIs read instead of the old
+ * fabricated `total * 0.38` multipliers. Every status enum value is
+ * present (zeroed when absent) so the UI never has to coalesce. */
+type StatusCounts = Record<z.infer<typeof StatusEnum>, number> & { total: number };
+
+const ZERO_COUNTS: StatusCounts = {
+  submitted: 0,
+  in_review: 0,
+  approved: 0,
+  funded: 0,
+  declined: 0,
+  total: 0,
+};
+
 function problem(status: number, code: string, detail: string) {
   return NextResponse.json({ type: 'about:blank', title: code, status, code, detail }, { status });
 }
@@ -43,6 +57,31 @@ export async function GET(req: NextRequest) {
   const isOperator = session.mode === 'demo' && session.isOperator;
   if (!isOperator) {
     return problem(403, 'forbidden', 'Master view requires an operator session.');
+  }
+
+  /* Aggregate mode: `?aggregate=status` returns real group-by-status
+   * counts for the master KPIs. Optional brand filter narrows the
+   * rollup to one vertical. No fabricated multipliers — every number
+   * is a COUNT over real rows. */
+  if (req.nextUrl.searchParams.get('aggregate') === 'status') {
+    const brandParam = req.nextUrl.searchParams.get('brand');
+    const brandParsed = brandParam ? BrandEnum.safeParse(brandParam) : null;
+    if (brandParsed && !brandParsed.success) {
+      return problem(400, 'invalid_query', 'Unknown brand filter.');
+    }
+    const db = getDb();
+    const grouped = await db
+      .select({ status: applications.status, n: count() })
+      .from(applications)
+      .where(brandParsed?.success ? eq(applications.brand, brandParsed.data) : undefined)
+      .groupBy(applications.status);
+
+    const counts: StatusCounts = { ...ZERO_COUNTS };
+    for (const g of grouped) {
+      counts[g.status] = g.n;
+      counts.total += g.n;
+    }
+    return NextResponse.json({ counts });
   }
 
   const parsed = Query.safeParse({

@@ -262,3 +262,56 @@ function localAdminSubmittedApps(opts?: {
     .filter((a) => (opts?.brand ? a.brand === opts.brand : true))
     .filter((a) => (opts?.status ? a.status === opts.status : true));
 }
+
+export type ApplicationStatusCounts = {
+  submitted: number;
+  in_review: number;
+  approved: number;
+  funded: number;
+  declined: number;
+  total: number;
+};
+
+const ZERO_STATUS_COUNTS: ApplicationStatusCounts = {
+  submitted: 0,
+  in_review: 0,
+  approved: 0,
+  funded: 0,
+  declined: 0,
+  total: 0,
+};
+
+/**
+ * Real group-by-status counts for the master /applications KPIs.
+ *
+ * Returns `source: 'api'` with live DB counts when the operator session
+ * + DATABASE_URL are both present; otherwise `source: 'unavailable'`
+ * with zeroed counts so the page renders an HONEST "no live data" state
+ * rather than the old fabricated `total * 0.38` multipliers. We do NOT
+ * fall back to localStorage status counts because the redacted
+ * localStorage rows don't carry a reliable lifecycle status (they're all
+ * stamped 'submitted' at write time) — a zero/unavailable state is more
+ * truthful than synthesising a funnel from them.
+ */
+export async function fetchAdminStatusCounts(opts?: {
+  brand?: SubmittedAppBrand;
+}): Promise<{ source: 'api' | 'unavailable'; counts: ApplicationStatusCounts }> {
+  const params = new URLSearchParams({ aggregate: 'status' });
+  if (opts?.brand) params.set('brand', opts.brand);
+  try {
+    const res = await fetch(`/api/admin/applications?${params}`, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { source: 'unavailable', counts: { ...ZERO_STATUS_COUNTS } };
+    }
+    const body = (await res.json()) as { counts?: Partial<ApplicationStatusCounts> };
+    return {
+      source: 'api',
+      counts: { ...ZERO_STATUS_COUNTS, ...(body.counts ?? {}) },
+    };
+  } catch {
+    return { source: 'unavailable', counts: { ...ZERO_STATUS_COUNTS } };
+  }
+}
