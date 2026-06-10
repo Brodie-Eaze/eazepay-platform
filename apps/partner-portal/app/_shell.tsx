@@ -25,15 +25,12 @@ import {
   RouteIcon,
   FlagIcon,
   ArrowRightIcon,
-  LinkIcon,
   AlertIcon,
   GaugeIcon,
   SendIcon,
   HeartPulseIcon,
-  PhoneIcon,
   CrownIcon,
   CardIcon,
-  StoreIcon,
   RobotIcon,
   SearchIcon,
   MenuIcon,
@@ -228,11 +225,12 @@ const verticalGroups = (brand: BrandCode): NavGroup[] => {
       // 2026-05 reorder: Applications lives alongside Submit + Send
       // Application Link so the "apps I've sent, apps I'm reviewing"
       // surfaces sit together.
+      // Submit Application — "Send Application Link" was removed (Brodie: it's a
+      // payments/billing surface, not part of submitting an application).
       label: 'Submit Application',
       items: [
         { href: `${base}/applications`, label: 'Applications', icon: <DocIcon /> },
         { href: `${base}/submit`, label: brandSubmitLabel, icon: brandSubmitIcon },
-        { href: `${base}/send-link`, label: 'Send Application Link', icon: <LinkIcon /> },
       ],
     },
     {
@@ -244,6 +242,7 @@ const verticalGroups = (brand: BrandCode): NavGroup[] => {
       items: [{ href: `${base}/billing`, label: 'Billing', icon: <DollarIcon /> }],
     },
     {
+      // Integrations — DialerPay removed (Brodie). Keeps EZ Check + Processing.
       label: 'Integrations',
       items: [
         {
@@ -256,44 +255,17 @@ const verticalGroups = (brand: BrandCode): NavGroup[] => {
           label: `${b.name} Processing`,
           icon: <CardIcon />,
         },
-        {
-          href: `${base}/integrations/dialerpay`,
-          label: 'DialerPay',
-          icon: <PhoneIcon />,
-        },
       ],
     },
     {
-      // Services — every link is scoped under /v/<brand>/services/ so
-      // a partner can never leak back into the master operator's URL
-      // space. The per-brand routes render the same shared marketing
-      // content as the master pages, but the URL, breadcrumbs, and
-      // sidebar stay inside the brand portal.
-      label: 'Services',
-      items: [
-        {
-          href: `${base}/services/eaze-affiliate`,
-          label: 'Eaze Affiliate',
-          icon: <SparkIcon />,
-        },
-        {
-          href: `${base}/services/marketing-consult`,
-          label: 'Marketing Consult',
-          icon: <BoltIcon />,
-        },
-        {
-          href: `${base}/services/sales-recruitment`,
-          label: 'Sales Recruitment',
-          icon: <UsersIcon />,
-        },
-        { href: `${base}/services/marketplace`, label: 'Marketplace', icon: <StoreIcon /> },
-      ],
-    },
-    {
-      // API keys are master-operator concerns — not exposed in the merchant-scoped
-      // portal. Master operators access keys at /api-keys.
+      // Account — the "Services" group was removed (Marketing Consult / Sales
+      // Recruitment / Marketplace deleted; Eaze Affiliate moved down here per
+      // Brodie). "Notifications" is the one-way inbox where messages pushed from
+      // EazePay land (also surfaced on the topbar bell).
       label: 'Account',
       items: [
+        { href: `${base}/notifications`, label: 'Notifications', icon: <BoltIcon /> },
+        { href: `${base}/services/eaze-affiliate`, label: 'Eaze Affiliate', icon: <SparkIcon /> },
         { href: `${base}/team`, label: 'Team & Roles', icon: <UsersIcon /> },
         { href: `${base}/settings`, label: 'Settings', icon: <SettingsIcon /> },
       ],
@@ -515,7 +487,12 @@ function pickActiveHref(items: NavItem[], path: string): string | null {
   let bestHref: string | null = null;
   let bestLen = -1;
   for (const it of items) {
-    const matches = path === it.href || (it.href !== '/' && path.startsWith(it.href + '/'));
+    // A "root" href (master '/' OR a brand home '/v/<brand>') must match ONLY
+    // exactly — never as a prefix — otherwise the brand Home lights up on every
+    // sub-page (e.g. /v/medpay/applications also lit Home). Fixes the
+    // double-highlight of Home + Applications.
+    const isRoot = it.href === '/' || /^\/v\/[^/]+$/.test(it.href);
+    const matches = path === it.href || (!isRoot && path.startsWith(it.href + '/'));
     if (matches && it.href.length > bestLen) {
       bestHref = it.href;
       bestLen = it.href.length;
@@ -658,7 +635,12 @@ export function Shell({ children }: { children: ReactNode }) {
   const sidebarContents = (
     <>
       <Link href={activeBrand ? `/v/${BRANDS[activeBrand].slug}` : '/'} className="block px-3 mb-7">
-        <p className="text-[17px] font-semibold tracking-tight text-ink leading-none">EazePay</p>
+        {/* Brand wordmark — a vertical partner portal carries ITS OWN brand
+            (MedPay / TradePay / CoachPay), not "EazePay" (Brodie's call). The
+            master OS keeps "EazePay". */}
+        <p className="text-[17px] font-semibold tracking-tight text-ink leading-none">
+          {activeBrand ? BRANDS[activeBrand].name : 'EazePay'}
+        </p>
         <p className="text-blue-500 text-[10px] font-semibold uppercase tracking-[0.18em] mt-1.5">
           {product}
         </p>
