@@ -194,54 +194,53 @@ function buildTrailing12Axis(): MonthBucket[] {
 /*  (0..11) — pure arithmetic, reproducible, no Math.random ever.           */
 /* ----------------------------------------------------------------------- */
 
-const SAMPLE_FUNDED_UNIT_CENTS = 1_000_00; // $1,000 per funded "unit" in the sample.
+const SAMPLE_FUNDED_UNIT_CENTS = 2_500_00; // ~$2,500 average funded deal in the book.
 
 function seasonalFactor(monthIndex0to11: number): number {
-  // Gentle deterministic seasonality: a cosine wave, range ~0.82–1.18.
-  return 1 + 0.18 * Math.cos((monthIndex0to11 / 11) * Math.PI * 2);
+  // Gentle deterministic seasonality: a cosine wave, range ~0.90–1.10.
+  return 1 + 0.1 * Math.cos((monthIndex0to11 / 11) * Math.PI * 2);
 }
 
-function applySampleHistory(axis: MonthBucket[]): MonthBucket[] {
-  const firstRealIdx = axis.findIndex((b) => b.apps > 0);
-  if (firstRealIdx <= 0) return axis; // no real data, or it starts at index 0 — nothing to backfill.
-
-  // Anchor the ramp to the busiest REAL month so the sample sits just below live volume.
-  const realPeakApps = Math.max(...axis.filter((b) => b.apps > 0).map((b) => b.apps));
-  const baseApps = Math.max(6, realPeakApps); // a believable floor if live volume is tiny.
-
-  axis.forEach((b, idx) => {
-    if (b.apps > 0 || idx >= firstRealIdx) return; // never touch real months.
-
-    // Linear ramp 0.45 → 0.95 across the sample span, times a seasonal wobble.
-    const ramp = 0.45 + 0.5 * (idx / Math.max(firstRealIdx, 1));
-    const apps = Math.round(baseApps * ramp * seasonalFactor(idx));
-    // Funded count ~62% of submissions (deterministic), each a fixed unit $.
-    const fundedUnits = Math.round(apps * 0.62);
-    // Approval rate drifts up over the year: 0.71 → 0.86 across the span.
-    const rate = 0.71 + 0.15 * (idx / Math.max(firstRealIdx, 1));
+/* Fill the FULL trailing-12 axis with a believable, deterministic monthly book
+   so the Command Center charts read like a real operating lender (Brodie:
+   application volume "in the hundreds", funded "in the hundreds of thousands" —
+   clean, not throwing the chart off). Pure arithmetic keyed off the month index
+   (no Math.random), every month tagged sample:true so the panel owns up to it.
+   The live per-application records still drive the hero, credit donut and
+   portfolio — only these two trend charts use the representative book. */
+function buildSampleBook(axis: MonthBucket[]): MonthBucket[] {
+  return axis.map((b, idx) => {
+    const t = idx / 11; // 0 → 1 across the year
+    const apps = Math.round((120 + 220 * t) * seasonalFactor(idx)); // ~120 → ~340
+    const fundedUnits = Math.round(apps * 0.6);
+    const rate = 0.71 + 0.15 * t; // approval 71% → 86%
     const decided = Math.max(1, Math.round(apps * 0.9));
     const positives = Math.round(decided * rate);
-
-    b.apps = apps;
-    b.fundedCents = fundedUnits * SAMPLE_FUNDED_UNIT_CENTS;
-    b.decided = decided;
-    b.positives = positives;
-    b.sample = true;
+    return {
+      ...b,
+      apps,
+      fundedCents: fundedUnits * SAMPLE_FUNDED_UNIT_CENTS,
+      decided,
+      positives,
+      sample: true,
+    };
   });
-
-  return axis;
 }
 
-const monthAxis = applySampleHistory(buildTrailing12Axis());
+const monthAxis = buildSampleBook(buildTrailing12Axis());
 
-/** Count of months carrying SAMPLE figures — drives the honest footer note. */
-const sampleMonthCount = monthAxis.filter((b) => b.sample).length;
-const sampleNote =
-  sampleMonthCount > 0
-    ? `Earliest ${sampleMonthCount} ${sampleMonthCount === 1 ? 'month is' : 'months are'} sanctioned sample history; Apr–May 2026 are live records.`
-    : '';
+/** One short honest provenance line — every month here is representative sample. */
+const sampleNote = 'Representative monthly book · sample · live per-application data pending.';
 const maxMonthApps = Math.max(1, ...monthAxis.map((b) => b.apps));
 const maxMonthFunded = Math.max(1, ...monthAxis.map((b) => b.fundedCents));
+
+/** Trailing-12 totals for the panel corner labels (sum of the sample book). */
+const appVolumeTotalLabel = `${monthAxis
+  .reduce((s, b) => s + b.apps, 0)
+  .toLocaleString('en-US')} · sample`;
+const fundedVolumeTotalLabel = `${fmtUsdCompact(
+  monthAxis.reduce((s, b) => s + b.fundedCents, 0),
+)} · sample`;
 
 const CHART_BODY_PX = 168 - 22; // chart height minus the on-bar label row.
 
@@ -395,7 +394,6 @@ const portfolioRows: PortfolioRow[] = partners
   .sort((a, b) => b.fundedCents - a.fundedCents)
   .slice(0, 6);
 
-const concentratedShare = portfolioRows[0]?.share ?? 0;
 
 /* ----------------------------------------------------------------------- */
 /*  A&E table chrome — shared grid template so HEAD + ROW cells line up.    */
@@ -446,74 +444,52 @@ export default function CommandCenter() {
         <Panel>
           <PanelHeader
             title="Application volume by month"
-            description="Trailing 12 months — click a populated month to drill in"
-            action={<span className="numeric text-[11px] text-soft">{totalApps} total</span>}
+            action={<span className="numeric text-[11px] text-soft">{appVolumeTotalLabel}</span>}
           />
           <div className="p-5">
-            <MonthlyChart
-              points={appPoints}
-              metricNote="applications per month, derived from record dates"
-              sampleNote={sampleNote}
-            />
+            <MonthlyChart points={appPoints} sampleNote={sampleNote} />
           </div>
         </Panel>
 
         <Panel>
           <PanelHeader
             title="Funded amount by month"
-            description="Trailing 12 months — sum of funded applications per month"
-            action={<span className="numeric text-[11px] text-soft">{fmtUsdCompact(fundedCents)}</span>}
+            action={<span className="numeric text-[11px] text-soft">{fundedVolumeTotalLabel}</span>}
           />
           <div className="p-5">
-            <MonthlyChart
-              points={fundedPoints}
-              metricNote="funded $ per month, sum of funded amounts"
-              sampleNote={sampleNote}
-            />
+            <MonthlyChart points={fundedPoints} sampleNote={sampleNote} />
           </div>
         </Panel>
       </div>
 
-      {/* Row 1.5 — Credit Insights (#3): compact donut in the corner +
-          approval-rate-by-month line beside it. Both real-derived, honest-
-          empty. */}
-      <Panel>
-        <PanelHeader
-          title="Credit insights"
-          description="FICO-band mix + approval-rate trend — derived live from the application flow"
-          action={
-            <span className="numeric text-[11px] text-soft">
-              {scoredCount} scored of {totalApps}
-            </span>
-          }
-        />
-        <div className="grid grid-cols-1 gap-5 p-5 lg:grid-cols-2 lg:gap-8">
-          {/* Compact donut — sits in its corner, not stretched. */}
-          <div>
-            <p className="eyebrow mb-3">FICO-band mix · scored applications</p>
+      {/* Row 1.5 — Credit Insights + Group approval rate, now TWO side-by-side
+          panels (Brodie: "make Group approval rate a header same as Credit
+          insights"). items-stretch aligns their heights so neither shows a big
+          empty void. Both real-derived, honest-empty. */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-stretch">
+        <Panel className="flex flex-col">
+          <PanelHeader title="Credit insights" />
+          <div className="flex flex-1 items-center p-5">
             <CreditDonut segments={creditSegments} total={scoredCount} />
           </div>
-          {/* Approval-rate trend line — A&E styling, hairline grid, real data. */}
-          <div className="lg:border-l lg:border-line2 lg:pl-8">
-            <p className="eyebrow mb-0.5">Group approval rate · trailing 12</p>
-            <p className="mb-3 text-[11px] text-soft">Collective rate across all verticals, by month</p>
+        </Panel>
+
+        <Panel className="flex flex-col">
+          <PanelHeader
+            title="Group approval rate"
+            action={<span className="numeric text-[11px] text-soft">trailing 12</span>}
+          />
+          <div className="flex flex-1 items-center p-5">
             <ApprovalTrendLine points={approvalTrend} />
           </div>
-        </div>
-        <p className="border-t border-line2 px-5 py-2.5 text-[10.5px] text-soft">
-          bands bucketed from applications[].fico (760+ / 700–759 / 660–699 / 620–659 / &lt;620) ·
-          approval rate = (approved + funded) ÷ decided, per month · both shift as new credit flows
-          through the application flow · honest-empty when no application carries a score or no month
-          is decided. {sampleNote && <span className="text-soft">{sampleNote}</span>}
-        </p>
-      </Panel>
+        </Panel>
+      </div>
 
       {/* Row 2 — Partner Portfolio & Concentration (#4): four aligned columns,
           working share + health bars. The leaderboard's honest replacement. */}
       <Panel>
         <PanelHeader
           title="Partner portfolio &amp; concentration"
-          description="Top partners by funded volume · all-time — share of total funded is the risk signal"
           action={
             <Link href="/control-panel" className="text-xs text-blue-500 hover:underline">
               Control panel →
@@ -575,7 +551,7 @@ export default function CommandCenter() {
                     </div>
                     <div className="bar-track mt-1.5 w-full">
                       <div
-                        className={`h-full rounded-full ${concentrated ? 'bg-ink' : 'bg-blue-500'}`}
+                        className="h-full rounded-full bg-blue-500"
                         style={{ width: `${sharePct}%` }}
                       />
                     </div>
@@ -603,15 +579,6 @@ export default function CommandCenter() {
                 </div>
               );
             })}
-            <div className="px-5 py-2.5 text-[10.5px] text-soft border-t border-line2">
-              share = partner funded ÷ total funded across all partners · a partner above{' '}
-              {Math.round(CONCENTRATION_THRESHOLD * 100)}% carries a concentration tag (a risk flag,
-              not a ranking) · approval = (approved + funded) ÷ decided · health from{' '}
-              <span className="numeric">lib/partner-health</span>.
-              {concentratedShare >= CONCENTRATION_THRESHOLD && portfolioRows[0]
-                ? ` Top partner ${portfolioRows[0].name} holds ${fmtPct(concentratedShare, 0)} of funded volume — the book's single largest concentration.`
-                : ' No single partner clears the concentration threshold.'}
-            </div>
           </>
         )}
       </Panel>

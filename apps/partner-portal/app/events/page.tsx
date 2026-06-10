@@ -147,8 +147,8 @@ export default function EventsPage() {
   return (
     <>
       <PageHeader
-        breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Events' }]}
-        title="Events"
+        breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Activity' }]}
+        title="Activity"
         meta={
           <StatusPill tone="success">
             Stream live · {EVENT_SEED.length} events in last 30 min
@@ -172,7 +172,7 @@ export default function EventsPage() {
         </div>
 
         <Card>
-          <CardHeader title="Event stream" description="Newest first." />
+          <CardHeader title="Activity stream" />
           <CardBody className="p-0">
             <ul className="divide-y divide-border">
               {filtered.map((e) => (

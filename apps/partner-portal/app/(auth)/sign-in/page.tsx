@@ -134,7 +134,6 @@ export default function SignInPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [hasMfa, setHasMfa] = useState(false);
   // Brand selection drives the partner-portal account sign-in flow
   // (POST /api/account/sign-in). Default 'none' = no brand picked →
   // sign-in falls through to the apps/api login. When a brand IS
@@ -430,35 +429,6 @@ export default function SignInPage() {
                 </button>
               </div>
             </label>
-
-            {/* MFA toggle */}
-            <button
-              type="button"
-              onClick={() => setHasMfa((v) => !v)}
-              className="flex items-center gap-2 min-h-[44px] -my-2 text-[12px] text-fg-secondary hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded-md px-1"
-              aria-pressed={hasMfa}
-              aria-controls="mfa-code-input"
-            >
-              <ShieldIcon size={13} className={hasMfa ? 'text-accent' : 'text-fg-muted'} />
-              <span>I have an MFA code</span>
-            </button>
-
-            {hasMfa && (
-              <label htmlFor="mfa-code-input" className="block">
-                <span className="sr-only">Six-digit MFA code</span>
-                <input
-                  id="mfa-code-input"
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  placeholder="6-digit code"
-                  aria-label="Six-digit MFA code"
-                  autoComplete="one-time-code"
-                  className="w-full h-10 rounded-lg border border-border bg-bg-elevated px-3 text-[13px] tracking-[0.4em] font-mono text-fg focus:border-border-focus focus:ring-2 focus:ring-border-focus/20 outline-none transition-all"
-                />
-              </label>
-            )}
 
             {/* Sign in */}
             <button

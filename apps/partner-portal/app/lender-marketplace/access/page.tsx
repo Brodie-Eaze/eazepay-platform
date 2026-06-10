@@ -286,15 +286,10 @@ export default function VerticalLenderSetupPage() {
                 aria-selected={active}
                 onClick={() => setBrand(code)}
                 className={
-                  'inline-flex items-center gap-2 rounded-md px-3 h-8 text-[13px] font-medium transition-colors ' +
+                  'inline-flex items-center rounded-md px-3 h-8 text-[13px] font-medium transition-colors ' +
                   (active ? 'bg-ink text-white' : 'text-muted hover:bg-paper hover:text-ink')
                 }
               >
-                <span
-                  className="inline-block size-2 rounded-full"
-                  style={{ background: active ? '#FFFFFF' : b.accentHex }}
-                  aria-hidden
-                />
                 {b.name}
               </button>
             );
@@ -305,8 +300,7 @@ export default function VerticalLenderSetupPage() {
         <Card className="mb-4">
           <CardBody className="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-3.5">
             <span
-              className="size-9 rounded-lg inline-flex items-center justify-center text-[12px] font-bold text-white shrink-0"
-              style={{ background: spec.accentHex }}
+              className="size-9 rounded-lg inline-flex items-center justify-center bg-ink text-[12px] font-bold text-white shrink-0"
               aria-hidden
             >
               {spec.name.slice(0, 2)}
@@ -334,12 +328,6 @@ export default function VerticalLenderSetupPage() {
         <Card>
           <CardHeader
             title="Lenders serving this vertical"
-            description={
-              <span>
-                The <strong>vertical-level</strong> allow-list. Per-merchant overrides happen in
-                the Control Panel — those can only narrow within what's enabled here.
-              </span>
-            }
             action={
               <div className="flex items-center gap-2">
                 <Input
@@ -368,10 +356,8 @@ export default function VerticalLenderSetupPage() {
         </Card>
 
         <p className="mt-3 text-[11px] text-soft">
-          Vertical availability is saved locally and survives reload. It becomes the
-          decision-engine's outer gate when the <code className="text-muted">vertical_lender_config</code>{' '}
-          service is wired — until then, changes here are a configuration preview, not yet
-          enforced on live routing.
+          Saved locally · enforced on live routing once{' '}
+          <code className="text-muted">vertical_lender_config</code> is wired.
         </p>
       </PageBody>
     </>

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, notFound } from 'next/navigation';
 import {
@@ -33,6 +33,14 @@ import {
   markClosed,
   promoteToDirectory,
 } from '../../../lib/onboarding-status-store';
+import {
+  getDocStatusOverride,
+  setDocStatus,
+  subscribe as subscribeDocs,
+  snapshot as docsSnapshot,
+  serverSnapshot as docsServerSnapshot,
+  type DocStatus,
+} from '../../../lib/onboarding-docs-store';
 import { pushNotificationWithMasterMirror } from '../../../lib/notifications';
 
 /**
@@ -222,6 +230,24 @@ function PendingNote({ label, children }: { label: string; children: React.React
 }
 
 /**
+ * Webhook-driven state, shown as a quiet inline status — NOT a colored
+ * bubble. A hairline-outlined chip with weighted ink text, plus a labeled
+ * "via {source} · auto" affordance so the operator knows this flips on its
+ * own when the provider reports back (there's deliberately no control to
+ * set it by hand). Used for KYB outcomes and integration funnel steps.
+ */
+function AutoStatus({ label, source }: { label: string; source: string }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="inline-flex items-center rounded-md border border-border bg-bg-elevated px-2 py-0.5 text-[12px] font-semibold text-fg tabular-nums">
+        {label}
+      </span>
+      <span className="text-[11px] text-fg-muted">via {source} · auto</span>
+    </span>
+  );
+}
+
+/**
  * Send to compliance — honest. There's no compliance queue wired yet, so
  * we don't pretend a case was opened: we drop a real artifact into the
  * operator's own bell (so there's a durable trace) and surface a clear
@@ -360,15 +386,14 @@ const KYB_PROVIDER = 'KYB provider';
  */
 function kybOutcome(kyb: OnboardingBusiness['kyb']): {
   label: 'Pass' | 'Needs review' | 'Pending';
-  tone: 'success' | 'warning' | 'neutral';
   note: string;
 } {
   const states = Object.values(kyb) as CheckState[];
   if (states.some((s) => s === 'fail' || s === 'review'))
-    return { label: 'Needs review', tone: 'warning', note: 'One or more findings need a decision before approval.' };
+    return { label: 'Needs review', note: 'One or more findings need a decision before approval.' };
   if (states.some((s) => s === 'pending' || s === 'running'))
-    return { label: 'Pending', tone: 'neutral', note: 'Awaiting outcome — no result received from the provider yet.' };
-  return { label: 'Pass', tone: 'success', note: 'Cleared — no findings.' };
+    return { label: 'Pending', note: 'Awaiting outcome — no result received from the provider yet.' };
+  return { label: 'Pass', note: 'Cleared — no findings.' };
 }
 
 function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
@@ -383,7 +408,6 @@ function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
     <Card>
       <CardHeader
         title="KYB · sanctions · BOI"
-        description="Single outcome from the KYB software, webhooked into onboarding."
         action={
           <Button
             size="sm"
@@ -400,10 +424,7 @@ function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <ShieldIcon size={14} className="text-fg-muted shrink-0" />
-              <StatusPill tone={outcome.tone}>{outcome.label}</StatusPill>
-              <span className="text-[11px] text-fg-muted">
-                via {KYB_PROVIDER} · webhook
-              </span>
+              <AutoStatus label={outcome.label} source={`${KYB_PROVIDER} · webhook`} />
             </div>
             <p className="text-[12px] text-fg-muted mt-1.5">{outcome.note}</p>
           </div>
@@ -450,10 +471,7 @@ function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
     );
   return (
     <Card>
-      <CardHeader
-        title="Integration onboarding"
-        description="Track where the business is in each provider funnel. Nudge them if they're stuck."
-      />
+      <CardHeader title="Integration onboarding" />
       <CardBody className="p-0">
         <ul className="divide-y divide-border">
           {entries.map(([k, label, state]) => (
@@ -506,29 +524,8 @@ function IntegrationRow({
           </span>
           {label}
         </span>
-        <span className="col-span-3">
-          <StatusPill
-            tone={
-              state === 'completed'
-                ? 'success'
-                : state === 'in_progress'
-                  ? 'info'
-                  : blocked
-                    ? 'warning'
-                    : 'neutral'
-            }
-          >
-            {integrationStateLabel(state)}
-          </StatusPill>
-        </span>
-        <span className="col-span-2 text-[11px] text-fg-muted">
-          {state === 'completed'
-            ? 'live'
-            : notStarted
-              ? 'not started'
-              : state === 'blocked'
-                ? 'needs help'
-                : 'progressing'}
+        <span className="col-span-5">
+          <AutoStatus label={integrationStateLabel(state)} source={`${label.split(' · ')[0]} · webhook`} />
         </span>
         <span className="col-span-2 text-right">
           <Button size="sm" variant="ghost" onClick={onClick} aria-live="polite">
@@ -542,6 +539,60 @@ function IntegrationRow({
         </p>
       )}
     </li>
+  );
+}
+
+/** The manual document workflow the operator drives by hand. Order is the
+ * happy path; Waived is the off-ramp when a requested doc is no longer
+ * needed. */
+const DOC_STATUS_OPTIONS: Array<{ value: DocStatus; label: string }> = [
+  { value: 'requested', label: 'Requested' },
+  { value: 'received', label: 'Received' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'waived', label: 'Waived' },
+];
+
+/**
+ * Operator-controlled document status — a REAL dropdown, not a dead pill.
+ * Document status (Requested → Received → Approved → Waived) is something
+ * the team SETS as they chase each upload, so it's a manual control.
+ * Reload-safe via the docs store (useSyncExternalStore); the seed status is
+ * the floor until the operator changes it.
+ * TODO(DB): persist via PATCH /v1/onboarding/{businessId}/documents/{docId}.
+ */
+function DocStatusSelect({
+  businessId,
+  docId,
+  seedStatus,
+}: {
+  businessId: string;
+  docId: string;
+  seedStatus: DocStatus;
+}) {
+  // Subscribe so a change in another tab (or another row writing the same
+  // store) re-reads. snapshot() is only used to drive re-renders; the value
+  // we render is the per-doc override resolved against the seed floor.
+  useSyncExternalStore(subscribeDocs, docsSnapshot, docsServerSnapshot);
+  const value = getDocStatusOverride(businessId, docId) ?? seedStatus;
+  // A doc could carry a seed 'rejected' that isn't an operator option; show
+  // it as a real choice rather than silently snapping to a different state.
+  const options =
+    value === 'rejected'
+      ? [{ value: 'rejected' as DocStatus, label: 'Rejected' }, ...DOC_STATUS_OPTIONS]
+      : DOC_STATUS_OPTIONS;
+  return (
+    <select
+      aria-label="Document status"
+      value={value}
+      onChange={(e) => setDocStatus(businessId, docId, e.target.value as DocStatus)}
+      className="h-8 rounded-md border border-border bg-bg-elevated px-2 text-[12px] font-medium text-fg shrink-0"
+    >
+      {options.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -567,10 +618,7 @@ function DocumentsCard({ biz }: { biz: OnboardingBusiness }) {
 
   return (
     <Card>
-      <CardHeader
-        title="Business documents"
-        description="Request business documents — bank statements, IDs, tax returns. The business sees these as required uploads in their portal."
-      />
+      <CardHeader title="Business documents" />
       {/* Examples are BUSINESS docs (bank statements · IDs · tax returns),
           not "voided check / operating agreement". Seed doc names still
           live in lib/onboarding-data.ts; rename those to the same
@@ -602,19 +650,7 @@ function DocumentsCard({ biz }: { biz: OnboardingBusiness }) {
                   <p className="text-[13px] font-medium text-fg truncate">{d.name}</p>
                   {d.note && <p className="text-[11px] text-fg-muted truncate">{d.note}</p>}
                 </div>
-                <StatusPill
-                  tone={
-                    d.status === 'approved'
-                      ? 'success'
-                      : d.status === 'rejected'
-                        ? 'warning'
-                        : d.status === 'received'
-                          ? 'info'
-                          : 'neutral'
-                  }
-                >
-                  {d.status}
-                </StatusPill>
+                <DocStatusSelect businessId={biz.id} docId={d.id} seedStatus={d.status} />
                 <span className="text-[11px] text-fg-muted shrink-0 hidden md:inline">
                   {ago(d.requestedAt)}
                 </span>
@@ -648,10 +684,7 @@ function ActivityTimelineCard({ biz }: { biz: OnboardingBusiness }) {
   );
   return (
     <Card>
-      <CardHeader
-        title="Activity timeline"
-        description="Every event in the onboarding lineage — actions, comms, system events. Audit-grade lineage."
-      />
+      <CardHeader title="Activity timeline" />
       <CardBody>
         <ul className="space-y-3">
           {sorted.map((t) => (

@@ -50,12 +50,10 @@ export interface MonthPoint {
 
 export function MonthlyChart({
   points,
-  metricNote,
   sampleNote,
 }: {
   points: MonthPoint[];
-  metricNote: string;
-  /** Honest "earliest N months are sample" footer line, or '' when all live. */
+  /** One short honest provenance line (e.g. "Representative sample · pending live data"). */
   sampleNote?: string;
 }) {
   const [active, setActive] = useState<string | null>(null);
@@ -71,17 +69,24 @@ export function MonthlyChart({
           const clickable = p.populated && !p.sample;
           const barInner = (
             <>
+              {/* Value label sits in a soft grey chip so a full 12-bar series
+                  isn't a wall of navy text (Brodie: "make the number background
+                  grey, easier on the eyes"). */}
               <span
-                className={`numeric text-[10px] leading-none transition-colors ${
-                  !p.populated ? 'text-soft/60' : isActive ? 'text-blue-600' : 'text-ink2'
+                className={`numeric rounded px-1 py-px text-[10px] leading-none transition-colors ${
+                  !p.populated
+                    ? 'text-transparent'
+                    : isActive
+                      ? 'bg-ink/10 text-ink'
+                      : 'bg-line2 text-muted'
                 }`}
               >
                 {p.populated ? p.valueShort : ''}
               </span>
               {p.populated ? (
                 <span
-                  className={`w-full rounded-t-sm transition-colors duration-150 ${
-                    isActive ? 'bg-blue-500' : 'bg-slate-300'
+                  className={`w-full rounded-t-[2px] transition-colors duration-150 ${
+                    isActive ? 'bg-ink' : 'bg-slate-300'
                   }`}
                   style={{ height: Math.max(p.heightPx, 3) }}
                 />
@@ -151,15 +156,8 @@ export function MonthlyChart({
         ))}
       </div>
 
-      <p className="mt-2 text-[10.5px] text-soft">
-        {metricNote} · hover a month for its exact value · click a live month to open its
-        applications · empty months carry no records.
-      </p>
       {sampleNote && (
-        <p className="mt-1 text-[10.5px] text-soft/80">
-          <span aria-hidden>◦ </span>
-          {sampleNote}
-        </p>
+        <p className="mt-2 text-[10.5px] text-soft">{sampleNote}</p>
       )}
     </div>
   );

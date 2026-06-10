@@ -341,16 +341,16 @@ function fmtApprovedOn(iso?: string): string | null {
   return `${m}/${d}/${y}`;
 }
 
-/** Ghost button on the navy hero band. */
+/** Ghost button on the navy hero band — compact, to sit in the top-right rail. */
 const HERO_BTN =
-  'inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-white/15 text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60';
+  'inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-md border border-white/15 text-white/85 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60';
 
 function HeroKpi({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
   return (
     <div>
       <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/45">{label}</p>
-      <p className="numeric mt-0.5 text-[15px] font-semibold tracking-tight">{value}</p>
-      {hint && <p className="text-[10px] leading-tight text-white/40">{hint}</p>}
+      <p className="numeric mt-0.5 text-[15px] font-semibold tracking-tight text-white">{value}</p>
+      {hint && <p className="mt-px text-[10px] leading-tight text-white/40">{hint}</p>}
     </div>
   );
 }
@@ -463,45 +463,42 @@ export default function PartnerDetailPage() {
           <span aria-current="page">{partner.legalName}</span>
         </nav>
 
-        {/* Navy hero band — the A&E mission-control signature. */}
-        <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] p-4 text-white lg:p-5">
+        {/* Navy hero band — compact A&E mission-control signature, matched to
+            the Command Center HeroBand (px-5 py-4, eyebrow, one blue-sheen
+            number, hairline KPI rail). Single-partner static — no period. */}
+        <section className="relative overflow-hidden rounded-xl border border-ink2 bg-gradient-to-br from-[#0B1220] via-[#111d34] to-[#0F172A] px-5 py-4 text-white">
           {/* ambient grid */}
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 opacity-[0.06]"
+            className="pointer-events-none absolute inset-0 opacity-[0.05]"
             style={{
               backgroundImage:
                 'linear-gradient(rgba(255,255,255,0.4) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.4) 1px, transparent 1px)',
-              backgroundSize: '32px 32px',
+              backgroundSize: '34px 34px',
             }}
           />
           {/* glow blob */}
           <div
             aria-hidden
-            className="pointer-events-none absolute -right-24 -top-24 h-[300px] w-[300px] rounded-full opacity-25"
+            className="pointer-events-none absolute -right-20 -top-24 h-[260px] w-[260px] rounded-full opacity-20"
             style={{
               background:
                 'radial-gradient(circle, rgba(96,165,250,0.7) 0%, rgba(96,165,250,0) 70%)',
             }}
           />
           <div className="relative">
+            {/* Top row — headline block (left) + operator actions (right). */}
             <div className="flex items-start justify-between gap-4 flex-wrap">
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
                   {heroEyebrow}
                 </p>
-                <p className="mt-1.5 flex items-center gap-2.5 flex-wrap">
-                  <span
-                    className="size-7 rounded-md bg-white/10 inline-flex items-center justify-center font-semibold text-[11px]"
-                    aria-hidden
-                  >
-                    {base.initials}
-                  </span>
-                  <span className="text-[15px] font-semibold tracking-tight">
+                <p className="mt-1 flex items-center gap-2 flex-wrap">
+                  <span className="text-[12px] font-semibold tracking-tight text-white/85">
                     {partner.legalName}
                   </span>
                   <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight ${
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium tracking-tight ${
                       partner.status === 'Approved'
                         ? 'bg-white/10 text-white'
                         : 'bg-white/10 text-white/55'
@@ -510,15 +507,17 @@ export default function PartnerDetailPage() {
                     {partner.status}
                   </span>
                 </p>
-                <p className="numeric mt-2 text-[30px] font-bold leading-none tracking-tight">
+                {/* The headline number — white→light-blue sheen so it reads
+                    premium instead of flat, smaller than before (text-[27px]). */}
+                <p className="numeric mt-1.5 bg-gradient-to-b from-white to-[#93C5FD] bg-clip-text text-[27px] font-bold leading-none tracking-tight text-transparent">
                   <Money cents={base.netCents} noFractions />
                 </p>
-                <p className="mt-1.5 text-[11px] text-white/40">
+                <p className="mt-1 text-[11px] text-white/40">
                   net funded · all-time — {partner.email} ·{' '}
                   {partner.phone || 'no phone on file'} · partner id {base.id}
                 </p>
               </div>
-              <div className="shrink-0 flex items-center gap-2 flex-wrap justify-end">
+              <div className="shrink-0 flex items-center gap-1.5 flex-wrap justify-end">
                 {partner.status !== 'Suspended' ? (
                   <button
                     type="button"
@@ -568,7 +567,7 @@ export default function PartnerDetailPage() {
               </div>
             </div>
 
-            {/* KPI rail — real figures only. */}
+            {/* KPI rail — real figures only, hairline-separated like HeroBand. */}
             <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/10 pt-3 md:grid-cols-3 lg:grid-cols-6">
               <HeroKpi
                 label="Funded deals"
@@ -711,7 +710,6 @@ function OverviewTab({
         <Panel>
       <PanelHeader
         title="Partner profile"
-        description="Master record. Updates here propagate to KYB, payouts, and partner-facing portal."
         action={
           editing ? (
             <div className="flex gap-2">

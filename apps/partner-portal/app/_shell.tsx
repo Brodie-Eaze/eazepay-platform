@@ -95,11 +95,12 @@ const masterGroups: NavGroup[] = [
     // the first thing an operator reaches for, not buried in a section.
     label: 'Work',
     items: [
+      // Work is the daily-driver queue ONLY (Brodie's call). The support team
+      // lives here, working deals that get stuck — each carries the full
+      // intake-form detail so they can call the applicant, and the outcome
+      // updates when the lender pushes status back via API. The old "Events"
+      // item moved to Account › Activity (an audit stream, not daily work).
       { href: '/queue', label: 'Queue', icon: <QueueIcon /> },
-      // Events lives here now (was the floating "Reconnecting · N events"
-      // strip at the top of every page) — the live event feed belongs in
-      // the operator's daily-work group.
-      { href: '/events', label: 'Events', icon: <BoltIcon /> },
     ],
   },
   {
@@ -181,6 +182,11 @@ const masterGroups: NavGroup[] = [
     label: 'Account',
     items: [
       { href: '/eaze-ai', label: 'EAZE AI', icon: <RobotIcon /> },
+      // Activity — the append-only, immutable stream of every action, comm,
+      // and system event across the platform (was "Events" up in Work). It's
+      // a proof-of-everything audit feed, so it belongs down here under
+      // Account, not in the operator's daily-work group.
+      { href: '/events', label: 'Activity', icon: <BoltIcon /> },
       { href: '/settings', label: 'Settings', icon: <SettingsIcon /> },
     ],
   },
@@ -629,6 +635,14 @@ export function Shell({ children }: { children: ReactNode }) {
   const activeBrand = brandFromPath(pathname);
   const groups = activeBrand ? verticalGroups(activeBrand) : masterGroups;
   if (activeBrand) assertNoMasterLeaks(groups, BRANDS[activeBrand].slug);
+
+  // Back button shows ONLY when you've drilled INTO something (Brodie's call):
+  // a top-level nav destination (Command Center, Queue, Control Panel, …) has
+  // nowhere to go "back" to, so no Back there. A detail/sub-page (e.g.
+  // /control-panel/p_atlas, /onboarding-pipeline/biz_x, /clients/abc) isn't a
+  // nav destination → Back appears so you can climb back out one level.
+  const topLevelPaths = new Set(groups.flatMap((g) => g.items.map((i) => i.href)));
+  const showBack = !topLevelPaths.has(pathname);
   // Brand block: "EazePay" wordmark over a small tracked-uppercase
   // product line — the A&E "A&E Solutions / INTELLIGENCE" treatment.
   // Master → OPERATING SYSTEM · brand portals → PARTNER PORTAL (brand
@@ -729,30 +743,31 @@ export function Shell({ children }: { children: ReactNode }) {
             <MenuIcon size={18} />
           </button>
 
-          {/* Back — return to the previous page. Top-left of every page
-              (the "EazePay Operating System" title was removed per Brodie —
-              we already know where we are). */}
-          <button
-            type="button"
-            onClick={() => router.back()}
-            aria-label="Go back to the previous page"
-            className="inline-flex items-center gap-1 shrink-0 rounded-md px-2 h-8 text-[12px] font-medium text-muted transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden
+          {/* Back — ONLY on drilled-in detail pages (showBack), never on a
+              top-level nav destination. Top-left, before search. */}
+          {showBack && (
+            <button
+              type="button"
+              onClick={() => router.back()}
+              aria-label="Go back to the previous page"
+              className="inline-flex items-center gap-1 shrink-0 rounded-md px-2 h-8 text-[12px] font-medium text-muted transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
             >
-              <path d="M15 18l-6-6 6-6" />
-            </svg>
-            Back
-          </button>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
+              Back
+            </button>
+          )}
 
           {/* Search — hard left, right after the Back affordance. */}
           <div className="flex-1 flex justify-start min-w-0">

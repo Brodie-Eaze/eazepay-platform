@@ -2,16 +2,9 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  PageHeader,
-  PageBody,
-  Money,
-  ArrowRightIcon,
-  SearchIcon,
-  XIcon,
-  InfoIcon,
-} from '@eazepay/ui/web';
+import { PageHeader, PageBody, Money, ArrowRightIcon, SearchIcon, XIcon } from '@eazepay/ui/web';
 import { Panel, PanelHeader, KpiTile } from '../../components/ae-panel';
+import { FilterDropdown, type FilterOption } from '../_components/FilterDropdown';
 import {
   allClientSummaries,
   bandByKey,
@@ -51,8 +44,20 @@ const STATUS_BADGE: Partial<Record<ApplicationRow['status'], string>> = {
 
 const PAGE_SIZE = 25;
 
-/* Brand options for the vertical filter — derived from the brand map. */
-const VERTICALS = Object.values(PRODUCT_BRAND);
+/* Vertical filter options — derived from the brand map, with an "all" head. */
+const VERTICAL_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All verticals' },
+  ...Object.values(PRODUCT_BRAND).map((v) => ({ value: v, label: v })),
+];
+
+/* Credit-band filter options — value is the band key written to ?band=. */
+const BAND_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All credit bands' },
+  ...FICO_BANDS.map((b) => ({
+    value: b.key,
+    label: `${b.label} (${b.min}${b.max >= 850 ? '+' : `–${b.max}`})`,
+  })),
+];
 
 function ClientsInner() {
   const router = useRouter();
@@ -69,11 +74,18 @@ function ClientsInner() {
   const bandKey = searchParams.get('band') as FicoBandKey | null;
   const activeBand = bandByKey(bandKey);
 
-  function clearBand() {
+  /* Band lives in ?band= so it stays deep-linkable/shareable and mirrors
+   * the Credit Insights donut's contract. Empty value strips it. */
+  function setBand(key: string) {
     const params = new URLSearchParams(searchParams.toString());
-    params.delete('band');
+    if (key) params.set('band', key);
+    else params.delete('band');
     const qs = params.toString();
     router.replace(qs ? `/clients?${qs}` : '/clients', { scroll: false });
+  }
+
+  function clearBand() {
+    setBand('');
   }
 
   function clearFilters() {
@@ -130,43 +142,26 @@ function ClientsInner() {
       <PageHeader
         breadcrumbs={[{ label: 'Master' }, { label: 'Client Data' }]}
         title="Client Data"
-        description="Enriched profiles for every applicant across all verticals"
       />
       <PageBody>
-        {/* Honest banner — the deep fields populate from Highsale per
-            application; sample profiles render the vision until then. */}
-        <div
-          className="mb-4 flex items-start gap-2 rounded-lg border border-line bg-paper px-3.5 py-2.5 text-[12px] leading-snug text-muted"
-          role="note"
-        >
-          <InfoIcon size={14} className="mt-0.5 shrink-0 text-soft" aria-hidden />
-          <p>
-            <span className="font-medium text-ink2">Sample client profiles.</span> Identity, FICO,
-            amount, status, vertical and date are real application data. The deep credit fields
-            (income · DTI · lines · delinquency) populate from the Highsale API per application —{' '}
-            <span className="font-medium text-ink2">integration pending</span>; the values shown are
-            deterministic samples, not live.
-          </p>
-        </div>
+        {/* One-line provenance tag — deep credit fields are sample until the
+            Highsale integration is wired. No banner, no paragraph. */}
+        <p className="mb-4 text-[11px] text-soft">Deep credit fields are sample · Highsale pending</p>
 
         {/* KPI strip — derived from the roster. */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-          <KpiTile label="Total clients" value={String(stats.total)} hint="across all verticals" />
+          <KpiTile label="Total clients" value={String(stats.total)} />
           <KpiTile
             label="Avg credit score"
             value={<span className="numeric">{stats.avgFico}</span>}
-            hint="FICO · real data"
+            hint="real"
           />
           <KpiTile
             label="Avg annual income"
             value={<Money cents={stats.avgIncomeCents} compact />}
-            hint="sample · Highsale pending"
+            hint="sample"
           />
-          <KpiTile
-            label="With delinquency"
-            value={`${stats.delinqPct}%`}
-            hint="sample · Highsale pending"
-          />
+          <KpiTile label="With delinquency" value={`${stats.delinqPct}%`} hint="sample" />
         </div>
 
         {/* Quiet command bar — search + vertical. The band cohort lives in
@@ -197,49 +192,24 @@ function ClientsInner() {
               </button>
             )}
           </label>
-          <label className="sr-only" htmlFor="filter-vertical">
-            Vertical
-          </label>
-          <select
-            id="filter-vertical"
+          <FilterDropdown
+            label="Filter by vertical"
+            options={VERTICAL_OPTIONS}
             value={vertical}
-            onChange={(e) => setVertical(e.target.value)}
-            aria-label="Filter by vertical"
-            className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft flex-1 sm:flex-none min-w-[140px]"
-          >
-            <option value="">All verticals</option>
-            {VERTICALS.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
+            onChange={setVertical}
+            className="flex-1 sm:flex-none"
+            minWidthClassName="min-w-[140px]"
+          />
           {/* Band cohort selector — writes ?band= so it stays deep-linkable
               and shareable. Mirrors the donut's deep-link contract. */}
-          <label className="sr-only" htmlFor="filter-band">
-            Credit band
-          </label>
-          <select
-            id="filter-band"
+          <FilterDropdown
+            label="Filter by credit band"
+            options={BAND_OPTIONS}
             value={activeBand?.key ?? ''}
-            onChange={(e) => {
-              const params = new URLSearchParams(searchParams.toString());
-              if (e.target.value) params.set('band', e.target.value);
-              else params.delete('band');
-              const qs = params.toString();
-              router.replace(qs ? `/clients?${qs}` : '/clients', { scroll: false });
-            }}
-            aria-label="Filter by credit band"
-            className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:border-soft flex-1 sm:flex-none min-w-[150px]"
-          >
-            <option value="">All credit bands</option>
-            {FICO_BANDS.map((b) => (
-              <option key={b.key} value={b.key}>
-                {b.label} ({b.min}
-                {b.max >= 850 ? '+' : `–${b.max}`})
-              </option>
-            ))}
-          </select>
+            onChange={setBand}
+            className="flex-1 sm:flex-none"
+            minWidthClassName="min-w-[150px]"
+          />
         </div>
 
         {/* Active band chip — clear, deep-linked, with a clear affordance. */}
@@ -280,8 +250,7 @@ function ClientsInner() {
         {/* Dense A&E enterprise table — one row per client. */}
         <Panel>
           <PanelHeader
-            title="All clients"
-            description={`Enriched per application${activeBand ? ` · ${activeBand.label} cohort` : ''}`}
+            title={activeBand ? `All clients · ${activeBand.label} cohort` : 'All clients'}
             action={<span className="numeric text-[11px] text-soft">{filtered.length} shown</span>}
           />
           <table

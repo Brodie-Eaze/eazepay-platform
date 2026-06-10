@@ -65,13 +65,53 @@ const recordWindow = `${fmtDay(sortedDates[0])} – ${fmtDay(sortedDates[sortedD
    differ, the layout / period selector / six KPI columns are identical. */
 const { eyebrowDate, buckets: heroBuckets } = deriveCommandHero(applications);
 
-/* Funnel — cumulative "reached at least this stage" from status counts. */
+/* Funnel — cumulative "reached at least this stage" from status counts.
+ * Monotonic by construction (each stage is a superset of the next), so the
+ * tapering funnel geometry below is always well-formed. */
 const funnelStages = [
-  { label: 'Submitted', count: totalApps, sub: 'all application records' },
-  { label: 'In review or beyond', count: inReviewPlus, sub: 'in_review + decided' },
-  { label: 'Approved', count: approvedPlus, sub: 'approved + funded' },
-  { label: 'Funded', count: fundedCount, sub: 'status = funded' },
+  { label: 'Submitted', count: totalApps },
+  { label: 'In review', count: inReviewPlus },
+  { label: 'Approved', count: approvedPlus },
+  { label: 'Funded', count: fundedCount },
 ];
+
+/* Tapering-funnel geometry. The SVG uses a fixed viewBox and scales to the
+ * card width via preserveAspectRatio; each stage is a horizontal band whose
+ * width encodes its share of Submitted, and adjacent bands are joined by a
+ * trapezoid so the whole thing reads as one continuous funnel that fills the
+ * card. A navy→light-blue vertical scale (the only accent on the page) deepens
+ * toward Funded. */
+const FUNNEL_W = 320;
+const FUNNEL_BAND_H = 58; // height of each solid stage band
+const FUNNEL_GAP = 34; // taper gap between bands (the connector trapezoid)
+const FUNNEL_PAD_Y = 8;
+const FUNNEL_H =
+  FUNNEL_PAD_Y * 2 + funnelStages.length * FUNNEL_BAND_H + (funnelStages.length - 1) * FUNNEL_GAP;
+const FUNNEL_MIN_W = 0.16; // floor so a zero/near-zero last stage still renders a sliver
+
+/* navy → light-blue, deepening toward the bottom (Funded). */
+const FUNNEL_FILL = ['#93C5FD', '#60A5FA', '#3B82F6', '#1D4ED8'];
+
+const funnelGeo = funnelStages.map((s, i) => {
+  const frac = totalApps > 0 ? Math.max(s.count / totalApps, FUNNEL_MIN_W) : FUNNEL_MIN_W;
+  const w = frac * FUNNEL_W;
+  const x = (FUNNEL_W - w) / 2;
+  const y = FUNNEL_PAD_Y + i * (FUNNEL_BAND_H + FUNNEL_GAP);
+  const prev = funnelStages[i - 1];
+  const drop = prev ? prev.count - s.count : null;
+  const dropPct = prev && prev.count > 0 ? drop! / prev.count : null;
+  return {
+    ...s,
+    x,
+    y,
+    w,
+    bandH: FUNNEL_BAND_H,
+    fill: FUNNEL_FILL[i] ?? FUNNEL_FILL[FUNNEL_FILL.length - 1],
+    sharePct: totalApps > 0 ? s.count / totalApps : 0,
+    drop,
+    dropPct,
+  };
+});
 
 /* By vertical — grouped on the application product field. */
 const VERTICALS = [
@@ -186,6 +226,10 @@ const MAX_REASON_PCT = Math.max(
   1,
 );
 
+/* navy → light-blue scale by reason rank (top reason deepest), mirroring the
+ * funnel's depth language so the two cards read as one system. */
+const REASON_FILL = ['#3B82F6', '#60A5FA', '#93C5FD'];
+
 /* ----------------------------------------------------------------------- */
 /*  A&E table chrome — same grid pattern as the partner control panel.      */
 /* ----------------------------------------------------------------------- */
@@ -225,76 +269,140 @@ export default function InsightsPage() {
         subtitleTemplate="Pipeline & funding {period}"
       />
 
-      {/* Row 1 — funnel + decline insight. items-start so the shorter
-          funnel panel sizes to its own content instead of stretching to
-          match the taller decline panel (kills the big white gap). */}
-      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-        <Panel>
+      {/* Row 1 — funnel + decline insight. items-stretch so both panels share
+          one height; each card body fills it (no empty bottom void). */}
+      <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-2">
+        <Panel className="flex flex-col">
           <PanelHeader
             title="Pipeline funnel"
-            description="Each stage counts applications that reached at least that status"
             action={
               <span className="numeric text-[11px] text-soft">
                 {pullThrough !== null ? `${fmtPct(pullThrough)} end-to-end` : '—'}
               </span>
             }
           />
-          <PanelBody className="space-y-1">
-            {funnelStages.map((s, i) => {
-              const widthPct = totalApps > 0 ? (s.count / totalApps) * 100 : 0;
-              const prev = funnelStages[i - 1];
-              const drop = prev ? prev.count - s.count : null;
-              return (
-                <div key={s.label}>
-                  {drop !== null && prev && (
-                    <p className="numeric py-1 pl-1 text-[10.5px] text-soft">
-                      − {drop} between {prev.label.toLowerCase()} → {s.label.toLowerCase()} (−
-                      {fmtPct(prev.count > 0 ? drop / prev.count : 0)})
-                    </p>
-                  )}
-                  <div className="grid grid-cols-[150px_1fr_88px] items-center gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[12px] font-medium text-ink truncate">{s.label}</p>
-                      <p className="text-[10px] text-soft truncate">{s.sub}</p>
-                    </div>
-                    <div className="relative h-5 overflow-hidden rounded bg-line2">
-                      {/* same softer A&E light blue (#93C5FD) as the decline
-                          bars — consistent across the Insights page per Brodie. */}
-                      <div
-                        className="absolute inset-y-0 left-0 rounded"
-                        style={{ width: `${Math.max(widthPct, 2)}%`, background: '#93C5FD' }}
+          <PanelBody className="flex flex-1 flex-col">
+            {totalApps === 0 ? (
+              <div className="flex flex-1 items-center justify-center">
+                <p className="text-[12px] text-soft">No application records yet.</p>
+              </div>
+            ) : (
+              <div className="flex flex-1 items-center">
+                <svg
+                  viewBox={`0 0 ${FUNNEL_W} ${FUNNEL_H}`}
+                  preserveAspectRatio="xMidYMid meet"
+                  className="h-full max-h-[340px] w-full"
+                  role="img"
+                  aria-label={`Pipeline funnel: ${funnelStages
+                    .map((s) => `${s.label} ${s.count}`)
+                    .join(', ')}`}
+                >
+                  {/* connector trapezoids — the taper that joins each band to the
+                      next, so the four bands read as one continuous funnel. */}
+                  {funnelGeo.slice(0, -1).map((g, i) => {
+                    const next = funnelGeo[i + 1];
+                    if (!next) return null;
+                    const yTop = g.y + g.bandH;
+                    const yBot = next.y;
+                    return (
+                      <polygon
+                        key={`c-${g.label}`}
+                        points={`${g.x},${yTop} ${g.x + g.w},${yTop} ${next.x + next.w},${yBot} ${next.x},${yBot}`}
+                        fill={next.fill}
+                        opacity={0.22}
                       />
-                    </div>
-                    <p className="numeric text-right text-[12px] text-ink2">
-                      <span className="font-semibold text-ink">{s.count}</span>
-                      <span className="text-muted">
-                        {' '}
-                        · {fmtPct(totalApps > 0 ? s.count / totalApps : 0, 0)}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-            <p className="pt-3 text-[10.5px] text-soft">
-              % of submitted · pure status counts from application records — no stage timing data
-              exists, so none is shown.
-            </p>
+                    );
+                  })}
+                  {/* stage bands — refined, with label + count set inside, and an
+                      elegant conversion delta on the right of each connector. */}
+                  {funnelGeo.map((g) => {
+                    const labelInside = g.w > 132;
+                    return (
+                      <g key={g.label} className="group">
+                        <rect
+                          x={g.x}
+                          y={g.y}
+                          width={g.w}
+                          height={g.bandH}
+                          rx={5}
+                          fill={g.fill}
+                          className="transition-opacity duration-150 group-hover:opacity-90"
+                        >
+                          <title>{`${g.label}: ${g.count} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
+                        </rect>
+                        {labelInside ? (
+                          <>
+                            <text
+                              x={FUNNEL_W / 2}
+                              y={g.y + g.bandH / 2 - 5}
+                              textAnchor="middle"
+                              className="numeric pointer-events-none select-none"
+                              fontSize={12.5}
+                              fontWeight={600}
+                              fill="#FFFFFF"
+                            >
+                              {g.label}
+                            </text>
+                            <text
+                              x={FUNNEL_W / 2}
+                              y={g.y + g.bandH / 2 + 12}
+                              textAnchor="middle"
+                              className="numeric pointer-events-none select-none"
+                              fontSize={11}
+                              fill="#FFFFFF"
+                              opacity={0.92}
+                            >
+                              {`${g.count} · ${fmtPct(g.sharePct, 0)}`}
+                            </text>
+                          </>
+                        ) : (
+                          <text
+                            x={FUNNEL_W / 2}
+                            y={g.y + g.bandH / 2 + 4}
+                            textAnchor="middle"
+                            className="numeric pointer-events-none select-none"
+                            fontSize={11.5}
+                            fontWeight={600}
+                            fill="#FFFFFF"
+                          >
+                            {`${g.label} · ${g.count}`}
+                          </text>
+                        )}
+                        {/* conversion delta, centred in the taper gap above this band */}
+                        {g.drop !== null && g.dropPct !== null && (
+                          <text
+                            x={FUNNEL_W / 2}
+                            y={g.y - FUNNEL_GAP / 2 + 4}
+                            textAnchor="middle"
+                            className="numeric pointer-events-none select-none"
+                            fontSize={10}
+                            fill="#94A3B8"
+                          >
+                            {g.drop === 0
+                              ? 'no drop-off'
+                              : `−${g.drop} · −${fmtPct(g.dropPct, 0)}`}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
           </PanelBody>
         </Panel>
 
-        <Panel>
+        <Panel className="flex flex-col">
           <PanelHeader
             title="Decline insight"
-            description="Decline reasons · brand-level mix"
             action={
               <span className="numeric text-[11px] text-soft">
                 {declineRate !== null ? `${fmtPct(declineRate)} of decided` : '—'}
               </span>
             }
           />
-          <PanelBody>
-            <div className="flex items-baseline gap-4 border-b border-line2 pb-3">
+          <PanelBody className="flex flex-1 flex-col">
+            <div className="flex items-baseline gap-6 border-b border-line2 pb-3">
               <div>
                 <p className="eyebrow">Declined</p>
                 <p className="numeric text-[22px] font-semibold tracking-tight text-ink">
@@ -309,26 +417,23 @@ export default function InsightsPage() {
                 <p className="text-[10px] text-soft">of {decidedCount} decided</p>
               </div>
             </div>
-            <div className="mt-3 space-y-3">
+            <div className="mt-1 flex flex-1 flex-col justify-around">
               {BRAND_DECLINE_MIX.map((b) => (
-                <div key={b.brand}>
-                  <p className="eyebrow mb-1.5">{b.brand}</p>
-                  <div className="space-y-1.5">
-                    {b.reasons.map((r) => (
+                <div key={b.brand} className="py-1">
+                  <p className="eyebrow mb-2">{b.brand}</p>
+                  <div className="space-y-2">
+                    {b.reasons.map((r, ri) => (
                       <div
                         key={r.code}
-                        className="grid grid-cols-[180px_1fr_40px] items-center gap-3"
+                        className="group grid grid-cols-[112px_1fr_36px] items-center gap-3"
                       >
                         <p className="truncate text-[11.5px] text-ink2">{r.label}</p>
-                        <div className="bar-track">
-                          {/* softer A&E tint (blue-300 #93C5FD) for the decline
-                              bars — overrides bar-fill's bright #3b82f6 here only,
-                              the shared theme class is untouched. */}
+                        <div className="relative h-2 overflow-hidden rounded-full bg-line2">
                           <div
-                            className="bar-fill"
+                            className="absolute inset-y-0 left-0 rounded-full transition-all duration-150 group-hover:brightness-95"
                             style={{
                               width: `${(r.pct / MAX_REASON_PCT) * 100}%`,
-                              background: '#93C5FD',
+                              background: REASON_FILL[ri] ?? REASON_FILL[REASON_FILL.length - 1],
                             }}
                           />
                         </div>
@@ -339,10 +444,6 @@ export default function InsightsPage() {
                 </div>
               ))}
             </div>
-            <p className="mt-3 text-[10.5px] text-soft">
-              pct = share of that brand&apos;s declines (brand-level taxonomy — application
-              records carry no per-application decline reason).
-            </p>
           </PanelBody>
         </Panel>
       </div>
@@ -350,10 +451,7 @@ export default function InsightsPage() {
       {/* Row 2 — by vertical + top partners */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel>
-          <PanelHeader
-            title="By vertical"
-            description="Grouped on the application product field"
-          />
+          <PanelHeader title="By vertical" />
           <PanelBody padded={false}>
             <div className={TBL_HEAD}>
               <div className="col-span-3">Vertical</div>
@@ -375,16 +473,12 @@ export default function InsightsPage() {
                 </div>
               </div>
             ))}
-            <div className="px-5 py-2.5 text-[10.5px] text-soft border-t border-line2">
-              approval = (approved + funded) ÷ decided, within each vertical.
-            </div>
           </PanelBody>
         </Panel>
 
         <Panel>
           <PanelHeader
             title="Top partners"
-            description="By funded $ · all-time — records carry no period dimension"
             action={
               <Link href="/control-panel" className="text-xs text-blue-500 hover:underline">
                 Control panel →

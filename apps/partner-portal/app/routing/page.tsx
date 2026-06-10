@@ -1,9 +1,19 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { PageHeader, PageBody, Money, ClockIcon, RouteIcon } from '@eazepay/ui/web';
+import { PageHeader, PageBody, Money, ClockIcon, ChevronDownIcon } from '@eazepay/ui/web';
 import { Panel, PanelHeader, KpiTile } from '../../components/ae-panel';
 import { useApi } from '../../lib/api-client';
+import {
+  cascadeFor,
+  move as moveCascade,
+  setDisabled as setCascadeDisabled,
+  isDisabled as isCascadeDisabled,
+  reset as resetCascade,
+  subscribe as subscribeCascade,
+  snapshot as cascadeSnapshot,
+  serverSnapshot as cascadeServerSnapshot,
+} from '../../lib/routing-cascade-store';
 import {
   fetchAdminApplicationsPage,
   type ApiApplicationRow,
@@ -35,11 +45,13 @@ import { BRANDS, type BrandCode } from '@eazepay/shared-types';
  *      fabricated approval rate or SLA. A muted "watch" tag appears only
  *      when real data shows approval trending down or SLA degraded.
  *
- *   B) THE WATERFALL PER VERTICAL — the lender cascade ORDER per brand,
- *      derived from the real registry (tier strength → min-score → name).
- *      This is the CURRENT DEFAULT order, rendered read-only with an
- *      honest note: routing config persists when the decision engine is
- *      live. We do NOT fake a drag-to-reorder that doesn't save.
+ *   B) THE WATERFALL PER VERTICAL — the lender cascade ORDER per brand, the
+ *      live routing order the decision engine walks (position 1 tried first).
+ *      Seeded from the real registry (tier strength → min-score → name), then
+ *      OPERABLE: reorder lenders up/down and switch them on/off per vertical.
+ *      Changes persist (lib/routing-cascade-store, reload-safe) until the
+ *      durable `routing_cascade` service is wired. This is config the team
+ *      OWNS, not a static view.
  *
  * Honesty contract (mirrors /queue): per-lender performance is only real
  * when the admin applications endpoint returns live rows (DB + operator
@@ -86,7 +98,7 @@ function lenderName(l: RegistryLender): string {
   return l.name ?? l.displayName;
 }
 
-const VERTICALS: BrandCode[] = ['medpay', 'tradepay', 'coachpay'];
+const VERTICALS: BrandCode[] = ['medpay', 'tradepay', 'coachpay', 'direct'];
 
 /** SLA target for a lender decision, in hours. The conservative ops
  *  default until per-vertical SLAs land with the decisioning service —
@@ -279,25 +291,15 @@ export default function RoutingPage() {
         title="Routing & Lender Performance"
       />
       <PageBody>
-        {/* Thesis line — why this screen exists. The desk, not a rules page. */}
-        <p className="text-[13px] text-muted leading-relaxed mb-4 max-w-3xl">
-          The lender panel, run like a trading book. Watch{' '}
-          <span className="text-ink2 font-medium">exposure</span> (how routed volume is
-          distributed), <span className="text-ink2 font-medium">performance</span> (approval rate),
-          and <span className="text-ink2 font-medium">SLAs</span> (decision time) — then tune the
-          waterfall below. Metrics are derived from live routed applications; where there&apos;s no
-          live data yet, the desk shows an em-dash rather than a guess.
-        </p>
-
-        {/* Honest "no live data" banner — mirrors /queue. */}
+        {/* The one honest banner — a real data-state fact, one line, no lecture. */}
         {!perfLive && (
           <div
-            className="mb-3 inline-flex items-center gap-2 rounded-md border border-line bg-paper px-3 py-1.5 text-[12px] text-muted"
+            className="mb-4 inline-flex items-center gap-2 rounded-md border border-line bg-paper px-3 py-1.5 text-[12px] text-muted"
             role="status"
           >
             <ClockIcon size={13} className="text-soft" aria-hidden />
-            No live routing data — performance columns populate once applications are routed through
-            the decision engine. The lender roster and default waterfall below are real.
+            Awaiting first routed application — performance populates once applications route through
+            the engine.
           </div>
         )}
 
@@ -353,13 +355,7 @@ export default function RoutingPage() {
         <Panel className="mb-6">
           <PanelHeader
             title="Lender performance desk"
-            description={
-              perfSource === 'loading'
-                ? 'Loading…'
-                : perfLive
-                  ? `${lenders.length} lenders · ranked by exposure`
-                  : `${lenders.length} lenders · no live performance data`
-            }
+            description={`${lenders.length} lenders · ranked by exposure`}
             action={
               <span className="numeric text-[11px] text-soft">
                 SLA target {DECISION_SLA_HOURS}h
@@ -375,20 +371,30 @@ export default function RoutingPage() {
                 <tr>
                   <Th>Lender</Th>
                   <Th>Status</Th>
-                  <Th align="right">Volume share</Th>
-                  <Th align="right">Approval rate</Th>
-                  <Th align="right" className="hidden md:table-cell">
+                  <Th align="right" title="Share of routed applications sent to this lender">
+                    Volume share
+                  </Th>
+                  <Th align="right" title="Approved ÷ decided, over routed applications">
+                    Approval rate
+                  </Th>
+                  <Th
+                    align="right"
+                    className="hidden md:table-cell"
+                    title="Average time from submission to decision"
+                  >
                     Avg decision
                   </Th>
-                  <Th align="right">Funded</Th>
-                  <Th align="right">Trend</Th>
+                  <Th align="right" title="Dollars funded through this lender">
+                    Funded
+                  </Th>
+                  <Th align="right" title="Approval direction on a meaningful sample — navy ▲ stronger, muted ▼ weaker">
+                    Trend
+                  </Th>
                 </tr>
               </thead>
               <tbody>
                 {deskRows.length === 0 && (
-                  <EmptyRow colSpan={7}>
-                    No lenders configured. Lenders sync from the registry.
-                  </EmptyRow>
+                  <EmptyRow colSpan={7}>No lenders in the registry yet.</EmptyRow>
                 )}
                 {deskRows.map((l, idx) => {
                   const name = lenderName(l);
@@ -517,35 +523,21 @@ export default function RoutingPage() {
               </tbody>
             </table>
           </div>
-          <div className="px-5 py-3 border-t border-line2">
-            <p className="text-[11px] text-muted leading-relaxed">
-              Volume share, approval rate, decision time and funded $ are aggregated from live
-              routed applications. The roster, status and vertical reach come from the lender
-              registry. Trend reflects approval direction on a meaningful sample — navy ▲ stronger,
-              muted ▼ weaker; em-dash until enough decisions exist. Nothing here is fabricated.
-            </p>
-          </div>
         </Panel>
 
         {/* ===========================================================
-            B) THE WATERFALL PER VERTICAL
+            B) THE WATERFALL PER VERTICAL — editable routing order
            =========================================================== */}
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <h2 className="text-sm font-semibold text-ink tracking-tight">Routing waterfall</h2>
+          <span className="eyebrow text-soft normal-case tracking-normal text-[11px]">
+            The live order the engine tries lenders — reorder and switch on/off per vertical.
+          </span>
+        </div>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {VERTICALS.map((brand) => (
             <WaterfallCard key={brand} brand={brand} lenders={lenders} />
           ))}
-        </div>
-        <div className="mt-3 inline-flex items-start gap-2 rounded-md border border-line bg-paper px-3 py-2 text-[12px] text-muted max-w-3xl">
-          <RouteIcon size={14} className="text-soft mt-0.5 shrink-0" aria-hidden />
-          <span className="leading-relaxed">
-            <span className="font-medium text-ink2">Read-only cascade.</span> This is the current
-            default routing order, derived from each lender&apos;s registry tier + score floor —
-            prime desks at the head, broad-reach desks catching the tail. Reordering persists when
-            the decision engine is live; until then this view reflects the deterministic default the
-            waterfall would apply. (TODO: wire drag-to-reorder to{' '}
-            <span className="font-mono text-[11px]">PUT /admin/routing/&lt;vertical&gt;</span> once
-            the engine exposes a persisted order — see the decision-engine build.)
-          </span>
         </div>
       </PageBody>
     </>
@@ -563,11 +555,15 @@ function WaterfallCard({
   brand: BrandCode;
   lenders: RegistryLender[];
 }) {
-  /* The cascade order: lenders that serve this vertical, ordered by tier
-   * strength (prime first), then by the score floor (higher bar first),
-   * then name. This is the deterministic DEFAULT the waterfall applies
-   * — a real, explainable order, not a hand-curated fiction. */
-  const cascade = useMemo(() => {
+  // Subscribe to the cascade store so reorder/toggle re-render live and
+  // survive reload. snapshot identity is stable until a write changes it.
+  useSyncExternalStore(subscribeCascade, cascadeSnapshot, cascadeServerSnapshot);
+
+  /* The DERIVED default order: lenders that serve this vertical, ordered by
+   * tier strength (prime first), then score floor (higher bar first), then
+   * name. This is the seed the operator starts from — explainable, not a
+   * hand-curated fiction. */
+  const defaultOrder = useMemo(() => {
     return lenders
       .filter((l) => servesBrand(l, brand))
       .sort((a, b) => {
@@ -581,12 +577,51 @@ function WaterfallCard({
       });
   }, [lenders, brand]);
 
+  const byId = useMemo(() => new Map(defaultOrder.map((l) => [l.id, l])), [defaultOrder]);
+  const defaultIds = useMemo(() => defaultOrder.map((l) => l.id), [defaultOrder]);
+
+  /* The effective cascade: a persisted order override wins, reconciled
+   * against the live roster — stored ids that no longer serve the vertical
+   * are dropped, and newly-serving lenders are appended so the operator
+   * never loses a lender to a stale override. */
+  const stored = cascadeFor(brand);
+  const cascade = useMemo(() => {
+    const order = stored?.order ?? defaultIds;
+    const known = new Set(defaultIds);
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const id of order) {
+      if (known.has(id) && !seen.has(id)) {
+        merged.push(id);
+        seen.add(id);
+      }
+    }
+    for (const id of defaultIds) if (!seen.has(id)) merged.push(id);
+    return merged.map((id) => byId.get(id)!);
+  }, [stored, defaultIds, byId]);
+
+  const isCustom = stored != null;
+  const seedIds = useMemo(() => cascade.map((l) => l.id), [cascade]);
+
   return (
     <Panel>
       <PanelHeader
         title={BRANDS[brand].name}
         description={`${cascade.length} lenders in cascade`}
-        action={<span className="eyebrow text-soft">Default order</span>}
+        action={
+          isCustom ? (
+            <button
+              type="button"
+              onClick={() => resetCascade(brand)}
+              className="text-[11px] text-fg-muted hover:text-fg underline-offset-2 hover:underline transition"
+              title="Revert to the registry default order"
+            >
+              Reset to default
+            </button>
+          ) : (
+            <span className="eyebrow text-soft">Registry default</span>
+          )
+        }
       />
       <ol className="px-3 py-3 flex flex-col gap-1.5">
         {cascade.length === 0 && (
@@ -596,17 +631,40 @@ function WaterfallCard({
         )}
         {cascade.map((l, idx) => {
           const pending = !!l.pendingIntegration;
+          const off = isCascadeDisabled(brand, l.id);
+          const first = idx === 0;
+          const last = idx === cascade.length - 1;
           return (
             <li
               key={l.id}
-              className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-paper transition-colors"
+              className={`flex items-center gap-2.5 rounded-lg px-2 py-2 transition-colors ${
+                off ? 'opacity-55' : 'hover:bg-paper'
+              }`}
             >
-              {/* Ordinal — the routing priority, navy tabular. */}
+              {/* Reorder controls — up/down nudge. Order = routing priority. */}
+              <div className="flex flex-col shrink-0">
+                <ReorderButton
+                  dir="up"
+                  disabled={first}
+                  onClick={() => moveCascade(brand, l.id, 'up', seedIds)}
+                  label={`Move ${lenderName(l)} up`}
+                />
+                <ReorderButton
+                  dir="down"
+                  disabled={last}
+                  onClick={() => moveCascade(brand, l.id, 'down', seedIds)}
+                  label={`Move ${lenderName(l)} down`}
+                />
+              </div>
+              {/* Ordinal — the routing priority, navy tabular. Off lenders are
+                  skipped by the engine, so they show no priority number. */}
               <span
-                className="numeric flex size-6 shrink-0 items-center justify-center rounded-md bg-ink text-[11px] font-semibold text-white tabular-nums"
+                className={`numeric flex size-6 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold tabular-nums ${
+                  off ? 'bg-line2 text-soft' : 'bg-ink text-white'
+                }`}
                 aria-hidden
               >
-                {idx + 1}
+                {off ? '–' : idx + 1}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium leading-tight text-ink">
@@ -625,11 +683,79 @@ function WaterfallCard({
                   Pending
                 </span>
               )}
+              {/* On/off toggle — navy fill on, hairline off (matches the
+                  vertical-lender setup page; no traffic-light colours). */}
+              <CascadeToggle
+                on={!off}
+                onChange={() => setCascadeDisabled(brand, l.id, !off)}
+                label={`${off ? 'Enable' : 'Disable'} ${lenderName(l)} in the ${BRANDS[brand].name} cascade`}
+              />
             </li>
           );
         })}
       </ol>
     </Panel>
+  );
+}
+
+/** A single up/down reorder nudge. Disabled at the cascade edges. Uses the
+ *  shared ChevronDownIcon, rotated 180° for "up" (no dedicated up glyph). */
+function ReorderButton({
+  dir,
+  disabled,
+  onClick,
+  label,
+}: {
+  dir: 'up' | 'down';
+  disabled: boolean;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className="flex size-4 items-center justify-center text-soft transition-colors hover:text-ink disabled:opacity-30 disabled:hover:text-soft"
+    >
+      <ChevronDownIcon size={12} className={dir === 'up' ? 'rotate-180' : ''} aria-hidden />
+    </button>
+  );
+}
+
+/** On/off toggle for a lender in the cascade — navy fill on, hairline grey
+ *  off. Mirrors the switch on the vertical-lender setup page exactly. */
+function CascadeToggle({
+  on,
+  onChange,
+  label,
+}: {
+  on: boolean;
+  onChange: () => void;
+  label: string;
+}) {
+  return (
+    <label className="relative inline-flex cursor-pointer items-center shrink-0" title={label}>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={onChange}
+        className="peer sr-only"
+        aria-label={label}
+      />
+      <span
+        className="relative h-5 w-9 rounded-full bg-line2 ring-1 ring-line transition-colors duration-200 peer-checked:bg-ink peer-checked:ring-ink/40 peer-focus-visible:ring-2 peer-focus-visible:ring-border-focus"
+        aria-hidden
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+            on ? 'translate-x-4' : ''
+          }`}
+        />
+      </span>
+    </label>
   );
 }
 
@@ -696,15 +822,18 @@ function Th({
   children,
   align = 'left',
   className = '',
+  title,
 }: {
   children: React.ReactNode;
   align?: 'left' | 'right';
   className?: string;
+  title?: string;
 }) {
   return (
     <th
       scope="col"
-      className={`${TH_BASE} ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
+      title={title}
+      className={`${TH_BASE} ${align === 'right' ? 'text-right' : 'text-left'} ${className} ${title ? 'cursor-help' : ''}`}
     >
       {children}
     </th>

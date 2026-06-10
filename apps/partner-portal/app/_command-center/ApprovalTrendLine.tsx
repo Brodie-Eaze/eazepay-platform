@@ -39,14 +39,16 @@ export interface TrendPoint {
   tooltip: string;
 }
 
-/* Generous viewBox so the chart breathes — NOT zoomed in. The x-axis always
-   spans the full trailing-12 width regardless of how many months are populated. */
-const W = 360;
-const H = 168;
-const PAD_L = 30; // room for the % axis labels
-const PAD_R = 10;
-const PAD_T = 12;
-const PAD_B = 22; // room for the month ticks
+/* Large viewBox so the chart reads ZOOMED OUT (Brodie: "the numbers and the
+   wording at the bottom are so big — zoom out"). A bigger coordinate space means
+   the fixed-size axis/tick text renders proportionally SMALLER against the chart.
+   The x-axis always spans the full trailing-12 width. */
+const W = 500;
+const H = 220;
+const PAD_L = 26; // room for the % axis labels
+const PAD_R = 12;
+const PAD_T = 14;
+const PAD_B = 24; // room for the month ticks
 
 const PLOT_W = W - PAD_L - PAD_R;
 const PLOT_H = H - PAD_T - PAD_B;
@@ -116,14 +118,14 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
         onMouseLeave={() => setActive(null)}
       >
         <defs>
-          {/* Very light blue area wash — gives the line a body without shouting. */}
+          {/* Soft navy area wash — gives the line a body without shouting. */}
           <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.14} />
-            <stop offset="100%" stopColor="#3B82F6" stopOpacity={0.01} />
+            <stop offset="0%" stopColor="#0F172A" stopOpacity={0.1} />
+            <stop offset="100%" stopColor="#0F172A" stopOpacity={0.01} />
           </linearGradient>
         </defs>
 
-        {/* Hairline horizontal gridlines + tabular % axis (navy/grey). */}
+        {/* Hairline horizontal gridlines + tabular % axis. */}
         {gridRates.map((r) => {
           const y = yFor(r);
           return (
@@ -148,13 +150,13 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
           <polygon key={`area-${i}`} points={run.area} fill={`url(#${fillId})`} stroke="none" />
         ))}
 
-        {/* The line — light-blue accent, gapped over undecided months. */}
+        {/* The line — NAVY (Brodie's call), gapped over undecided months. */}
         {runs.map((run, i) => (
           <polyline
             key={`line-${i}`}
             points={run.line}
             fill="none"
-            stroke="#3B82F6"
+            stroke="#0F172A"
             strokeWidth={2}
             strokeLinejoin="round"
             strokeLinecap="round"
@@ -185,7 +187,7 @@ export function ApprovalTrendLine({ points }: { points: TrendPoint[] }) {
                 cx={cx}
                 cy={cy}
                 r={isActive ? 4 : 2.5}
-                fill={isActive ? '#1E3A8A' : '#3B82F6'}
+                fill={isActive ? '#3B82F6' : '#0F172A'}
                 stroke="#FFFFFF"
                 strokeWidth={isActive ? 1.5 : 1}
                 className="transition-all"
