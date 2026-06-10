@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -11,6 +11,7 @@ import {
   ClockIcon,
   BoltIcon,
 } from '@eazepay/ui/web';
+import { newIdempotencyKey, postWizardSubmission } from '../../../lib/wizard-submit';
 
 /**
  * EZ Check — Setup Request (5-step wizard).
@@ -135,6 +136,12 @@ export default function EzCheckOnboardingPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  /** One key per wizard mount, stable across retries — if a submit's
+   *  response is lost in transit but the request actually landed, the
+   *  retry carries the same key so an idempotency-aware BFF can dedupe
+   *  instead of creating a second install request. */
+  const idempotencyKey = useMemo(() => newIdempotencyKey(), []);
+
   const stepKey = STEP_ORDER[stepIdx]!;
 
   const validate = (): boolean => {
@@ -177,25 +184,22 @@ export default function EzCheckOnboardingPage() {
   const submit = async () => {
     setSubmitting(true);
     setSubmitError(null);
-    try {
-      const res = await fetch('/api/integrations/ez-check/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(state),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setSubmitError(body?.detail ?? 'Install request failed. Please try again.');
-        setSubmitting(false);
-        return;
-      }
-      router.push('/onboarding/ez-check/submitted');
-    } catch {
-      // BFF not yet wired (it proxies to HighSale) — still land on the
-      // confirmation so the flow is fully exercisable.
-      router.push('/onboarding/ez-check/submitted');
+    const result = await postWizardSubmission('/api/integrations/ez-check/connect', state, {
+      idempotencyKey,
+      fallbackErrorMessage: 'Install request failed. Please try again.',
+    });
+    if (!result.ok) {
+      // Covers both a non-2xx response and a thrown fetch. The connect
+      // BFF IS wired now (it proxies to HighSale), so a thrown fetch
+      // means the install request never reached it — landing on the
+      // confirmation page (the old behaviour) would have fabricated a
+      // booking that doesn't exist. Surface the failure and keep the
+      // form intact so the user can retry.
+      setSubmitError(result.message);
+      setSubmitting(false);
+      return;
     }
+    router.push('/onboarding/ez-check/submitted');
   };
 
   return (

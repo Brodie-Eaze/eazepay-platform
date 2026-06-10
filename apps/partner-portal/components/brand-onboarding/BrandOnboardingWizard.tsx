@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -12,6 +12,7 @@ import {
   ShieldIcon,
   AlertIcon,
 } from '@eazepay/ui/web';
+import { newIdempotencyKey, postWizardSubmission } from '../../lib/wizard-submit';
 
 // IconProps is not exported from @eazepay/ui/web; the only usage below is
 // a brand-icon prop typed as ReactNode anyway, so a structural shim is
@@ -153,6 +154,12 @@ export function BrandOnboardingWizard({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  /** One key per wizard mount, stable across retries — if a submit's
+   *  response is lost in transit but the request actually landed, the
+   *  retry carries the same key so an idempotency-aware BFF can dedupe
+   *  instead of creating a second application. */
+  const idempotencyKey = useMemo(() => newIdempotencyKey(), []);
+
   const validate = (): boolean => {
     const e: Record<string, string> = {};
     if (stepIdx === 0) {
@@ -194,28 +201,28 @@ export function BrandOnboardingWizard({
   const submit = async () => {
     setSubmitting(true);
     setSubmitError(null);
-    try {
-      const res = await fetch(config.submitEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          ...state,
-          brand: config.slug,
-          ...(invite?.token ? { inviteToken: invite.token } : {}),
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setSubmitError(body?.detail ?? 'Application failed. Please try again.');
-        setSubmitting(false);
-        return;
-      }
-      router.push(`/onboarding/submitted?brand=${config.slug}`);
-    } catch {
-      // Dev-friendly fallback so the wizard always completes.
-      router.push(`/onboarding/submitted?brand=${config.slug}`);
+    const result = await postWizardSubmission(
+      config.submitEndpoint,
+      {
+        ...state,
+        brand: config.slug,
+        ...(invite?.token ? { inviteToken: invite.token } : {}),
+      },
+      { idempotencyKey, fallbackErrorMessage: 'Application failed. Please try again.' },
+    );
+    if (!result.ok) {
+      // Covers both a non-2xx response and a thrown fetch. The apply
+      // BFF is live, and this payload carries owner SSN-4 + DOB — if
+      // the POST never reached it there is nothing server-side to
+      // recover, so routing to the "submitted" page (the old
+      // "dev-friendly fallback") would have ghosted a KYB-grade
+      // application. Surface the failure and keep the form intact so
+      // the user can retry.
+      setSubmitError(result.message);
+      setSubmitting(false);
+      return;
     }
+    router.push(`/onboarding/submitted?brand=${config.slug}`);
   };
 
   return (

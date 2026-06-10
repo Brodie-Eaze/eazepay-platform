@@ -31,6 +31,7 @@ import { ArrowRightIcon, CheckIcon, BoltIcon } from '@eazepay/ui/web';
 import { type OnboardingState, type StepKey, EMPTY_STATE } from './state';
 import { BRAND_THEME, type BrandSlug, type BrandTheme } from '../../lib/brand-theme';
 import { validateStep, type StepErrors } from '../../lib/onboarding-validation';
+import { newIdempotencyKey, postWizardSubmission } from '../../lib/wizard-submit';
 import StepIndustry from './step-industry';
 import StepBusinessInfo from './step-business-info';
 import StepBusinessDetails from './step-business-details';
@@ -147,6 +148,12 @@ export default function OnboardingWizard({ brand }: OnboardingWizardProps): JSX.
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [errors, setErrors] = useState<StepErrors>({});
 
+  /** One key per wizard mount, stable across retries — if a submit's
+   *  response is lost in transit but the request actually landed, the
+   *  retry carries the same key and the server dedupes instead of
+   *  creating a second partner (see `lib/partner-id.ts`). */
+  const idempotencyKey = useMemo(() => newIdempotencyKey(), []);
+
   const stepKey: StepKey = stepOrder[stepIdx]!;
 
   const validateCurrent = (): boolean => {
@@ -171,26 +178,23 @@ export default function OnboardingWizard({ brand }: OnboardingWizardProps): JSX.
     if (!validateCurrent()) return;
     setSubmitting(true);
     setSubmitError(null);
-    try {
-      const res = await fetch('/api/onboarding/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state),
-        credentials: 'include',
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setSubmitError(body?.detail ?? 'Onboarding submission failed. Please try again.');
-        setSubmitting(false);
-        return;
-      }
-      router.push('/welcome/submitted');
-    } catch {
-      // BFF transient — route to the "received" state so the wizard
-      // doesn't dead-end mid-submit. The route handler is the source
-      // of truth for whether the partner was actually created.
-      router.push('/welcome/submitted');
+    const result = await postWizardSubmission('/api/onboarding/submit', state, {
+      idempotencyKey,
+      fallbackErrorMessage: 'Onboarding submission failed. Please try again.',
+    });
+    if (!result.ok) {
+      // Covers both a non-2xx response and a thrown fetch. A thrown
+      // fetch means the request likely never reached the route handler
+      // — no partner row, no session, no welcome email — so routing to
+      // /welcome/submitted (the old behaviour) would have told the
+      // user "received" about an application that doesn't exist. Stay
+      // on the review step with their state intact and let them retry;
+      // the idempotency key keeps that retry from double-creating.
+      setSubmitError(result.message);
+      setSubmitting(false);
+      return;
     }
+    router.push('/welcome/submitted');
   };
 
   const Step = STEP_COMPONENT[stepKey];

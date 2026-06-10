@@ -16,7 +16,10 @@
  *      message — there's no `direct` brand in the partners enum.
  *   3. Map industry → brand (medical→medpay, trades→tradepay,
  *      coaching→coachpay).
- *   4. Mint a partner-id from the legal name slug + a timestamp suffix.
+ *   4. Mint a partner-id from the legal name slug + a suffix derived
+ *      from the client's X-Idempotency-Key (deterministic, so retries
+ *      dedupe) or random when no well-formed key is sent. See
+ *      lib/partner-id.ts.
  *   5. INSERT into the partners table.
  *   6. Mint a signed account-session cookie so the user lands logged in.
  *   7. Send a welcome email via Resend (when wired) — silently logged
@@ -34,10 +37,15 @@
  *   • Persist beneficial-owner records. Same reason — owner SSN-4 +
  *     DOB are PII and need the vault.
  *   • Run KYB. The Middesk integration is in the next sprint.
- *   • Real idempotency. A double-submit creates two partner rows.
- *     The user-visible mitigation is the wizard's `submitting` flag
- *     that disables the button between click and response; the
- *     server-side mitigation is a future ADR-0015 idempotency key.
+ *   • Real idempotency. The wizard sends an `X-Idempotency-Key` (one
+ *     per mount), and the partner-id suffix is derived from it (see
+ *     `lib/partner-id.ts`), so a RETRY of the same submission mints
+ *     the same id and the insert's `.onConflictDoNothing` dedupes it.
+ *     That covers the lost-response/retry case; it is still keyed on
+ *     the legal-name slug, doesn't replay the original response, and
+ *     a keyless double-submit still creates two rows (mitigated by
+ *     the wizard's `submitting` flag). Full idempotency is the future
+ *     ADR-0015 key column + stored-response replay.
  *
  * Failure modes
  * -------------
@@ -56,6 +64,7 @@ import { eq } from 'drizzle-orm';
 import { getDb, hasDb } from '../../../../lib/db';
 import { partners } from '../../../../lib/db/schema';
 import { signAccountSession, ACCOUNT_COOKIE } from '../../../../lib/account-cookie';
+import { mintPartnerId } from '../../../../lib/partner-id';
 import { safeLog } from '../../../../lib/safe-log';
 
 export const runtime = 'nodejs';
@@ -112,24 +121,6 @@ const INDUSTRY_TO_BRAND = {
 } as const;
 
 type Brand = (typeof INDUSTRY_TO_BRAND)[keyof typeof INDUSTRY_TO_BRAND];
-
-/**
- * Mint a partner-id from the legal name + timestamp. Slug + suffix
- * gives a human-readable identifier (`p_brodie-dental_abc123`) that's
- * still unique even if two practices share a name.
- *
- * Length-capped at 64 chars to fit the partner_id column comfortably
- * and survive any future TEXT → VARCHAR migration.
- */
-function mintPartnerId(legalName: string): string {
-  const slug = legalName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-  const suffix = Math.random().toString(36).slice(2, 8);
-  return `p_${slug}_${suffix}`.slice(0, 64);
-}
 
 /**
  * Render an RFC-7807 Problem-Details response. Centralised so every
@@ -198,7 +189,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   const brand: Brand = INDUSTRY_TO_BRAND[data.industry];
-  const partnerId = mintPartnerId(data.legalName);
+
+  // The wizard sends one X-Idempotency-Key per mount; deriving the
+  // partner-id suffix from it makes a client RETRY (same key, same
+  // legal name) mint the same id, which the insert's onConflictDoNothing
+  // below turns into a no-op instead of a second partner row. A missing
+  // or malformed key falls back to a random suffix — today's behaviour.
+  const idempotencyKey = req.headers.get('x-idempotency-key');
+  const partnerId = mintPartnerId(data.legalName, idempotencyKey);
   const primaryEmail = data.owners[0]?.email ?? '';
 
   // Insert the partner row. We log + drop the bank-account + owner
