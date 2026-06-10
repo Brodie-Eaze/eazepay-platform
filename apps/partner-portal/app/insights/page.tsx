@@ -278,8 +278,10 @@ export default function InsightsPage() {
         </div>
       </section>
 
-      {/* Row 1 — funnel + decline insight */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      {/* Row 1 — funnel + decline insight. items-start so the shorter
+          funnel panel sizes to its own content instead of stretching to
+          match the taller decline panel (kills the big white gap). */}
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
         <Panel>
           <PanelHeader
             title="Pipeline funnel"
@@ -309,9 +311,11 @@ export default function InsightsPage() {
                       <p className="text-[10px] text-soft truncate">{s.sub}</p>
                     </div>
                     <div className="relative h-5 overflow-hidden rounded bg-line2">
+                      {/* same softer A&E light blue (#93C5FD) as the decline
+                          bars — consistent across the Insights page per Brodie. */}
                       <div
-                        className="absolute inset-y-0 left-0 rounded bg-blue-500"
-                        style={{ width: `${Math.max(widthPct, 2)}%` }}
+                        className="absolute inset-y-0 left-0 rounded"
+                        style={{ width: `${Math.max(widthPct, 2)}%`, background: '#93C5FD' }}
                       />
                     </div>
                     <p className="numeric text-right text-[12px] text-ink2">
