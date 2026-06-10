@@ -159,20 +159,6 @@ const masterGroups: NavGroup[] = [
     ],
   },
   {
-    label: 'Services',
-    items: [
-      { href: '/eaze-affiliate', label: 'EAZE Affiliate', icon: <SparkIcon /> },
-      { href: '/marketing-consult', label: 'Marketing Consult', icon: <BoltIcon /> },
-      { href: '/sales-recruitment', label: 'Sales Recruitment', icon: <UsersIcon /> },
-      { href: '/marketplace', label: 'Marketplace', icon: <StoreIcon /> },
-      {
-        href: 'https://amalafoundation.org/',
-        label: 'AMALA Foundation',
-        icon: <ArrowRightIcon size={14} />,
-      },
-    ],
-  },
-  {
     label: 'Developer',
     items: [
       { href: '/docs', label: 'Documentation', icon: <DocIcon /> },
