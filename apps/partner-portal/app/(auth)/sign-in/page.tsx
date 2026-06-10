@@ -38,12 +38,6 @@ interface RolePreset {
   label: string;
   sub: string;
 }
-const ROLES: RolePreset[] = [
-  { code: 'admin', label: 'Admin', sub: 'Full access · users · audit · pricing' },
-  { code: 'operator', label: 'Operator', sub: 'Read PII · onboard partners · approve' },
-  { code: 'viewer', label: 'Viewer', sub: 'Read-only · masked PII' },
-  { code: 'investor', label: 'Investor', sub: 'Aggregated views only' },
-];
 
 interface BrandPreset {
   code: 'master' | 'medpay' | 'tradepay' | 'coachpay';
@@ -141,7 +135,6 @@ export default function SignInPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [hasMfa, setHasMfa] = useState(false);
-  const [activeRole, setActiveRole] = useState<RolePreset['code']>('admin');
   // Brand selection drives the partner-portal account sign-in flow
   // (POST /api/account/sign-in). Default 'none' = no brand picked →
   // sign-in falls through to the apps/api login. When a brand IS
@@ -255,19 +248,6 @@ export default function SignInPage() {
     void signIn();
   };
 
-  const onPickRole = async (code: RolePreset['code']) => {
-    setActiveRole(code);
-    setSubmitting(true);
-    const ok = await startDemo(code);
-    setSubmitting(false);
-    if (ok) {
-      router.push('/');
-      router.refresh();
-    } else {
-      setError('Demo workspace is unavailable right now.');
-    }
-  };
-
   const onPickBrand = async (code: BrandPreset['code']) => {
     setSubmitting(true);
     // Master Account routes to the operating-system root `/`;
@@ -311,11 +291,21 @@ export default function SignInPage() {
           </p>
         </div>
 
-        {/* Footer stats */}
-        <div className="grid grid-cols-3 gap-8 max-w-md">
-          <Stat n="600" label="applications" />
-          <Stat n="$24k" label="largest funded deal" />
-          <Stat n="100%" label="audit coverage" />
+        {/* Footer — honest trust signals, not fabricated metrics */}
+        <div className="flex flex-wrap gap-2 max-w-md">
+          {[
+            'FCRA-compliant soft pulls',
+            'Signed-webhook ledger',
+            'Append-only audit chain',
+            'SOC 2 in progress',
+          ].map((t) => (
+            <span
+              key={t}
+              className="inline-flex items-center rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-white/70"
+            >
+              {t}
+            </span>
+          ))}
         </div>
       </aside>
 
@@ -497,59 +487,17 @@ export default function SignInPage() {
           {/* Divider */}
           <div className="border-t border-border my-6" />
 
-          {/* ── Role quick switch ── */}
-          <div className="flex items-center justify-between mb-2.5">
+          {/* ── Demo workspaces — one section: pick where to enter ── */}
+          <div className="mb-2.5">
             <span className="text-[10px] uppercase tracking-[0.2em] font-semibold text-fg-secondary">
-              Role · Demo
+              Explore the demo
             </span>
-            <span className="text-[10px] text-fg-muted">password preserved</span>
+            <p className="text-[11px] text-fg-muted mt-0.5">
+              Pick a workspace — the master operating system, or a single vertical&apos;s portal.
+            </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Demo role">
-            {ROLES.map((r) => {
-              const active = activeRole === r.code;
-              return (
-                <button
-                  key={r.code}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  aria-label={`${r.label} demo — ${r.sub}`}
-                  onClick={() => onPickRole(r.code)}
-                  disabled={submitting}
-                  className={
-                    'text-left rounded-lg border px-3 py-2.5 transition-all disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:ring-offset-2 ' +
-                    (active
-                      ? 'bg-[#0d1530] border-[#0d1530] text-white shadow-sm'
-                      : 'bg-bg-elevated border-border text-fg hover:border-border-strong')
-                  }
-                >
-                  <div
-                    className={'text-[12px] font-semibold ' + (active ? 'text-white' : 'text-fg')}
-                  >
-                    {r.label}
-                  </div>
-                  <div
-                    className={
-                      'text-[10px] mt-0.5 truncate ' + (active ? 'text-white/60' : 'text-fg-muted')
-                    }
-                  >
-                    {r.sub}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* ── Brand portal quick switch ── */}
-          <div className="flex items-center justify-between mb-2.5 mt-5">
-            <span className="text-[10px] uppercase tracking-[0.2em] font-semibold text-fg-secondary">
-              Workspace · Demo
-            </span>
-            <span className="text-[10px] text-fg-muted">single-vertical or master</span>
-          </div>
-
-          {/* Master Account — full-width emphasis tile */}
+          {/* Master Account — the operating system */}
           {(() => {
             const master = BRANDS.find((b) => b.code === 'master')!;
             const Icon = master.icon;
@@ -559,18 +507,18 @@ export default function SignInPage() {
                 onClick={() => onPickBrand('master')}
                 disabled={submitting}
                 aria-label={`Open ${master.label} demo — ${master.sub}`}
-                className="w-full text-left rounded-lg border border-[#0d1530] bg-[#0d1530] text-white px-3 py-2.5 hover:opacity-95 hover:shadow-sm transition-all disabled:opacity-50 mb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0d1530]"
+                className="w-full text-left rounded-lg border border-ink bg-ink text-white px-3 py-3 hover:opacity-95 transition-all disabled:opacity-50 mb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink"
               >
                 <span className="inline-flex size-6 rounded-md items-center justify-center mb-1.5 bg-white/10 text-white">
                   <Icon size={13} />
                 </span>
-                <div className="text-[11px] font-semibold leading-tight">{master.label}</div>
+                <div className="text-[12px] font-semibold leading-tight">{master.label}</div>
                 <div className="text-[10px] mt-0.5 text-white/65 leading-tight">{master.sub}</div>
               </button>
             );
           })()}
 
-          {/* 3 brand portals — single-vertical demo views */}
+          {/* 3 brand portals — single-vertical demo views (palette-clean) */}
           <div className="grid grid-cols-3 gap-2">
             {BRANDS.filter((b) => b.code !== 'master').map((b) => {
               const Icon = b.icon;
@@ -581,12 +529,9 @@ export default function SignInPage() {
                   onClick={() => onPickBrand(b.code)}
                   disabled={submitting}
                   aria-label={`Open ${b.label} demo — ${b.sub}`}
-                  className="text-left rounded-lg border border-border bg-bg-elevated px-2.5 py-2.5 hover:border-border-strong hover:shadow-sm transition-all disabled:opacity-50 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:ring-offset-2"
+                  className="text-left rounded-lg border border-border bg-bg-elevated px-2.5 py-2.5 hover:border-border-strong transition-all disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus focus-visible:ring-offset-2"
                 >
-                  <span
-                    className="inline-flex size-6 rounded-md items-center justify-center mb-1.5"
-                    style={{ background: `${b.accent}1a`, color: b.accent }}
-                  >
+                  <span className="inline-flex size-6 rounded-md items-center justify-center mb-1.5 bg-bg-muted text-fg-secondary">
                     <Icon size={13} />
                   </span>
                   <div className="text-[11px] font-semibold text-fg leading-tight">{b.label}</div>
@@ -598,15 +543,6 @@ export default function SignInPage() {
         </div>
       </section>
     </main>
-  );
-}
-
-function Stat({ n, label }: { n: string; label: string }) {
-  return (
-    <div>
-      <div className="text-[26px] font-semibold leading-none tracking-tight text-white">{n}</div>
-      <div className="text-[10px] mt-1.5 text-white/55">{label}</div>
-    </div>
   );
 }
 
