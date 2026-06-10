@@ -7,17 +7,8 @@ import {
   readSubmittedAppsForPartner,
   type SubmittedApp,
 } from '../../../lib/submitted-applications';
-import {
-  PageBody,
-  Card,
-  CardBody,
-  DocIcon,
-  DollarIcon,
-  CheckIcon,
-  XIcon,
-  InfoIcon,
-  ChevronDownIcon,
-} from '@eazepay/ui/web';
+import { PageBody, ChevronDownIcon } from '@eazepay/ui/web';
+import { Panel, PanelHeader, PanelBody, KpiTile } from '../../../components/ae-panel';
 
 /**
  * Partner Account — direct port of Lovable's "click a partner from
@@ -27,10 +18,12 @@ import {
  *   PARTNER ACCOUNT eyebrow
  *   Partner name h1 · email · phone · industry
  *
- *   Status filter pills (icons + label):
- *     [All] · [Funded] · [Approved] · [Declined] · [Submitted]
+ *   Status filter pills (text-only segmented, counts inline):
+ *     [All · N] · [Funded · N] · [Approved · N] · [Declined · N] · [Submitted · N]
  *
- *   6 KPI cards: TOTAL APPS · FUNDED · APPROVED · DECLINED · SUBMITTED · FUNDED VOL.
+ *   3 KPI tiles (A&E KpiTile, no icons): TOTAL APPS · FUNDED · FUNDED VOL.
+ *   — the per-status counts live on the filter pills, so dedicated
+ *   APPROVED/DECLINED/SUBMITTED tiles would be pure duplication.
  *
  *   "Finance Applications (N)" table:
  *     ID · CLIENT · PRODUCT · AMOUNT · STATUS · DATE
@@ -42,13 +35,7 @@ import {
  */
 
 type Status = 'All' | 'Funded' | 'Approved' | 'Declined' | 'Submitted';
-const STATUSES: Array<{ label: Status; icon: React.ReactNode }> = [
-  { label: 'All', icon: <DocIcon size={12} /> },
-  { label: 'Funded', icon: <DollarIcon size={12} /> },
-  { label: 'Approved', icon: <CheckIcon size={12} /> },
-  { label: 'Declined', icon: <XIcon size={12} /> },
-  { label: 'Submitted', icon: <InfoIcon size={12} /> },
-];
+const STATUSES: Status[] = ['All', 'Funded', 'Approved', 'Declined', 'Submitted'];
 
 interface AppRow {
   id: string;
@@ -366,12 +353,22 @@ const PARTNERS: Record<string, PartnerInfo> = {
   },
 };
 
+/* A&E status pills — navy anchor for Funded, accent-soft for Approved,
+ * muted greys otherwise. No dots, no value-semantic colour. */
+const PILL_BASE =
+  'inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight';
 const STATUS_PILL: Record<Exclude<Status, 'All'>, string> = {
-  Funded: 'bg-bg-inverse text-white before:bg-white',
-  Approved: 'bg-bg-muted text-fg border border-border before:bg-fg',
-  Declined: 'bg-bg-muted text-fg-muted border border-border before:bg-fg-muted',
-  Submitted: 'bg-bg-muted text-fg-secondary border border-border before:bg-fg-secondary',
+  Funded: `${PILL_BASE} bg-ink text-white`,
+  Approved: `${PILL_BASE} bg-blue-100 text-ink`,
+  Declined: `${PILL_BASE} bg-line text-ink2`,
+  Submitted: `${PILL_BASE} bg-line2 text-muted`,
 };
+
+/* Table grid — explicit column tracks + gap so columns can never collide
+ * (the old grid-cols-12 with no gap rendered "AMOUNTSTATUS"). Chevron
+ * gets its own narrow end track. */
+const APPS_GRID =
+  'grid grid-cols-[110px_minmax(150px,1fr)_90px_110px_110px_90px_28px] gap-x-4 items-center';
 
 const PAGE_SIZE = 10;
 const fmt = (n: number) => `$${n.toLocaleString('en-US')}`;
@@ -522,145 +519,180 @@ export default function PartnerAccountPage() {
       </p>
 
       <PageBody>
-        <div className="flex flex-wrap gap-2 mb-5">
-          {STATUSES.map(({ label, icon }) => {
+        {/* Status filter — text-only segmented controls, counts inline. */}
+        <div
+          className="flex flex-wrap gap-1.5 mb-5"
+          role="group"
+          aria-label="Filter applications by status"
+        >
+          {STATUSES.map((label) => {
             const active = filter === label;
+            const count =
+              label === 'All'
+                ? totals.total
+                : totals[label.toLowerCase() as 'funded' | 'approved' | 'declined' | 'submitted'];
             return (
               <button
                 key={label}
+                type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setFilter(label);
                   setPage(1);
                 }}
                 className={
-                  'h-9 inline-flex items-center gap-1.5 px-3 rounded-full text-[12px] font-semibold transition-all border ' +
+                  'h-8 inline-flex items-center px-3 rounded-md text-[12px] font-medium tracking-tight border transition-colors duration-[120ms] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ' +
                   (active
-                    ? 'bg-[#0d1530] text-white border-[#0d1530]'
-                    : 'bg-bg-elevated text-fg-secondary border-border hover:border-border-strong')
+                    ? 'bg-ink text-white border-ink'
+                    : 'bg-surface text-ink2 border-line hover:bg-paper hover:text-ink')
                 }
               >
-                {icon}
                 {label}
+                <span
+                  className={`numeric ml-1.5 text-[11px] ${active ? 'text-white/60' : 'text-soft'}`}
+                >
+                  · {count}
+                </span>
               </button>
             );
           })}
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
-          <Kpi label="Total Apps" value={String(totals.total)} icon={<DocIcon size={12} />} />
-          <Kpi label="Funded" value={String(totals.funded)} icon={<DollarIcon size={12} />} />
-          <Kpi label="Approved" value={String(totals.approved)} icon={<CheckIcon size={12} />} />
-          <Kpi label="Declined" value={String(totals.declined)} icon={<XIcon size={12} />} />
-          <Kpi label="Submitted" value={String(totals.submitted)} icon={<InfoIcon size={12} />} />
-          <Kpi
-            label="Funded Vol."
-            value={`$${Math.round(totals.fundedVol / 1000)}K`}
-            icon={<DollarIcon size={12} />}
+        {/* KPI strip — A&E tiles: eyebrow → big navy number → muted hint.
+         * Per-status counts already live on the pills above. */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-5">
+          <KpiTile label="Total apps" value={String(totals.total)} hint="all statuses" />
+          <KpiTile
+            label="Funded"
+            value={String(totals.funded)}
+            hint={
+              totals.total > 0
+                ? `${Math.round((totals.funded / totals.total) * 100)}% of book`
+                : 'no applications yet'
+            }
+          />
+          <KpiTile
+            label="Funded vol."
+            value={fmt(totals.fundedVol)}
+            hint="sum of funded principal"
           />
         </div>
 
-        <Card>
-          <CardBody className="p-0">
-            <div className="px-5 py-3 border-b border-border">
-              <h2 className="text-[14px] font-semibold text-fg">
-                Finance Applications ({filtered.length})
-              </h2>
-            </div>
-            <div className="grid grid-cols-12 px-5 py-3 text-[10px] uppercase tracking-wider font-semibold text-fg-muted border-b border-border bg-bg-muted/40">
-              <span className="col-span-2">ID</span>
-              <span className="col-span-3">Client</span>
-              <span className="col-span-2">Product</span>
-              <span className="col-span-2 text-right">Amount</span>
-              <span className="col-span-2">Status</span>
-              <span className="col-span-1 text-right">Date</span>
-            </div>
-            <ul className="divide-y divide-border">
-              {slice.map((a) => {
-                const open = openRow === a.id;
-                return (
-                  <li key={a.id}>
+        <Panel>
+          <PanelHeader
+            title="Finance applications"
+            description={`${filtered.length} ${filter === 'All' ? 'total' : filter.toLowerCase()} · click a row for full detail`}
+            action={
+              <span className="numeric text-[11px] text-soft">{filtered.length} shown</span>
+            }
+          />
+          <PanelBody padded={false}>
+            <div
+              className="overflow-x-auto"
+              role="region"
+              aria-label="Finance applications"
+              tabIndex={0}
+            >
+              <div className="min-w-[760px]">
+                <div
+                  className={`${APPS_GRID} px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2`}
+                >
+                  <span>ID</span>
+                  <span>Client</span>
+                  <span>Product</span>
+                  <span className="text-right">Amount</span>
+                  <span>Status</span>
+                  <span className="text-right">Date</span>
+                  <span aria-hidden />
+                </div>
+                {slice.length === 0 ? (
+                  <p className="px-5 py-10 text-center text-[13px] text-muted" role="status">
+                    No {filter === 'All' ? '' : filter.toLowerCase() + ' '}applications.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-line2">
+                    {slice.map((a) => {
+                      const open = openRow === a.id;
+                      return (
+                        <li key={a.id}>
+                          <button
+                            type="button"
+                            onClick={() => setOpenRow(open ? null : a.id)}
+                            aria-expanded={open}
+                            className={`w-full ${APPS_GRID} px-5 py-3 text-left transition-colors hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus`}
+                          >
+                            <span className="font-mono text-[12px] text-muted truncate">
+                              {a.id}
+                            </span>
+                            <span className="text-[13px] font-semibold text-ink truncate">
+                              {a.client}
+                            </span>
+                            <span className="text-[12px] text-ink2">{a.product}</span>
+                            <span className="numeric text-right text-[13px] font-bold tracking-tight text-ink">
+                              {fmt(a.amount)}
+                            </span>
+                            <span>
+                              <span className={STATUS_PILL[a.status]}>{a.status}</span>
+                            </span>
+                            <span className="numeric text-right text-[11px] text-muted">
+                              {a.date}
+                            </span>
+                            <span className="flex justify-end text-soft">
+                              <ChevronDownIcon
+                                size={12}
+                                className={'transition-transform ' + (open ? 'rotate-180' : '')}
+                                aria-hidden
+                              />
+                            </span>
+                          </button>
+                          {open && (
+                            <div className="px-5 pb-5 pt-3 grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 bg-paper/60 border-t border-line2">
+                              <Field k="Client Name" v={a.client} />
+                              <Field k="Loan Amount" v={fmt(a.amount)} />
+                              <Field k="Loan Term" v={a.detail.loanTerm} />
+                              <Field k="Interest Rate" v={a.detail.interestRate} />
+                              <Field k="Credit Score" v={String(a.detail.creditScore)} />
+                              <Field k="Purpose" v={a.detail.purpose} />
+                              <Field k="Product" v={a.product} />
+                              <Field k="Date Submitted" v={a.detail.dateSubmitted} />
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {/* Footer — quiet pager, matches the partner-list table close. */}
+                <div className="flex items-center justify-between px-5 py-3 border-t border-line2">
+                  <p className="numeric text-[12px] text-muted">
+                    Showing {filtered.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1}–
+                    {Math.min(filtered.length, page * PAGE_SIZE)} of {filtered.length}
+                  </p>
+                  <div className="flex gap-1">
                     <button
                       type="button"
-                      onClick={() => setOpenRow(open ? null : a.id)}
-                      className="w-full grid grid-cols-12 px-5 py-3 items-center text-[13px] text-left hover:bg-bg-muted/40"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => p - 1)}
+                      className="h-7 px-2.5 text-[12px] rounded-md text-muted transition-colors duration-[120ms] ease-out hover:bg-paper hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
                     >
-                      <span className="col-span-2 font-mono text-fg-secondary">{a.id}</span>
-                      <span className="col-span-3 font-medium text-fg truncate">{a.client}</span>
-                      <span className="col-span-2 text-fg-secondary text-[12px]">{a.product}</span>
-                      <span className="col-span-2 text-right font-semibold text-fg tabular-nums">
-                        {fmt(a.amount)}
-                      </span>
-                      <span className="col-span-2">
-                        <span
-                          className={
-                            'text-[10px] px-2 py-0.5 rounded-full font-medium ' +
-                            STATUS_PILL[a.status]
-                          }
-                        >
-                          {a.status}
-                        </span>
-                      </span>
-                      <span className="col-span-1 text-right text-[11px] text-fg-muted flex items-center justify-end gap-1">
-                        {a.date}
-                        <ChevronDownIcon
-                          size={12}
-                          className={'transition-transform ' + (open ? 'rotate-180' : '')}
-                        />
-                      </span>
+                      Prev
                     </button>
-                    {open && (
-                      <div className="px-5 pb-5 pt-2 grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 bg-bg-muted/30 border-t border-border">
-                        <Field k="Client Name" v={a.client} />
-                        <Field k="Loan Amount" v={fmt(a.amount)} />
-                        <Field k="Loan Term" v={a.detail.loanTerm} />
-                        <Field k="Interest Rate" v={a.detail.interestRate} />
-                        <Field k="Credit Score" v={String(a.detail.creditScore)} />
-                        <Field k="Purpose" v={a.detail.purpose} />
-                        <Field k="Product" v={a.product} />
-                        <Field k="Date Submitted" v={a.detail.dateSubmitted} />
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-
-            <div className="flex items-center justify-between px-5 py-3 border-t border-border">
-              <p className="text-[11px] text-fg-muted">
-                Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(filtered.length, page * PAGE_SIZE)}{' '}
-                of {filtered.length}
-              </p>
-              <div className="flex gap-1">
-                <button
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => p - 1)}
-                  className="px-3 py-1 text-[12px] rounded-md border border-border hover:bg-bg-muted disabled:opacity-40"
-                >
-                  Prev
-                </button>
-                <button
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                  className="px-3 py-1 text-[12px] rounded-md border border-border hover:bg-bg-muted disabled:opacity-40"
-                >
-                  Next
-                </button>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="h-7 px-2.5 text-[12px] rounded-md text-muted transition-colors duration-[120ms] ease-out hover:bg-paper hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </CardBody>
-        </Card>
+          </PanelBody>
+        </Panel>
       </PageBody>
-    </div>
-  );
-}
-
-function Kpi({ label, value, icon }: { label: string; value: string; icon: React.ReactNode }) {
-  return (
-    <div className="rounded-xl border border-border bg-bg-elevated px-4 py-3">
-      <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-muted flex items-center gap-1.5">
-        {icon} {label}
-      </p>
-      <p className="mt-1.5 text-[20px] font-bold tracking-tight text-fg leading-none">{value}</p>
     </div>
   );
 }
@@ -668,8 +700,8 @@ function Kpi({ label, value, icon }: { label: string; value: string; icon: React
 function Field({ k, v }: { k: string; v: string }) {
   return (
     <div>
-      <dt className="text-[10px] uppercase tracking-wider font-semibold text-fg-muted">{k}</dt>
-      <dd className="text-[13px] text-fg mt-0.5">{v || '—'}</dd>
+      <dt className="eyebrow">{k}</dt>
+      <dd className="text-[13px] text-ink mt-0.5">{v || '—'}</dd>
     </div>
   );
 }

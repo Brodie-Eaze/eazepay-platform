@@ -871,10 +871,12 @@ function ProfileField({
 /*  Tab: Users & Roles                                                      */
 /* ----------------------------------------------------------------------- */
 
-/** A&E table chrome — shared by every grid-table in the tabs below. */
+/** A&E table chrome — shared by every grid-table in the tabs below.
+ * gap-x-3 keeps adjacent columns from ever colliding (right-aligned
+ * Amount used to butt straight into Status with zero separation). */
 const TBL_HEAD =
-  'grid grid-cols-12 px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2';
-const TBL_ROW = 'grid grid-cols-12 items-center px-5 py-3 text-[12px] hover:bg-paper/70';
+  'grid grid-cols-12 gap-x-3 px-5 py-3 text-[11px] uppercase tracking-[0.08em] font-medium text-muted border-b border-line2';
+const TBL_ROW = 'grid grid-cols-12 gap-x-3 items-center px-5 py-3 text-[12px] hover:bg-paper';
 
 function UsersTab({
   partnerId,
@@ -928,16 +930,16 @@ function UsersTab({
           <div className="overflow-x-auto" role="region" aria-label="Team members" tabIndex={0}>
             <div className="min-w-[640px]">
               <div className={TBL_HEAD}>
-                <span className="col-span-4">Name</span>
+                <span className="col-span-3">Name</span>
                 <span className="col-span-4">Email</span>
                 <span className="col-span-2">Role</span>
-                <span className="col-span-1">Last login</span>
+                <span className="col-span-2">Last login</span>
                 <span className="col-span-1 text-right">Actions</span>
               </div>
               <ul className="divide-y divide-line2" aria-label={`${users.length} team members`}>
                 {users.map((u) => (
                   <li key={u.id} className={TBL_ROW}>
-                    <div className="col-span-4 font-medium text-ink">{u.name}</div>
+                    <div className="col-span-3 font-medium text-ink truncate">{u.name}</div>
                     <div className="col-span-4 text-ink2 truncate">{u.email}</div>
                     <div className="col-span-2">
                       {u.role === 'Owner' ? (
@@ -956,7 +958,7 @@ function UsersTab({
                         </select>
                       )}
                     </div>
-                    <div className="col-span-1 numeric text-[11px] text-muted">
+                    <div className="col-span-2 numeric text-[11px] text-muted">
                       {formatRelative(u.lastLoginAt)}
                     </div>
                     <div className="col-span-1 text-right">
@@ -1128,25 +1130,25 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
           aria-label="Recent applications"
           tabIndex={0}
         >
-          <div className="min-w-[640px]">
+          <div className="min-w-[680px]">
             <div className={TBL_HEAD}>
-              <span className="col-span-3">ID</span>
-              <span className="col-span-3">Customer</span>
+              <span className="col-span-2">ID</span>
+              <span className="col-span-2">Customer</span>
               <span className="col-span-2">Product</span>
               <span className="col-span-2 text-right">Amount</span>
-              <span className="col-span-1">Status</span>
-              <span className="col-span-1 text-right">Date</span>
+              <span className="col-span-2">Status</span>
+              <span className="col-span-2 text-right">Date</span>
             </div>
             <ul className="divide-y divide-line2" aria-label={`${apps.length} applications`}>
               {apps.map((a) => (
                 <li key={a.id} className={TBL_ROW}>
-                  <div className="col-span-3 font-mono text-muted">{a.id}</div>
-                  <div className="col-span-3 font-medium text-ink">{a.customer}</div>
+                  <div className="col-span-2 font-mono text-muted truncate">{a.id}</div>
+                  <div className="col-span-2 font-medium text-ink truncate">{a.customer}</div>
                   <div className="col-span-2 text-ink2 font-mono text-[11px]">{a.product}</div>
                   <div className="col-span-2 text-right font-semibold numeric text-ink">
                     <Money cents={a.amount} noFractions />
                   </div>
-                  <div className="col-span-1">
+                  <div className="col-span-2">
                     <StatusPill
                       tone={
                         a.status === 'funded'
@@ -1161,7 +1163,7 @@ function ApplicationsTab({ partnerId, partnerName }: { partnerId: string; partne
                       {a.status}
                     </StatusPill>
                   </div>
-                  <div className="col-span-1 text-right numeric text-[11px] text-muted">
+                  <div className="col-span-2 text-right numeric text-[11px] text-muted">
                     {a.date}
                   </div>
                 </li>

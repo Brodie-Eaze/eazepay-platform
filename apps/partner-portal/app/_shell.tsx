@@ -555,16 +555,19 @@ function AeNavGroup({ group, activePath }: { group: NavGroup; activePath: string
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-[13px] tracking-tight transition ${
+                className={`group flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-[13px] tracking-tight no-underline transition-all duration-[120ms] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${
                   active
                     ? 'bg-ink text-white font-medium shadow-sm'
-                    : 'text-ink2 font-normal hover:bg-paper'
+                    : /* Hover = quiet pill lift: paper fill + hairline ring +
+                       * ink text + 1px rise. Same geometry as the active navy
+                       * pill, none of its weight. No underlines. */
+                      'text-ink2 font-normal hover:bg-paper hover:text-ink hover:ring-1 hover:ring-inset hover:ring-line hover:-translate-y-px'
                 }`}
               >
                 <span className="flex items-center gap-3 min-w-0">
                   {item.icon && (
                     <span
-                      className={`w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 ${active ? 'text-white' : 'text-soft'}`}
+                      className={`w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 transition-colors duration-[120ms] ease-out ${active ? 'text-white' : 'text-soft group-hover:text-muted'}`}
                       aria-hidden
                     >
                       {item.icon}
@@ -775,7 +778,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => signOutAndRedirect(router.push)}
-              className="hidden sm:inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-line2 text-ink2 transition hover:bg-paper hover:border-blue-500"
+              className="hidden sm:inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-line2 text-ink2 transition-colors duration-[120ms] ease-out hover:bg-paper hover:border-line hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
             >
               Sign out
             </button>
