@@ -11,7 +11,7 @@ The single source of truth for the platform's domain primitives. Anything that c
 
 ## Used by
 
-Every package in the workspace. Most directly: `apps/api`, `apps/partner-portal`, `apps/consumer-web`, `apps/merchant-dashboard`, `apps/admin-console`, `apps/consumer-mobile`, `apps/workers`, `apps/webhooks`, every `services/*`, and `libs/api-client`.
+Every package in the workspace. Most directly: `apps/api`, `apps/partner-portal`, `apps/consumer-web`, `apps/merchant-dashboard`, `apps/admin-console`, `apps/consumer-mobile`, `apps/ez-check`, `apps/webhooks`, every `services/*`, and `libs/api-client`.
 
 ## Notes
 

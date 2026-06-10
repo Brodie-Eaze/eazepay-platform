@@ -61,8 +61,8 @@ pnpm --filter @eazepay/consumer-mobile start
 9. Wait ~2s, `GET /v1/applications/:id/offers` — should return the
    ranked offer list.
 10. `POST /v1/applications/:id/offers/:offerId/accept` — mock e-sign
-    auto-signs; the disbursement cron in `apps/workers` runs the
-    money out within a minute.
+    auto-signs; the disbursement cron (BullMQ workers in `services/webhook`,
+    running inside `apps/api`) runs the money out within a minute.
 11. `GET /v1/loans/:loanId/repayments` — schedule should populate.
 
 ## Tests

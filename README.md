@@ -3,9 +3,9 @@
 > Multi-vertical embedded financing marketplace. Three consumer-facing brand verticals (MedPay, TradePay, CoachPay) routed through a 52-lender parallel waterfall with a 7-agent decisioning layer. Bank-partner originated, FCRA / ECOA / TILA / Reg B + E compliant. US jurisdiction.
 
 **Production:** https://eazepay-platform-production.up.railway.app
-**Status:** Built. `partner-portal` is live on Railway. Backend is 13 modular-monolith services composed into `apps/api`. Mobile + secondary web apps are scaffolded and run locally.
+**Status (per surface):** `partner-portal` is **Live** (deployed on Railway). The backend (`apps/api`, 16 modular-monolith services) is **Built-local** — it runs locally but is not yet deployed/wired to the live frontend. Mobile + secondary web apps (`consumer-web`, `merchant-dashboard`, `admin-console`, `consumer-mobile`, `ez-check`, `webhooks`) are **Built-local**. The AWS/ECS target topology is **Designed** (Terraform composed, not applied). See [`docs/STACK.md`](docs/STACK.md) for the canonical stack + per-layer status.
 
-**Stack:** TypeScript (ESM) · Node 20 · NestJS (BFF/API) · Next.js 14 App Router (web) · React Native + Expo (mobile) · Prisma + Postgres · Redis · BullMQ · Tailwind + `@eazepay/ui` · Nx + pnpm workspaces · Railway (today) · ECS Fargate + Vercel (target) · Terraform.
+**Stack:** TypeScript (ESM) · Node 20 · NestJS (BFF/API) · Next.js 14 App Router (web) · React Native + Expo (mobile) · **Prisma** (`apps/api` + all `services/*`, Postgres) · **Drizzle** (`apps/partner-portal` BFF read-model, see [ADR-0020](docs/adr/0020-applications-data-layer.md)) · Redis · BullMQ · own-JWT/session auth (`jose` HS256 + opaque refresh tokens) · Resend (email) + Twilio (SMS) · Tailwind + `@eazepay/ui` · Nx + pnpm workspaces · Railway (today) · ECS Fargate + Vercel (target) · Terraform.
 
 ---
 
@@ -22,6 +22,64 @@
 9. [Conventions](#conventions)
 10. [Contributing](#contributing)
 11. [License](#license)
+
+---
+
+## Architecture at a glance
+
+The real topology: three Next.js frontends talk to a single NestJS BFF/API that mounts every `services/*` module. `apps/api` and all services persist via Prisma; `partner-portal` (the one deployed surface) owns a Drizzle read-model as its BFF data layer.
+
+```mermaid
+flowchart TB
+  subgraph FE["Frontends (Next.js / Expo)"]
+    PP["partner-portal — Live<br/>(Drizzle BFF read-model)"]
+    CW["consumer-web"]
+    MD["merchant-dashboard"]
+    AC["admin-console"]
+    CM["consumer-mobile (Expo)"]
+    EZ["ez-check"]
+  end
+
+  API["apps/api — NestJS BFF/API<br/>mounts services/* modules · Prisma"]
+  WH["apps/webhooks — inbound receiver<br/>(blast-radius isolation)"]
+
+  subgraph SVC["services/* (modular monolith in apps/api)"]
+    ORCH["orchestration — lender waterfall + decisioning"]
+    LEND["lender — adapters + registry"]
+    RISK["risk · application · payment · billing"]
+    CORE["auth (own-JWT) · user · merchant · compliance-doc · admin"]
+    INFRA["events · email · notification · audit · webhook (BullMQ workers)"]
+  end
+
+  subgraph DATA["Data + external"]
+    PG[("Postgres")]
+    REDIS[("Redis + BullMQ")]
+    S3[("S3 / object store")]
+    RESEND["Resend (email)"]
+    TWILIO["Twilio (SMS)"]
+  end
+
+  PP --> API
+  CW --> API
+  MD --> API
+  AC --> API
+  CM --> API
+  EZ --> API
+  WH --> API
+  PP -.->|read-model| PG
+
+  API --> SVC
+  ORCH --> LEND
+  ORCH --> RISK
+
+  SVC --> PG
+  SVC --> REDIS
+  SVC --> S3
+  INFRA --> RESEND
+  INFRA --> TWILIO
+```
+
+Consumer applies → `orchestration` runs the lender marketplace waterfall through `lender` adapters → `risk` gates → chosen lender disburses to the merchant. BullMQ workers (outbound webhooks, dispatcher cron) run **inside `apps/api`** via `services/webhook`.
 
 ---
 
@@ -84,10 +142,10 @@ The agent layer is visible in three places:
 
 ```
 EazePay App/
-├── apps/                  7 boundary processes (5 Next.js + 1 Expo + 1 Node)
-├── services/              13 modular-monolith service packages
+├── apps/                  8 boundary processes (5 Next.js + 1 Expo + 2 NestJS)
+├── services/              16 modular-monolith service packages
 ├── libs/                  4 shared packages
-├── docs/                  ARCHITECTURE.md + 17 ADRs + runbooks + BFF contract
+├── docs/                  ARCHITECTURE.md + STACK.md + 20 ADRs + runbooks + BFF contract
 ├── infra/                 Terraform modules + per-env composition + runbooks
 ├── tools/                 Nx generators + repo scripts
 ├── Dockerfile             3-stage standalone build for the partner-portal
@@ -99,17 +157,18 @@ EazePay App/
 └── README / HANDOFF / CONTRIBUTING / CHANGELOG / LICENSE / SECURITY / RAILWAY_DEPLOY
 ```
 
-### `apps/` — 7 boundary processes
+### `apps/` — 8 boundary processes
 
 | App                      | Framework               | Port | What it does                                                                                                                                                                                                                                            |
 | ------------------------ | ----------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`api`**                | NestJS + Fastify        | 3000 | Public REST API + BFF for every frontend. All backend logic is composed here from `@eazepay/service-*` modules. OpenAPI at `/docs`.                                                                                                                     |
-| **`partner-portal`**     | Next.js 14 (App Router) | 3004 | **The main deployed app.** Hosts the consumer-facing surfaces (brand landings, apply flows, lender hub) **and** the authenticated portals (master operator command centre, brand-scoped merchant portals). See URL taxonomy below. Deployed to Railway. |
+| **`partner-portal`**     | Next.js 14 (App Router) | 3004 | **The main deployed app (Live).** Hosts the consumer-facing surfaces (brand landings, apply flows, lender hub) **and** the authenticated portals (master operator command centre, brand-scoped merchant portals). Uses **Drizzle** for its own BFF read-model tables ([ADR-0020](docs/adr/0020-applications-data-layer.md)). See URL taxonomy below. Deployed to Railway. |
 | **`consumer-web`**       | Next.js                 | 3001 | Standalone consumer apply experience. Functional sibling to `/apply/<brand>` inside partner-portal — less prominent today.                                                                                                                              |
 | **`merchant-dashboard`** | Next.js                 | 3002 | Standalone merchant surface. Functional sibling to `/v/<brand>/...` inside partner-portal.                                                                                                                                                              |
 | **`admin-console`**      | Next.js                 | 3003 | Internal ops + compliance console. Underwriting queue, JIT PII unmask, Adverse Action review, compliance evidence.                                                                                                                                      |
 | **`consumer-mobile`**    | React Native (Expo)     | —    | iOS + Android consumer app. EAS Build target; not yet submitted to stores.                                                                                                                                                                              |
 | **`webhooks`**           | NestJS                  | 3010 | Inbound webhook receiver — kept as its own process for blast-radius isolation from the main API.                                                                                                                                                        |
+| **`ez-check`**           | Next.js                 | 3105 | EZ-Check standalone surface. Has its own deploy config (`Dockerfile.ez-check` + `railway.ez-check.toml`); Built-local, not currently deployed.                                                                                                           |
 
 ### `partner-portal` URL taxonomy
 
@@ -164,24 +223,27 @@ PUBLIC API (Next.js route handlers)
   /api/v1/*                             Marketplace, lender, integration endpoints
 ```
 
-### `services/` — 13 packages, modular monolith
+### `services/` — 16 packages, modular monolith
 
 Each service is a `@eazepay/service-*` NestJS module composed into `apps/api`. The boundary is enforced by Nx project graph, not by network calls — extraction to its own service is a deploy-time decision, not a code-time one ([ADR-0010](docs/adr/0010-modular-monolith-with-extraction-paths.md)).
 
 | Service          | What it owns                                                                                                             |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `auth`           | Registration, login, OTP, sessions, MFA, device binding (Cognito + custom session/device layer)                          |
+| `auth`           | Registration, login, OTP, sessions, MFA, device binding. **Own JWT/session** — `jose` HS256 access tokens + opaque refresh tokens (`services/auth/src/internal/token.service.ts`), `JwtAuthGuard`, local-identity adapter. (Cognito is a possible future target, not current.) |
 | `user`           | ConsumerProfile + PII vault (envelope encryption via KMS-wrapped data keys)                                              |
 | `merchant`       | KYB + beneficial owners + application links + brand membership                                                           |
 | `application`    | Application lifecycle state machine (XState v5) — `services/application/src/state-machine.ts`                            |
 | `orchestration`  | Lender waterfall + decisioning + risk gate. The brain. NEXUS lives here.                                                 |
 | `lender`         | LenderAdapter port + 4 production adapters (BuzzPay, US Bank, Engine.Tech, Queen Street) + mock-prime adapter + registry |
 | `payment`        | Disbursement + repayment scheduling + daily collection cron. FLUX lives here.                                            |
-| `notification`   | Multi-channel dispatch (push / email / SMS / in-app) + in-app inbox                                                      |
+| `billing`        | Platform-fee invoicing + billing configs (`services/billing/src/billing.service.ts`). Every mutation is audited.        |
+| `notification`   | Multi-channel dispatch (push / email / SMS / in-app) + in-app inbox. SMS via **Twilio** adapter.                        |
+| `email`          | Branded transactional email + dispatch audit. Provider port with a **Resend** adapter (`services/email/src/adapters/resend-email.adapter.ts`) + mock adapter.                                                                                                                  |
+| `events`         | Fleet-wide event bus — central publisher (transaction-scoped Prisma) + SSE event/application streams to the operator console.                                                                                                                                                  |
 | `compliance-doc` | Adverse Action Notice renderer + Document store (retention-tagged)                                                       |
 | `risk`           | Composite risk scoring + RiskFlag taxonomy. Feeds ORACLE.                                                                |
 | `audit`          | AuditOutbox drain → hash-chained immutable sink ([ADR-0011](docs/adr/0011-immutable-audit-via-outbox.md))                |
-| `webhook`        | Outbound merchant webhooks + dispatcher cron + HMAC signing                                                              |
+| `webhook`        | Outbound merchant webhooks + dispatcher cron + HMAC signing. Hosts the **BullMQ workers** (queue + dispatcher) that run inside `apps/api`.                                                                                                                                      |
 | `admin`          | Admin queue + decline override (Reg B / FCRA reason codes) + JIT PII unmask                                              |
 
 ### `libs/` — 4 shared packages
@@ -200,7 +262,7 @@ Each service is a `@eazepay/service-*` NestJS module composed into `apps/api`. T
 | `ARCHITECTURE.md` | The CTO blueprint. ~1300 lines, US-spec, US-jurisdiction, written to survive scrutiny from a Series A CTO, a CFPB exam team, a bank-partner compliance officer, a state regulator, an external SOC 2 auditor, and a lender partner's risk team simultaneously. Read this before changing anything load-bearing. |
 | `INDEX.md`        | Navigation index for the whole `docs/` tree.                                                                                                                                                                                                                                                                    |
 | `bff-contract.md` | BFF / API contract between frontends and `apps/api`.                                                                                                                                                                                                                                                            |
-| `adr/`            | 17 architecture decision records + a template. Numbered, immutable once accepted.                                                                                                                                                                                                                               |
+| `adr/`            | 20 architecture decision records + a template. Numbered, immutable once accepted. (Note: ADR-0005 proposed Cognito; the shipped code uses own JWT/session — see the `auth` service row and [`docs/STACK.md`](docs/STACK.md).)                                                                                                                                                                                                                               |
 | `runbooks/`       | Operational playbooks (local development, incident response). Infra-specific runbooks live in `infra/runbooks/`.                                                                                                                                                                                                |
 
 ### `infra/`
@@ -258,15 +320,18 @@ Full local setup details + troubleshooting in [`docs/runbooks/local-development.
 
 ## What runs where
 
-| Surface              | Local port | Production today                                                         |
-| -------------------- | ---------- | ------------------------------------------------------------------------ |
-| `partner-portal`     | 3004       | **Live** at https://eazepay-platform-production.up.railway.app (Railway) |
-| `api`                | 3000       | Not deployed (target: ECS Fargate)                                       |
-| `webhooks`           | 3010       | Not deployed (target: ECS Fargate, separate task)                        |
-| `consumer-web`       | 3001       | Not deployed (target: Vercel)                                            |
-| `merchant-dashboard` | 3002       | Not deployed (target: Vercel)                                            |
-| `admin-console`      | 3003       | Not deployed (target: Vercel, separate auth domain)                      |
-| `consumer-mobile`    | —          | Not submitted (target: App Store / Play Store via EAS Build)             |
+| Surface              | Local port | Status      | Production today                                                         |
+| -------------------- | ---------- | ----------- | ------------------------------------------------------------------------ |
+| `partner-portal`     | 3004       | **Live**    | Deployed at https://eazepay-platform-production.up.railway.app (Railway) |
+| `api`                | 3000       | Built-local | Not deployed (target: ECS Fargate)                                       |
+| `webhooks`           | 3010       | Built-local | Not deployed (target: ECS Fargate, separate task)                        |
+| `consumer-web`       | 3001       | Built-local | Not deployed (target: Vercel)                                            |
+| `merchant-dashboard` | 3002       | Built-local | Not deployed (target: Vercel)                                            |
+| `admin-console`      | 3003       | Built-local | Not deployed (target: Vercel, separate auth domain)                      |
+| `ez-check`           | 3105       | Built-local | Not deployed (has `Dockerfile.ez-check` + `railway.ez-check.toml`)       |
+| `consumer-mobile`    | —          | Built-local | Not submitted (target: App Store / Play Store via EAS Build)             |
+
+Status vocabulary: **Live** = deployed and reachable · **Built-local** = runs locally, not yet deployed/wired · **Designed** = spec/ADR only.
 
 Today the **single deployed surface is `partner-portal`** — it hosts every public-facing route (landings, apply flows, lender hub, docs) **and** the authenticated portals (master operator, brand-scoped merchant views) on one Railway service.
 
@@ -291,10 +356,10 @@ railway domain            # provision public URL
 
 Full recipe in [`docs/runbooks/railway-deploy.md`](docs/runbooks/railway-deploy.md).
 
-### Target: AWS via Terraform
+### Target: AWS via Terraform (Designed — composed, not applied)
 
 - **`api`, `webhooks`** → ECS Fargate (private subnets, ALB-fronted, behind WAF)
-- **`consumer-web`, `merchant-dashboard`, `admin-console`** → Vercel
+- **`consumer-web`, `merchant-dashboard`, `admin-console`, `ez-check`** → Vercel
 - **`consumer-mobile`** → EAS Build → App Store + Play Store
 - **Data plane** → Aurora PostgreSQL (multi-AZ, encrypted, KMS-wrapped data keys), ElastiCache Redis (private), S3 (private + VPC endpoint), KMS, Secrets Manager
 - **Edge** → CloudFront + WAF (AWS Managed + custom rules)
@@ -310,9 +375,10 @@ Modules are in [`infra/terraform/modules/`](infra/terraform/modules/), per-env c
 | Doc                                                                        | Why you'd read it                                                                                                                                         |
 | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`HANDOFF.md`](HANDOFF.md)                                                 | 1-page engineer orientation. Start here.                                                                                                                  |
+| [`docs/STACK.md`](docs/STACK.md)                                           | **Canonical stack + per-layer status — the single source of truth for what's Live / Built-local / Designed.**                                            |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)                             | The CTO blueprint. The single source of truth for product vision, compliance posture, domain model, API spec, security model, observability, and roadmap. |
 | [`docs/INDEX.md`](docs/INDEX.md)                                           | Navigation index for the docs tree.                                                                                                                       |
-| [`docs/adr/`](docs/adr/)                                                   | 17 architecture decision records. The "why" behind every load-bearing choice.                                                                             |
+| [`docs/adr/`](docs/adr/)                                                   | 20 architecture decision records. The "why" behind every load-bearing choice.                                                                             |
 | [`docs/bff-contract.md`](docs/bff-contract.md)                             | BFF / API contract between frontends and `apps/api`.                                                                                                      |
 | [`docs/runbooks/local-development.md`](docs/runbooks/local-development.md) | Detailed local setup + troubleshooting.                                                                                                                   |
 | [`docs/runbooks/incident-response.md`](docs/runbooks/incident-response.md) | Incident process — triage, communicate, postmortem.                                                                                                       |

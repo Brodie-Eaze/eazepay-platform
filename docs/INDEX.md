@@ -8,7 +8,9 @@ A map of everything in this directory. Read top-to-bottom for orientation; skip 
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`../README.md`](../README.md)       | Repo root README — platform overview, topology, quick start, deployment.                                                                                                                                                                                   |
 | [`../HANDOFF.md`](../HANDOFF.md)     | 1-page engineer orientation.                                                                                                                                                                                                                               |
+| [`STACK.md`](STACK.md)               | **Single source of truth for the stack.** The canonical tech-stack table mapped to reality with honest per-layer status (✅ / 🟡 apply-gated / ⚠️ divergent / ❌ missing) and file-path + version evidence. README and ARCHITECTURE link here. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **The CTO blueprint.** ~1300 lines, US-spec, US-jurisdiction. Single source of architectural truth for product vision, compliance posture, domain model, API spec, security model, observability, and roadmap. Read before changing anything load-bearing. |
+| [`INVENTORY.md`](INVENTORY.md)       | **Build-status / gap register.** Point-in-time, adversarial build audit — what's real vs. theatre, the trust gaps (T1–T8), and the stabilization track. Pair with STACK.md for current per-layer status. |
 
 ## API contracts
 
@@ -18,7 +20,7 @@ A map of everything in this directory. Read top-to-bottom for orientation; skip 
 
 ## Architecture Decision Records
 
-17 ADRs under [`adr/`](adr/). Each captures a single load-bearing decision (context, decision, alternatives, consequences, compliance notes). Numbered, immutable once accepted — supersede with a new ADR rather than editing an old one.
+20 ADRs (0001–0020, plus a `0000` template) under [`adr/`](adr/). Each captures a single load-bearing decision (context, decision, alternatives, consequences, compliance notes). Numbered, immutable once accepted — supersede with a new ADR rather than editing an old one.
 
 | #                                                          | Title                                                                  | Status   |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------- | -------- |
@@ -40,8 +42,23 @@ A map of everything in this directory. Read top-to-bottom for orientation; skip 
 | [0015](adr/0015-idempotency-keys.md)                       | Idempotency Keys on Every Write                                        | Accepted |
 | [0016](adr/0016-pii-vault-envelope-encryption.md)          | PII Vault — Envelope Encryption with Per-Row Data Keys                 | Accepted |
 | [0017](adr/0017-jit-pii-unmask.md)                         | Just-in-Time PII Unmask with Dual Control                              | Accepted |
+| [0018](adr/0018-billing-service.md)                        | Billing service                                                        | Accepted |
+| [0019](adr/0019-real-time-event-bus.md)                    | Real-time event bus                                                    | Accepted |
+| [0020](adr/0020-applications-data-layer.md)                | Applications data layer — Postgres + Drizzle + dual-write cutover      | Accepted |
 
-See the full ADR index + write-up policy in [`adr/README.md`](adr/README.md).
+See the full ADR index + write-up policy in [`adr/README.md`](adr/README.md). ADR-0020 is the load-bearing reference for the two-ORM divergence documented in [`STACK.md`](STACK.md).
+
+## Compliance & assurance
+
+Evidence and readiness docs for SOC 2 / bank-partner due diligence. These were previously unlinked from this index.
+
+| File                                                       | What it is                                                              |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| [`SLO.md`](SLO.md)                                         | Service-level objectives + error budgets.                              |
+| [`SOC2_EVIDENCE_MAP.md`](SOC2_EVIDENCE_MAP.md)             | SOC 2 control → evidence map.                                          |
+| [`PEN_TEST_READINESS.md`](PEN_TEST_READINESS.md)           | Penetration-test readiness checklist + scope.                          |
+| [`compliance/`](compliance/)                               | Operating procedures: [`access-review`](compliance/access-review.md), [`business-continuity`](compliance/business-continuity.md), [`change-management`](compliance/change-management.md), [`data-classification`](compliance/data-classification.md), [`incident-response-drill`](compliance/incident-response-drill.md), [`vendor-management`](compliance/vendor-management.md). |
+| [`audits/`](audits/)                                       | Point-in-time audits, e.g. [`SECURITY_AUDIT_2026-05-15`](audits/SECURITY_AUDIT_2026-05-15.md). |
 
 ## Runbooks
 
@@ -70,8 +87,8 @@ Every `apps/*` and `services/*` package has its own `README.md`. Find the one yo
 
 | Layer    | Where                                                                                                                                           |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Apps     | [`../apps/*/README.md`](../apps/) — 7 entries (api, partner-portal, consumer-web, merchant-dashboard, admin-console, consumer-mobile, webhooks) |
-| Services | [`../services/*/README.md`](../services/) — 13 entries                                                                                          |
+| Apps     | [`../apps/*/README.md`](../apps/) — 8 entries (api, partner-portal, consumer-web, merchant-dashboard, admin-console, consumer-mobile, ez-check, webhooks) |
+| Services | [`../services/*/README.md`](../services/) — 16 entries (admin, application, audit, auth, billing, compliance-doc, email, events, lender, merchant, notification, orchestration, payment, risk, user, webhook) |
 | Libs     | [`../libs/*/README.md`](../libs/) — 4 entries                                                                                                   |
 | Infra    | [`../infra/README.md`](../infra/README.md), [`../infra/runbooks/`](../infra/runbooks/)                                                          |
 | Tools    | [`../tools/README.md`](../tools/README.md)                                                                                                      |

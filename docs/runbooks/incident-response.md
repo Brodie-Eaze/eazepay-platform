@@ -19,10 +19,10 @@ playbooks that cover ~85% of fintech incidents at our scale.
 Symptoms: Stripe/Modern Treasury return-rate spike, or `Loan.status`
 stuck at `funding_pending` for >2h.
 
-1. Check `apps/workers` health (ECS service events).
+1. Check `apps/api` health — the BullMQ workers (`services/webhook`) run inside it; there is no separate workers process.
 2. Query `loans` for stuck rows: `WHERE status='funding_pending' AND updatedAt < now() - interval '2 hours'`.
 3. Check the `Transaction` table for matching disbursement attempts. If
-   none exist, the dispatcher never ran — restart the workers service.
+   none exist, the dispatcher never ran — restart `apps/api`.
 4. If they exist with `status='failed'`, look at `failure_reason`.
    Provider outage → wait + retry; consumer-bank closure → contact CS;
    our error → fix + retry idempotency-keyed by loanId.

@@ -1,6 +1,15 @@
 # EazePay CTO Architecture & Execution Blueprint
 
-**Status:** Built and deployed. `partner-portal` is in production at https://eazepay-platform-production.up.railway.app. Backend is 13 services implemented as a modular monolith composed in `apps/api`. Mobile and secondary web apps are scaffolded, run locally, and target a future deploy. **This foundation document remains the single source of architectural truth; deltas from it must be documented per ADR in [`adr/`](adr/).**
+**Status:** `partner-portal` is **Live** (Railway: https://eazepay-platform-production.up.railway.app). Backend is **16 services** implemented as a modular monolith composed in `apps/api` (**Built-local** — runs locally, AWS deploy is Designed/apply-gated). Mobile and secondary web apps run locally and target a future deploy.
+
+> ⚠️ **TARGET vs IMPLEMENTED.** This blueprint is the **target architecture** (design intent). For what is **actually implemented today**, the single source of truth is [**`docs/STACK.md`**](STACK.md). Key deltas the reader must know up front:
+> - **Auth** = own JWT/session (`jose` HS256 + opaque refresh, `services/auth`), **NOT** AWS Cognito. ADR-0005 (Cognito) is **superseded** by the implemented own-identity path.
+> - **Email** = **Resend** (`services/email`), not SES/SendGrid. **SMS** = **Twilio** (`services/notification` + partner-portal).
+> - **Domain events** = **Redis pub/sub + append-only `event_log`** (`services/events`), not EventBridge/SNS/SQS.
+> - **ORM** = **Prisma** (`apps/api` + services) **+ Drizzle** (`apps/partner-portal` BFF) — two ORMs; see ADR-0020.
+> - **Hosting** = **Railway** today; AWS ECS/Aurora is Terraform-defined but **not applied**.
+>
+> Everything below describes the intended end-state; treat provider names (Cognito, SES, EventBridge, Alloy, Plaid, etc.) as *targets*, not current wiring, unless `docs/STACK.md` confirms them. Deltas are tracked per ADR in [`adr/`](adr/).
 **Author role:** Acting CTO / Principal Architect
 **Date:** 2026-05-02 (foundation) · last status refresh 2026-05-15
 **Primary jurisdiction:** United States only. Federal regime: BSA/USA PATRIOT Act (FinCEN), OFAC sanctions, TILA/Reg Z, ECOA/Reg B, FCRA, GLBA + Safeguards Rule, EFTA/Reg E, UDAAP (CFPB), MLA, SCRA, E-SIGN/UETA. State regime: state-by-state consumer lending licensing OR bank-partner model (Cross River / WebBank / Celtic Bank / FinWise) with True Lender doctrine + Madden risk addressed. Privacy: GLBA federal floor + CCPA/CPRA (CA), CDPA (VA), CPA (CO), CTDPA (CT), UCPA (UT), and the broader state privacy patchwork. Architecture is portable to other regions, but every concrete provider, rail, and disclosure in this document is US-spec.
@@ -27,7 +36,7 @@ A delta layer on top of the original foundation document. Everything below this 
 - **`apps/webhooks`** — inbound webhook receiver (`:3010`), kept separate for blast-radius isolation.
 - **`apps/consumer-web`** (`:3001`), **`apps/merchant-dashboard`** (`:3002`), **`apps/admin-console`** (`:3003`) — Next.js sibling surfaces, run locally.
 - **`apps/consumer-mobile`** — React Native (Expo). EAS Build target.
-- **13 services**: `auth`, `user`, `merchant`, `application`, `orchestration`, `lender`, `payment`, `notification`, `compliance-doc`, `risk`, `audit`, `webhook`, `admin`. Each is a NestJS module with its own README.
+- **16 services**: `auth`, `user`, `merchant`, `application`, `orchestration`, `lender`, `payment`, `notification`, `compliance-doc`, `risk`, `audit`, `webhook`, `admin`, `billing`, `email`, `events`. Each is a NestJS module with its own README.
 - **4 libs**: `shared-types` (Money/BigInt cents, branded IDs, `BRANDS` registry), `shared-utils` (Problem details, AES-GCM + envelope encryption, ObjectStorage port + LocalFs adapter, idempotency decorator), `api-client` (framework-free fetch client), `ui` (tokens + web component library).
 - **Infra**: Terraform modules + per-env composition in `infra/terraform/` — composed, not applied. Railway is today's deploy target.
 - **Docs**: this blueprint, 17 ADRs, runbooks (local-development, incident-response), BFF contract, INDEX.
@@ -523,7 +532,7 @@ State: React Query + Zustand. Navigation: React Navigation. Forms: React Hook Fo
 
 ### 10.4 Service decomposition (modular monolith → services)
 
-Single deployable NestJS app (`apps/api`) with internal module boundaries enforced by Nx project graph. 13 services composed in.
+Single deployable NestJS app (`apps/api`) with internal module boundaries enforced by Nx project graph. 16 services composed in.
 
 ```
 auth            — registration, login, OTP, sessions, MFA, device binding

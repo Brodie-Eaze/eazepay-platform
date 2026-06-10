@@ -1,20 +1,25 @@
 # Platform inventory — what's real vs. theatre
 
+> **Status register — point-in-time build audit.** This is the honest gap register, not the canonical stack. For the canonical stack + current per-layer status see [`STACK.md`](STACK.md); for the docs map see [`INDEX.md`](INDEX.md). Where a fresh audit has superseded a claim below, an inline `[Updated: ...]` note points to current reality (history is preserved, not deleted).
+> **Last reconciled:** YYYY-MM-DD _(owner to fill — most recent CHANGELOG entry was 2026-05-04; reconciliation pass post-dates the original 2026-05-19 audit)_.
+
 **Date:** 2026-05-19
 **Author:** Audit from two parallel passes (surface inventory + adversarial architecture review)
 **Trigger:** Founder asked: "what's missing in this platform.. for some reason it doesn't feel solid"
 
-This document maps every meaningful surface in the eaze-billing platform to its actual data source and status. It exists so we can stop guessing whether a number on screen is real, and so the next stabilization PRs can be prioritized against evidence instead of vibes.
+This document maps every meaningful surface in the eazepay-platform platform to its actual data source and status. It exists so we can stop guessing whether a number on screen is real, and so the next stabilization PRs can be prioritized against evidence instead of vibes.
 
 ## TL;DR
 
 - **121 pages.** 3 read from Postgres (gated behind `hasDb()`). ~50 read from `lib/master-data.ts` fixtures. ~10 read from `localStorage`. The rest are inline-mocked.
 - **27 API routes.** 2 are Postgres-backed. 10 `/api/v1/*` routes read from a hardcoded `SAMPLE_LENDERS` array. Stripe is an explicit stub. Auth proxies a backend that may or may not be deployed.
 - **40 spec files.** **Zero** cover the new data layer (PR #80). `apps/partner-portal` has no `project.json` so **Nx-affected CI does not gate it**.
-- **Observability: zero.** No Sentry, no Pino, no OpenTelemetry, no health route. Logging is `console.*` to Railway stdout. 30+ silent `.catch(() => ({}))` blocks.
+- **Observability: zero.** No Sentry, no Pino, no OpenTelemetry, no health route. Logging is `console.*` to Railway stdout. 30+ silent `.catch(() => ({}))` blocks. **[Updated: now partly false — OpenTelemetry IS wired in `apps/api` (`@opentelemetry/sdk-node ^0.57.0`, OTLP/HTTP exporter, `apps/api/src/observability/tracing.ts`), and `apps/partner-portal` now has an `/api/health` route. Still true for the portal: no tracing in `apps/partner-portal`, and the silent-catch cleanup is unfinished. See [`STACK.md`](STACK.md) → Observability and T6 below.]**
 - **PII:** consumer first/last/email/phone are stored as plaintext `text NOT NULL` in Postgres (PR #80). ADR-0016 (vault) was accepted 70 days ago and is unbuilt.
 - **Decision engine:** does not exist. The "waterfall" is `Array.filter()` + `Array.sort()` with `Math.random()`-padded fake trace data.
 - **Audit chain:** the `/audit` page reads a 14-row fixture from `master-data.ts`. The real ADR-0011 outbox model exists in `apps/api/prisma` but is disconnected from anything the founder looks at.
+- **[Updated since 2026-05-19] File storage:** the original audit implied no real storage adapter. An S3/R2 storage adapter now exists — `libs/shared-utils/src/s3-storage.ts` (SSE-KMS, presigned reads, traversal-guarded; R2 via `endpoint`+`forcePathStyle`). It is apply-gated, not missing: the `@aws-sdk/*` packages are lazy-imported and not yet installed. See [`STACK.md`](STACK.md) → File Storage.
+- **[Updated since 2026-05-19] Outcome SMS:** real Twilio sending is now wired in the portal — `apps/partner-portal/lib/server-sms.ts` (optional dep, mock fallback) is invoked from the orchestration + lender-webhook routes (`app/api/v1/orchestration/*`, `.../webhooks/lenders/[lender]/route.ts`). The API-core notification channel (`services/notification`) is still console-only. See [`STACK.md`](STACK.md) → SMS.
 
 ## Ship-stoppers (must fix before any prod traffic)
 
@@ -104,8 +109,10 @@ Three cookies coexist: `eazepay_at` (real backend), `eazepay_demo` (signed prese
 
 ### T6 — No observability, no health route
 
-- No `/api/health` or `/api/ready` route exists.
-- No Sentry. No Pino. No OpenTelemetry. Drizzle client has `logger: false`.
+> **[Updated:** partially superseded. `apps/partner-portal/app/api/health/route.ts` now exists, and `apps/api` is instrumented with OpenTelemetry (OTLP/HTTP) — see [`STACK.md`](STACK.md) → Observability. What remains true: `apps/partner-portal` has no tracing of its own, and the silent-catch / Redis-rate-limit items below are unfinished.**]**
+
+- ~~No `/api/health` or `/api/ready` route exists.~~ `apps/partner-portal/app/api/health/route.ts` now exists; a `/api/ready` deep check is still absent.
+- No Sentry. No Pino. ~~No OpenTelemetry.~~ OpenTelemetry is wired in `apps/api` but **not** in `apps/partner-portal`. Drizzle client has `logger: false`.
 - `safe-log.ts` exists (good pattern) and is used in exactly 1 route.
 - 8+ silent `.catch(() => ({}))` blocks inside server routes hide failures.
 - In-process rate limit (`lib/edge-rate-limit.ts:18-26`) is defeated by Railway's default multi-replica scaling.

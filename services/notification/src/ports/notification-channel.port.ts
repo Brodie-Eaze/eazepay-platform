@@ -28,3 +28,11 @@ export interface NotificationChannelAdapter {
 }
 
 export const NOTIFICATION_CHANNEL_ADAPTERS = Symbol('NOTIFICATION_CHANNEL_ADAPTERS');
+
+/**
+ * Token for the selected SMS adapter (Twilio in production, console in
+ * dev). NotificationModule binds it to one concrete class at forRoot
+ * time so the channel-adapters factory can inject the choice without
+ * knowing which provider won — mirrors EMAIL_PROVIDER in service-email.
+ */
+export const SMS_ADAPTER = Symbol('SMS_ADAPTER');

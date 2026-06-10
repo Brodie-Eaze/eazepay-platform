@@ -1,6 +1,6 @@
 # @eazepay/shared-utils
 
-Cross-cutting utilities used by the backend services and the API. These exist as a separate package so that they can be consumed both by `@eazepay/service-*` modules and by `apps/api`, `apps/workers`, `apps/webhooks` without circular dependencies.
+Cross-cutting utilities used by the backend services and the API. These exist as a separate package so that they can be consumed both by `@eazepay/service-*` modules and by `apps/api`, `apps/webhooks` without circular dependencies. (BullMQ workers are not a separate app — they run inside `apps/api` via `services/webhook`.)
 
 ## What it exports
 
@@ -13,7 +13,7 @@ Cross-cutting utilities used by the backend services and the API. These exist as
 
 ## Used by
 
-`apps/api`, `apps/workers`, `apps/webhooks`, and every `@eazepay/service-*` package that handles regulated data or external I/O.
+`apps/api`, `apps/webhooks`, and every `@eazepay/service-*` package that handles regulated data or external I/O.
 
 ## Notes
 

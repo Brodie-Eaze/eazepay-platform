@@ -1,7 +1,8 @@
 # ADR-0005: AWS Cognito + custom session/device layer for consumer & merchant auth
 
-- **Status:** Accepted
-- **Date:** 2026-05-02
+- **Status:** ⚠️ **Superseded by implementation** — the shipped code uses an **own JWT/session** identity path (`jose` HS256 access tokens + opaque sha256-hashed refresh tokens, Argon2 password hashing, TOTP MFA) behind a swappable `IdentityProvider` port in `services/auth`, **not** Cognito. The fintech path chose own-identity for full control over device binding, refresh rotation, and risk-based step-up without a Cognito dependency. Cognito remains a possible future federation target (merchant SSO) but is **not current**. See [`docs/STACK.md`](../STACK.md) (Auth row) for the implemented reality. A future RS256+JWKS migration is tracked in `services/auth/src/internal/token.service.ts`.
+- **Original status:** Accepted
+- **Date:** 2026-05-02 · **Superseded:** documented during the 2026-06-10 doc-reconciliation pass
 - **Deciders:** Brodie (founder/CTO)
 
 ## Context
