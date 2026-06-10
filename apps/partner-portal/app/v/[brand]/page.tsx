@@ -715,6 +715,17 @@ export default function BrandHomePage() {
       .slice(0, 6);
   }, [partner, productBrand]);
 
+  // Needs attention — partner-scoped, same filter discipline as `recent`.
+  const needsAttention = useMemo(() => {
+    if (!partner) return [];
+    const synth = synthesisedFor(productBrand);
+    const mine = [...synth, ...applications].filter((a) => a.partner === partner.legalName);
+    return mine
+      .filter((a) => a.status === 'declined' || a.status === 'in_review' || a.status === 'submitted')
+      .sort((a, b) => (a.date < b.date ? 1 : -1))
+      .slice(0, 4);
+  }, [partner, productBrand]);
+
   // Donut palette. Prime gets the brand accent so each portal feels
   // tinted without recolouring the whole chart.
   const donutSegments = useMemo(() => {
@@ -770,7 +781,8 @@ export default function BrandHomePage() {
               <p className="text-[13px] font-semibold text-fg truncate">
                 {partner.legalName}
                 <span className="ml-2 font-normal text-fg-muted">
-                  · {spec.name} merchant · scoped to this account only
+                  · {spec.name} merchant · scoped to this account only ·{' '}
+                  {snapshot.monthlySubmissions.at(-1)?.label ?? '—'} period
                 </span>
               </p>
             </div>
@@ -816,6 +828,39 @@ export default function BrandHomePage() {
             hint="next settlement"
           />
         </div>
+
+        {/* ─── Needs-attention tray — partner-scoped open/declined apps ─── */}
+        {needsAttention.length > 0 && (
+          <div className="mb-6 rounded-xl border border-border bg-bg-muted/40">
+            <p className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-[0.22em] font-semibold text-fg-muted">
+              Needs attention
+            </p>
+            <ul className="divide-y divide-border">
+              {needsAttention.map((a) => {
+                const pill = applicationStatusToPill(a.status);
+                return (
+                  <li key={a.id}>
+                    <Link
+                      href={`/v/${brandSlug}/applications/${a.id}`}
+                      className="flex items-center gap-3 px-4 py-2.5 hover:bg-bg-muted/40 transition-colors"
+                    >
+                      <StatusPill tone={pill.tone} dot>
+                        {pill.label}
+                      </StatusPill>
+                      <span className="text-[13px] font-medium text-fg truncate">{a.customer}</span>
+                      <span className="text-[13px] tabular-nums text-fg-secondary">
+                        {fmtUsd(a.amountCents)}
+                      </span>
+                      <span className="ml-auto text-[12px] tabular-nums text-fg-muted">
+                        {fmtDateDDMMYYYY(a.date)}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* ─── 2-col bar charts ─── */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
