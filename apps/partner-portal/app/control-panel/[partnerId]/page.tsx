@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams, notFound } from 'next/navigation';
 import {
@@ -45,7 +45,16 @@ import {
   type ProductBrand,
   type Niche,
   applications as MASTER_APPS,
+  applicationsForPartner,
 } from '../../../lib/master-data';
+import {
+  computeHealthScore,
+  invoiceHealthFromOverrides,
+  BAND_LABEL,
+  BAND_TEXT_CLASS,
+} from '../../../lib/partner-health';
+import type { InvoiceOverride } from '../../../lib/invoicing';
+import { HealthRing } from '../../../components/health-ring';
 import {
   marketplaces,
   marketplaceLenders,
@@ -368,6 +377,29 @@ export default function PartnerDetailPage() {
     notes: '',
   }));
 
+  /* Health chip inputs — reference date captured once per mount; invoice
+   * overrides are localStorage-only so they hydrate post-mount (server and
+   * first client render both see {} ⇒ no hydration mismatch). The score
+   * takes the LIVE partner.status so Suspend/Reactivate drags the chip
+   * immediately. */
+  const [healthAsOf] = useState(() => new Date());
+  const [healthOverrides, setHealthOverrides] = useState<Record<string, InvoiceOverride>>({});
+  useEffect(() => {
+    setHealthOverrides(readInvoiceOverrides());
+  }, []);
+  const health = useMemo(
+    () =>
+      base
+        ? computeHealthScore(base, {
+            uiStatus: partner.status,
+            applications: applicationsForPartner(base.id),
+            invoices: invoiceHealthFromOverrides(healthOverrides, base.id),
+            asOf: healthAsOf,
+          })
+        : null,
+    [base, partner.status, healthOverrides, healthAsOf],
+  );
+
   if (!base) return notFound();
 
   function flash(msg: string) {
@@ -400,6 +432,19 @@ export default function PartnerDetailPage() {
               {partner.status}
             </StatusPill>
             <StatusPill tone={brandTone[partner.brand]}>{partner.brand}</StatusPill>
+            {health && (
+              <span
+                className="inline-flex items-center gap-1.5"
+                title={health.reasons[0] ?? 'No active risk factors'}
+              >
+                <HealthRing score={health.score} band={health.band} />
+                <span
+                  className={`text-[13px] font-bold tabular-nums ${BAND_TEXT_CLASS[health.band]}`}
+                >
+                  {health.score}
+                </span>
+              </span>
+            )}
           </span>
         }
         description={`${partner.email} · ${partner.phone || 'no phone on file'} · partner id ${base.id}`}
@@ -456,6 +501,15 @@ export default function PartnerDetailPage() {
       />
 
       <div className="px-4 sm:px-7">
+        {health && health.reasons.length > 0 && (
+          <p className="text-[11px] text-fg-muted mb-2">
+            <span className={`font-semibold ${BAND_TEXT_CLASS[health.band]}`}>
+              {BAND_LABEL[health.band]}
+            </span>
+            {' — '}
+            {health.reasons.join(' · ')}
+          </p>
+        )}
         <Tabs
           label="Partner sections"
           items={TAB_ITEMS.map((t) => ({ key: t.key, label: t.label }))}

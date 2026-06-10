@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   PageHeader,
@@ -36,11 +36,20 @@ type ButtonProps = {
 const Button: React.FC<ButtonProps> = (props) => <_Button {...(props as any)} />;
 import {
   partners as MASTER_PARTNERS,
+  applicationsForPartner,
   type PartnerSummary,
   type Niche,
   type ProductBrand,
   type ApprovalStatus,
 } from '../../lib/master-data';
+import {
+  computeHealthScore,
+  invoiceHealthFromOverrides,
+  BAND_TEXT_CLASS,
+  type PartnerHealth,
+} from '../../lib/partner-health';
+import { readInvoiceOverrides, type InvoiceOverride } from '../../lib/invoicing';
+import { HealthRing } from '../../components/health-ring';
 
 /**
  * Control Panel — operational list of every partner on the platform.
@@ -102,6 +111,14 @@ export default function ControlPanelPage() {
   const [openKebab, setOpenKebab] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  /* Health-score inputs. Reference date is captured once per mount; invoice
+   * overrides are localStorage-only, so hydrate them post-mount to keep the
+   * first client render identical to the server render. */
+  const [healthAsOf] = useState(() => new Date());
+  const [invoiceOverrides, setInvoiceOverrides] = useState<Record<string, InvoiceOverride>>({});
+  useEffect(() => {
+    setInvoiceOverrides(readInvoiceOverrides());
+  }, []);
 
   function flash(msg: string) {
     setToast(msg);
@@ -130,6 +147,24 @@ export default function ControlPanelPage() {
     }
     return list;
   }, [rows, search, niche, status, sortSeed]);
+
+  /* Health score per partner — pure compute, reacts to live Suspend/Reactivate
+   * uiStatus and to invoice overrides once they hydrate. */
+  const healthById = useMemo(() => {
+    const m = new Map<string, PartnerHealth>();
+    for (const p of rows) {
+      m.set(
+        p.id,
+        computeHealthScore(p, {
+          uiStatus: p.uiStatus,
+          applications: applicationsForPartner(p.id),
+          invoices: invoiceHealthFromOverrides(invoiceOverrides, p.id),
+          asOf: healthAsOf,
+        }),
+      );
+    }
+    return m;
+  }, [rows, invoiceOverrides, healthAsOf]);
 
   /* Stats. */
   const stats = useMemo(() => {
@@ -308,151 +343,172 @@ export default function ControlPanelPage() {
               </div>
             ) : (
               <ul className="divide-y divide-border" aria-label={`${filtered.length} partners`}>
-                {filtered.map((p) => (
-                  <li
-                    key={p.id}
-                    className="relative grid grid-cols-1 md:grid-cols-12 items-start md:items-center gap-2 md:gap-3 px-4 sm:px-5 py-3.5 hover:bg-bg-muted/30"
-                  >
-                    <Link
-                      href={`/control-panel/${p.id}`}
-                      className="md:col-span-5 flex items-center gap-3 min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded-md"
+                {filtered.map((p) => {
+                  const health = healthById.get(p.id);
+                  return (
+                    <li
+                      key={p.id}
+                      className="relative grid grid-cols-1 md:grid-cols-12 items-start md:items-center gap-2 md:gap-3 px-4 sm:px-5 py-3.5 hover:bg-bg-muted/30"
                     >
-                      <span
-                        className="size-10 rounded-full bg-bg-muted text-fg-secondary flex items-center justify-center font-semibold text-[12px] shrink-0"
-                        aria-hidden
-                      >
-                        {p.initials}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-semibold text-fg truncate group-hover:underline">
-                          {p.legalName}
-                        </p>
-                        <p className="text-[11px] text-fg-muted truncate">
-                          {p.email} {p.phone && <span>· {p.phone}</span>}
-                        </p>
-                      </div>
-                    </Link>
-                    <div className="md:col-span-1 flex md:block items-center gap-2">
-                      <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                        Brand
-                      </span>
-                      <StatusPill tone={brandTone[p.product]}>{p.product}</StatusPill>
-                    </div>
-                    <div className="md:col-span-1 text-[12px] text-fg-secondary capitalize flex md:block items-center gap-2">
-                      <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                        Niche
-                      </span>
-                      {nicheLabel[p.niche]}
-                    </div>
-                    <div className="md:col-span-2 flex md:block items-baseline gap-2 md:gap-0 md:text-right">
-                      <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                        Funded
-                      </span>
-                      <p className="text-[12px] font-semibold text-fg tabular-nums">
-                        <Money cents={p.netCents} compact />
-                      </p>
-                      <p className="text-[10px] text-fg-muted tabular-nums md:mt-0 ml-2 md:ml-0">
-                        {p.fundedCount} funded
-                      </p>
-                    </div>
-                    <div className="md:col-span-1 flex md:block items-center gap-2">
-                      <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
-                        Status
-                      </span>
-                      <StatusPill tone={statusTone[p.uiStatus]} dot>
-                        {p.uiStatus}
-                      </StatusPill>
-                    </div>
-                    <div className="md:col-span-2 flex items-center md:justify-end gap-1.5 mt-1 md:mt-0">
                       <Link
                         href={`/control-panel/${p.id}`}
-                        className="inline-flex items-center justify-center gap-1.5 h-9 min-w-[44px] rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                        className="md:col-span-4 flex items-center gap-3 min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded-md"
                       >
-                        Open <ArrowRightIcon size={11} />
-                      </Link>
-                      <div className="relative">
-                        <button
-                          type="button"
-                          aria-label={`Quick actions for ${p.legalName}`}
-                          aria-haspopup="menu"
-                          aria-expanded={openKebab === p.id}
-                          onClick={() => setOpenKebab((k) => (k === p.id ? null : p.id))}
-                          className="h-9 w-11 rounded-md border border-border bg-bg-elevated text-fg-secondary hover:bg-bg-muted inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                        <span
+                          className="size-10 rounded-full bg-bg-muted text-fg-secondary flex items-center justify-center font-semibold text-[12px] shrink-0"
+                          aria-hidden
                         >
-                          <svg
-                            width="14"
-                            height="14"
-                            viewBox="0 0 24 24"
-                            fill="currentColor"
-                            aria-hidden
+                          {p.initials}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-fg truncate group-hover:underline">
+                            {p.legalName}
+                          </p>
+                          <p className="text-[11px] text-fg-muted truncate">
+                            {p.email} {p.phone && <span>· {p.phone}</span>}
+                          </p>
+                        </div>
+                      </Link>
+                      <div className="md:col-span-1 flex md:block items-center gap-2">
+                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
+                          Brand
+                        </span>
+                        <StatusPill tone={brandTone[p.product]}>{p.product}</StatusPill>
+                      </div>
+                      <div className="md:col-span-1 text-[12px] text-fg-secondary capitalize flex md:block items-center gap-2">
+                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
+                          Niche
+                        </span>
+                        {nicheLabel[p.niche]}
+                      </div>
+                      <div className="md:col-span-2 flex md:block items-baseline gap-2 md:gap-0 md:text-right">
+                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
+                          Funded
+                        </span>
+                        <p className="text-[12px] font-semibold text-fg tabular-nums">
+                          <Money cents={p.netCents} compact />
+                        </p>
+                        <p className="text-[10px] text-fg-muted tabular-nums md:mt-0 ml-2 md:ml-0">
+                          {p.fundedCount} funded
+                        </p>
+                      </div>
+                      <div className="md:col-span-1 flex md:justify-center items-center gap-2">
+                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
+                          Health
+                        </span>
+                        {health && (
+                          <span
+                            className="inline-flex items-center gap-1.5"
+                            title={health.reasons[0] ?? 'No active risk factors'}
                           >
-                            <circle cx="5" cy="12" r="1.6" />
-                            <circle cx="12" cy="12" r="1.6" />
-                            <circle cx="19" cy="12" r="1.6" />
-                          </svg>
-                        </button>
-                        {openKebab === p.id && (
-                          <>
-                            <button
-                              type="button"
-                              className="fixed inset-0 z-20"
-                              aria-label="Close menu"
-                              onClick={() => setOpenKebab(null)}
-                            />
-                            <div
-                              role="menu"
-                              aria-label={`Actions for ${p.legalName}`}
-                              className="absolute right-0 top-10 z-30 w-56 rounded-lg border border-border bg-bg-elevated shadow-lg py-1 text-[12px]"
+                            <HealthRing score={health.score} band={health.band} />
+                            <span
+                              className={`text-[12px] font-semibold tabular-nums ${BAND_TEXT_CLASS[health.band]}`}
                             >
-                              {p.uiStatus !== 'Suspended' && (
-                                <KebabItem
-                                  onClick={() => toggleStatus(p.id, 'Suspended')}
-                                  icon={<AlertIcon size={12} />}
-                                  danger
-                                >
-                                  Suspend
-                                </KebabItem>
-                              )}
-                              {p.uiStatus === 'Suspended' && (
-                                <KebabItem
-                                  onClick={() => toggleStatus(p.id, 'Approved')}
-                                  icon={<CheckIcon size={12} />}
-                                >
-                                  Reactivate
-                                </KebabItem>
-                              )}
-                              <KebabLink
-                                href={`/applications/${p.id}`}
-                                icon={<ExternalIcon size={12} />}
-                              >
-                                View applications
-                              </KebabLink>
-                              <KebabLink
-                                href={`/payouts/${p.id}`}
-                                icon={<ExternalIcon size={12} />}
-                              >
-                                View payouts
-                              </KebabLink>
-                              <KebabLink
-                                href="/lender-marketplace/access"
-                                icon={<ExternalIcon size={12} />}
-                              >
-                                Lender access
-                              </KebabLink>
-                              <div className="border-t border-border my-1" role="separator" />
-                              <KebabLink
-                                href={`/control-panel/${p.id}`}
-                                icon={<ArrowRightIcon size={12} />}
-                              >
-                                Open detail page
-                              </KebabLink>
-                            </div>
-                          </>
+                              {health.score}
+                            </span>
+                          </span>
                         )}
                       </div>
-                    </div>
-                  </li>
-                ))}
+                      <div className="md:col-span-1 flex md:block items-center gap-2">
+                        <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
+                          Status
+                        </span>
+                        <StatusPill tone={statusTone[p.uiStatus]} dot>
+                          {p.uiStatus}
+                        </StatusPill>
+                      </div>
+                      <div className="md:col-span-2 flex items-center md:justify-end gap-1.5 mt-1 md:mt-0">
+                        <Link
+                          href={`/control-panel/${p.id}`}
+                          className="inline-flex items-center justify-center gap-1.5 h-9 min-w-[44px] rounded-md border border-border bg-bg-elevated text-[12px] font-medium text-fg-secondary hover:bg-bg-muted px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                        >
+                          Open <ArrowRightIcon size={11} />
+                        </Link>
+                        <div className="relative">
+                          <button
+                            type="button"
+                            aria-label={`Quick actions for ${p.legalName}`}
+                            aria-haspopup="menu"
+                            aria-expanded={openKebab === p.id}
+                            onClick={() => setOpenKebab((k) => (k === p.id ? null : p.id))}
+                            className="h-9 w-11 rounded-md border border-border bg-bg-elevated text-fg-secondary hover:bg-bg-muted inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+                          >
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden
+                            >
+                              <circle cx="5" cy="12" r="1.6" />
+                              <circle cx="12" cy="12" r="1.6" />
+                              <circle cx="19" cy="12" r="1.6" />
+                            </svg>
+                          </button>
+                          {openKebab === p.id && (
+                            <>
+                              <button
+                                type="button"
+                                className="fixed inset-0 z-20"
+                                aria-label="Close menu"
+                                onClick={() => setOpenKebab(null)}
+                              />
+                              <div
+                                role="menu"
+                                aria-label={`Actions for ${p.legalName}`}
+                                className="absolute right-0 top-10 z-30 w-56 rounded-lg border border-border bg-bg-elevated shadow-lg py-1 text-[12px]"
+                              >
+                                {p.uiStatus !== 'Suspended' && (
+                                  <KebabItem
+                                    onClick={() => toggleStatus(p.id, 'Suspended')}
+                                    icon={<AlertIcon size={12} />}
+                                    danger
+                                  >
+                                    Suspend
+                                  </KebabItem>
+                                )}
+                                {p.uiStatus === 'Suspended' && (
+                                  <KebabItem
+                                    onClick={() => toggleStatus(p.id, 'Approved')}
+                                    icon={<CheckIcon size={12} />}
+                                  >
+                                    Reactivate
+                                  </KebabItem>
+                                )}
+                                <KebabLink
+                                  href={`/applications/${p.id}`}
+                                  icon={<ExternalIcon size={12} />}
+                                >
+                                  View applications
+                                </KebabLink>
+                                <KebabLink
+                                  href={`/payouts/${p.id}`}
+                                  icon={<ExternalIcon size={12} />}
+                                >
+                                  View payouts
+                                </KebabLink>
+                                <KebabLink
+                                  href="/lender-marketplace/access"
+                                  icon={<ExternalIcon size={12} />}
+                                >
+                                  Lender access
+                                </KebabLink>
+                                <div className="border-t border-border my-1" role="separator" />
+                                <KebabLink
+                                  href={`/control-panel/${p.id}`}
+                                  icon={<ArrowRightIcon size={12} />}
+                                >
+                                  Open detail page
+                                </KebabLink>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </CardBody>
