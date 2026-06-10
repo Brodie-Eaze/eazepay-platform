@@ -772,12 +772,17 @@ export function Shell({ children }: { children: ReactNode }) {
 
           {/* Search — hard left, right after the Back affordance. */}
           <div className="flex-1 flex justify-start min-w-0">
-            <label className="flex w-full max-w-md items-center gap-2 rounded-lg border border-line2 bg-paper px-2.5 h-8 text-[12px] text-muted focus-within:bg-surface focus-within:border-line transition-colors">
+            <label className="flex w-full max-w-md items-center gap-2 rounded-lg border border-line2 bg-paper px-2.5 h-8 text-[12px] text-muted focus-within:bg-surface focus-within:border-soft transition-colors">
               <SearchIcon size={13} />
               <span className="sr-only">Search</span>
               <input
                 placeholder={searchPlaceholder}
-                className="bg-transparent outline-none w-full placeholder:text-soft text-ink"
+                /* Suppress the global :focus-visible navy outline (the "black
+                   box" when typing). The label's focus-within (white bg + soft
+                   grey border) is the focus indicator instead — clean + still
+                   a11y-visible. focus-visible:outline-none has higher specificity
+                   than the global :focus-visible rule, so it wins. */
+                className="w-full bg-transparent text-ink outline-none focus:outline-none focus-visible:outline-none placeholder:text-soft"
                 aria-label={searchPlaceholder}
               />
               <kbd className="text-[10px] font-mono text-soft border border-line2 rounded px-1.5 py-0.5 bg-surface hidden sm:inline">
