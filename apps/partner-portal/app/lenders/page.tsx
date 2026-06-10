@@ -115,7 +115,6 @@ export default function PublicLenderHubPage() {
         />
         <div className="max-w-6xl mx-auto px-6 lg:px-10 py-20 text-center">
           <span className="inline-flex items-center gap-2 rounded-full bg-white border border-gray-200 px-3 py-1 text-[11px] uppercase tracking-[0.18em] font-semibold text-gray-700">
-            <span className="size-1.5 rounded-full bg-emerald-500" />
             Open for new lender adapters
           </span>
           <h1 className="mt-5 text-[44px] md:text-[58px] font-bold tracking-tight leading-[1.05] text-[#0d1530] max-w-3xl mx-auto">
@@ -271,7 +270,7 @@ export default function PublicLenderHubPage() {
                     </div>
                   </div>
                   <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-700 inline-flex items-center gap-1 shrink-0">
-                    <span className="size-1.5 rounded-full bg-emerald-500" /> Active
+                    Active
                   </span>
                 </div>
 

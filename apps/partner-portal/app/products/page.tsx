@@ -9,7 +9,6 @@ import {
   Money,
   Apr,
   DataRow,
-  Banner,
   PackageIcon,
   ChartIcon,
 } from '@eazepay/ui/web';
@@ -32,12 +31,6 @@ export default function ProductsPage() {
         }
       />
       <PageBody>
-        <Banner intent="info" className="mb-4">
-          Eligibility rules execute in EazePay's deterministic rules engine before any external
-          lender call. This protects your stack from ineligible traffic and gives us a defensible
-          record of why a particular applicant did or did not surface to you.
-        </Banner>
-
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {products.map((p) => (
             <Card key={p.id}>
@@ -45,11 +38,7 @@ export default function ProductsPage() {
                 title={
                   <span className="flex items-center gap-2">
                     {p.name}{' '}
-                    {p.status === 'active' && (
-                      <StatusPill tone="success" dot>
-                        Active
-                      </StatusPill>
-                    )}
+                    {p.status === 'active' && <StatusPill tone="success">Active</StatusPill>}
                     {p.status === 'paused' && <StatusPill tone="warning">Paused</StatusPill>}
                     {p.status === 'draft' && <StatusPill tone="neutral">Draft</StatusPill>}
                   </span>

@@ -123,11 +123,7 @@ export default function FinanceApplicationsPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Master' }]}
-        title="Finance Applications"
-        description="View each referral partner's client finance applications and outcomes"
-      />
+      <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Finance Applications" />
       <PageBody>
         {/* Tab strip — Settlements lives under here instead of its own
             top-level nav entry. Both views read the same underlying

@@ -8,7 +8,6 @@ import {
   CardBody,
   Button,
   CodeBlock,
-  Banner,
   DataRow,
   StatusPill,
   BoltIcon,
@@ -26,7 +25,6 @@ export default function SandboxPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Partner Portal', href: '/' }, { label: 'Sandbox' }]}
         title="Sandbox"
-        description="A fully isolated, no-cost environment that mirrors EazePay's production orchestration end-to-end. Synthetic applicants, deterministic outcomes, full webhook + audit trail."
         meta={
           <>
             <StatusPill tone="info">https://sandbox.eazepay.com</StatusPill>
@@ -123,11 +121,6 @@ curl -X POST https://sandbox.eazepay.com/v1/partner/applications/{id}/respond \\
               description="Mirror your audit chain without touching real data. Useful for postmortem + regression tests."
             />
             <CardBody className="space-y-2">
-              <Banner intent="success">
-                When you replay a production decision into sandbox, EazePay seeds the synthetic
-                applicant with the same masked inputs that fed the original decision and routes
-                through the same policy version. You get a bit-for-bit reproducible decision pack.
-              </Banner>
               <div className="flex gap-2 pt-1">
                 <Button
                   trailingIcon={<ArrowRightIcon size={14} />}

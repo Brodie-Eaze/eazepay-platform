@@ -138,19 +138,13 @@ export default function OnboardingBusinessDetail() {
         }
         meta={
           <>
-            <StatusPill tone="accent" dot>
-              {STATUS_LABEL[biz.status]}
-            </StatusPill>
+            <StatusPill tone="accent">{STATUS_LABEL[biz.status]}</StatusPill>
             {biz.brands.map((br) => (
               <StatusPill key={br} tone="neutral">
                 {BRANDS[br].name}
               </StatusPill>
             ))}
-            {invitedByOperator && (
-              <StatusPill tone="info" dot>
-                Your invite
-              </StatusPill>
-            )}
+            {invitedByOperator && <StatusPill tone="info">Your invite</StatusPill>}
             <StatusPill tone="neutral">Last activity {ago(biz.lastActivityAt)}</StatusPill>
           </>
         }
@@ -279,9 +273,7 @@ function KybTrackerCard({ biz }: { biz: OnboardingBusiness }) {
             <li key={k} className="grid grid-cols-12 items-center px-5 py-3 hover:bg-bg-muted/40">
               <span className="col-span-5 text-[13px] font-medium text-fg">{KYB_LABEL[k]}</span>
               <span className="col-span-3">
-                <StatusPill tone={checkTone(state)} dot>
-                  {checkLabel(state)}
-                </StatusPill>
+                <StatusPill tone={checkTone(state)}>{checkLabel(state)}</StatusPill>
               </span>
               <span className="col-span-2 text-[11px] text-fg-muted">
                 {state === 'pass' ? 'cleared' : state === 'pending' ? '—' : 'requires review'}
@@ -351,7 +343,6 @@ function IntegrationsTrackerCard({ biz }: { biz: OnboardingBusiness }) {
                             ? 'warning'
                             : 'neutral'
                     }
-                    dot
                   >
                     {integrationStateLabel(state)}
                   </StatusPill>
@@ -446,7 +437,6 @@ function DocumentsCard({ biz }: { biz: OnboardingBusiness }) {
                           ? 'info'
                           : 'neutral'
                   }
-                  dot
                 >
                   {d.status}
                 </StatusPill>

@@ -127,11 +127,7 @@ export default function InvoicesPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Master' }]}
-        title="Billing"
-        description="Platform-fee invoicing for every active merchant · accounts-team workspace"
-      />
+      <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Billing" />
       <PageBody>
         {/* Tabs */}
         <div className="flex items-center gap-1 mb-4 border-b border-border">

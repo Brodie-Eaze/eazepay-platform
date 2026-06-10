@@ -9,7 +9,6 @@ import {
   DataTable,
   StatusPill,
   CodeBlock,
-  Banner,
   DataRow,
   type Column,
   WebhookIcon,
@@ -32,9 +31,7 @@ const columns: Column<WebhookDelivery>[] = [
       ) : d.status === 'failed' ? (
         <StatusPill tone="danger">{d.httpStatus ?? 'fail'}</StatusPill>
       ) : (
-        <StatusPill tone="neutral" dot>
-          queued
-        </StatusPill>
+        <StatusPill tone="neutral">queued</StatusPill>
       ),
   },
   { key: 'attempts', header: 'Attempts', align: 'right', cell: (d) => d.attempts },
@@ -72,7 +69,6 @@ export default function WebhooksPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Partner Portal', href: '/' }, { label: 'Webhooks' }]}
         title="Webhooks"
-        description="Inbound events from EazePay orchestration. Signed with HMAC-SHA256 + per-endpoint secret; replay-protected with timestamp + nonce."
         actions={<Button leadingIcon={<WebhookIcon size={16} />}>Add endpoint</Button>}
       />
       <PageBody>
@@ -91,7 +87,7 @@ export default function WebhooksPage() {
               <DataRow
                 label="Status"
                 value={
-                  <StatusPill tone="success" dot icon={<CheckIcon size={11} />}>
+                  <StatusPill tone="success" icon={<CheckIcon size={11} />}>
                     Healthy
                   </StatusPill>
                 }
@@ -142,12 +138,6 @@ export function verify(headers: Headers, raw: string, secret: string) {
             </CardBody>
           </Card>
         </div>
-
-        <Banner intent="info" className="mb-4">
-          We retry up to <strong>24h with exponential backoff</strong> on 5xx / network failures;
-          4xx surfaces immediately so you can fix endpoint-side. Every attempt is replayable from
-          this UI.
-        </Banner>
 
         <Card>
           <CardHeader

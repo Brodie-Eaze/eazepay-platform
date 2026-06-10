@@ -578,7 +578,7 @@ export function MonthlyBillingTab({ period, flash, version, bumpVersion }: Props
                         </span>
                         {fmtUsdCompact(r.feeAmountCents)}
                         {r.feeAmountOverridden && (
-                          <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+                          <span className="text-[10px] font-medium text-amber-700">overridden</span>
                         )}
                       </button>
                     )}

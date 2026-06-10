@@ -35,11 +35,7 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Account' }, { label: 'Settings' }]}
-        title="Settings"
-        description="Manage your account, business information, and notification preferences."
-      />
+      <PageHeader breadcrumbs={[{ label: 'Account' }, { label: 'Settings' }]} title="Settings" />
       <PageBody>
         <div className="space-y-4 max-w-3xl">
           {/* Business Information */}

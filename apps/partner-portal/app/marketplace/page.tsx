@@ -183,7 +183,6 @@ export default function ServiceMarketplacePage() {
       <PageHeader
         breadcrumbs={[{ label: 'Service' }, { label: 'Marketplace' }]}
         title="Marketplace"
-        description="Browse and discover services from other businesses in the EAZE Pay network."
         actions={<Button size="sm">+ List Your Service</Button>}
       />
       <PageBody>

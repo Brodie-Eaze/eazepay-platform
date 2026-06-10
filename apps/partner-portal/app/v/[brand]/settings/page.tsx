@@ -143,7 +143,7 @@ export default function BrandSettingsPage() {
               title="Payout bank account"
               description="Where commissions land twice a month. Bank changes are subject to dual-control approval."
               action={
-                <StatusPill tone="success" dot>
+                <StatusPill tone="success">
                   <BankIcon size={10} /> Verified
                 </StatusPill>
               }

@@ -132,11 +132,7 @@ export default function MarketplaceApprovalsPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Master' }]}
-        title="Marketplace Approvals"
-        description="Review and approve businesses requesting to list on the Marketplace"
-      />
+      <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Marketplace Approvals" />
       <PageBody>
         <div className="flex items-center gap-2 mb-3 flex-wrap">
           <button

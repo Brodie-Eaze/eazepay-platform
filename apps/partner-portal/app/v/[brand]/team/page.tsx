@@ -227,7 +227,7 @@ export default function BrandTeamPage() {
         }
         meta={
           <>
-            <StatusPill tone="success" dot>
+            <StatusPill tone="success">
               {counts.active}/{counts.total} active
             </StatusPill>
             <StatusPill tone={counts.mfa === counts.total ? 'success' : 'warning'}>
@@ -327,7 +327,6 @@ export default function BrandTeamPage() {
                                 ? 'neutral'
                                 : 'info'
                         }
-                        dot
                       >
                         {inv.status}
                       </StatusPill>
@@ -404,7 +403,6 @@ export default function BrandTeamPage() {
                             ? 'info'
                             : 'warning'
                       }
-                      dot
                     >
                       {m.status}
                     </StatusPill>

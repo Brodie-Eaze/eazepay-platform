@@ -149,9 +149,8 @@ export default function EventsPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Events' }]}
         title="Events"
-        description="Live tail of the domain event bus — filterable by type, actor, and target. EventBridge in prod, in-process emitter in dev."
         meta={
-          <StatusPill tone="success" dot>
+          <StatusPill tone="success">
             Stream live · {EVENT_SEED.length} events in last 30 min
           </StatusPill>
         }
@@ -188,9 +187,7 @@ export default function EventsPage() {
                   <div className="col-span-3 text-fg">{e.actor}</div>
                   <div className="col-span-3 text-fg-secondary truncate">{e.target}</div>
                   <div className="col-span-1 text-right">
-                    <StatusPill tone={tone[e.outcome]} dot>
-                      {e.outcome}
-                    </StatusPill>
+                    <StatusPill tone={tone[e.outcome]}>{e.outcome}</StatusPill>
                   </div>
                 </li>
               ))}

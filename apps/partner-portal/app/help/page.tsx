@@ -79,7 +79,6 @@ export default function HelpPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Account' }, { label: 'Help & support' }]}
         title="Help & support"
-        description="Documentation, contact channels, and a place to file a support ticket. Most questions are answered below within seconds."
         actions={
           <div className="flex items-center gap-2">
             <Button

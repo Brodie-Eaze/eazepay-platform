@@ -27,7 +27,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  Banner,
   type Column,
   UsersIcon,
   ShieldIcon,
@@ -271,13 +270,9 @@ export default function TeamPage() {
       header: 'Status',
       cell: (m) =>
         m.status === 'active' ? (
-          <StatusPill tone="success" dot>
-            Active
-          </StatusPill>
+          <StatusPill tone="success">Active</StatusPill>
         ) : m.status === 'invited' ? (
-          <StatusPill tone="info" dot>
-            Invited
-          </StatusPill>
+          <StatusPill tone="info">Invited</StatusPill>
         ) : (
           <StatusPill tone="neutral">Disabled</StatusPill>
         ),
@@ -312,10 +307,9 @@ export default function TeamPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master' }, { label: 'Internal team' }]}
         title="Internal team"
-        description="People with access to the EazePay command centre. Invite, change roles, disable — every change is written to the audit chain."
         meta={
           <>
-            <StatusPill tone="success" dot>
+            <StatusPill tone="success">
               {members.filter((m) => m.status === 'active').length} active
             </StatusPill>
             <StatusPill tone="info">
@@ -338,12 +332,6 @@ export default function TeamPage() {
         }
       />
       <PageBody>
-        <Banner intent="info" className="mb-4">
-          Hardware-key MFA is required for <strong>Master admin</strong> and <strong>Admin</strong>{' '}
-          roles. PII reads stay JIT-gated regardless of role. Removing someone instantly revokes
-          their refresh tokens.
-        </Banner>
-
         <Card padded className="mb-4">
           <div className="flex items-center gap-2 flex-wrap">
             {(['all', 'active', 'invited', 'disabled'] as const).map((f) => (

@@ -854,11 +854,7 @@ export default function BrandInsightsPage() {
           manual_review: 'warning',
           pending: 'info',
         };
-        return (
-          <StatusPill tone={tone[r.decision]} dot>
-            {r.decision.replace('_', ' ')}
-          </StatusPill>
-        );
+        return <StatusPill tone={tone[r.decision]}>{r.decision.replace('_', ' ')}</StatusPill>;
       },
       width: '13%',
     },
@@ -948,11 +944,7 @@ export default function BrandInsightsPage() {
           watch: 'warning',
           paused: 'danger',
         };
-        return (
-          <StatusPill tone={tone[r.status]} dot>
-            {r.status}
-          </StatusPill>
-        );
+        return <StatusPill tone={tone[r.status]}>{r.status}</StatusPill>;
       },
       width: '10%',
     },
@@ -1223,7 +1215,7 @@ export default function BrandInsightsPage() {
             action={
               <div className="flex gap-2">
                 <StatusPill tone="info">{lenderRows.length} lenders</StatusPill>
-                <StatusPill tone="success" dot>
+                <StatusPill tone="success">
                   {lenderRows.filter((r) => r.status === 'healthy').length} healthy
                 </StatusPill>
               </div>

@@ -351,9 +351,6 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
   }, []);
 
   const label = activeBrand ? BRANDS[activeBrand].name : 'Master · all products';
-  // Mono chrome — the only colour in the switcher is the A&E light-blue
-  // dot (decorative mark, never a value).
-  const labelColor = '#3B82F6';
 
   return (
     <div className="relative" ref={ref}>
@@ -361,7 +358,6 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
         onClick={() => setOpen((v) => !v)}
         className="h-9 rounded-md border border-line2 bg-surface px-3 text-[13px] font-medium text-ink2 flex items-center gap-2 transition hover:bg-paper hover:border-line"
       >
-        <span className="size-2 rounded-full" style={{ background: labelColor }} />
         {label}
         <ChevronDownIcon size={14} className="text-soft" />
       </button>
@@ -372,10 +368,6 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
             onClick={() => setOpen(false)}
             className={`block px-3 py-2.5 text-[13px] hover:bg-paper flex items-start gap-2 ${activeBrand === null ? 'bg-paper' : ''}`}
           >
-            <span
-              className="size-2 rounded-full mt-1.5 shrink-0"
-              style={{ background: labelColor }}
-            />
             <span className="flex-1">
               <span className="block font-semibold text-ink">Master · all products</span>
               <span className="block text-[11px] text-muted leading-snug">
@@ -398,10 +390,6 @@ function BrandSwitcher({ activeBrand }: { activeBrand: BrandCode | null }) {
                 onClick={() => setOpen(false)}
                 className={`block px-3 py-2 text-[13px] hover:bg-paper flex items-start gap-2 ${isActive ? 'bg-paper' : ''}`}
               >
-                <span
-                  className="size-2 rounded-full mt-1.5 shrink-0"
-                  style={{ background: labelColor }}
-                />
                 <span className="flex-1">
                   <span className="block font-medium text-ink">{b.name}</span>
                   <span className="block text-[11px] text-muted leading-snug">
@@ -750,7 +738,7 @@ export function Shell({ children }: { children: ReactNode }) {
               {envChip}
             </span>
             {!activeBrand && (
-              <StatusPill tone="success" dot className="hidden xl:inline-flex">
+              <StatusPill tone="success" className="hidden xl:inline-flex">
                 3 partners awaiting approval
               </StatusPill>
             )}

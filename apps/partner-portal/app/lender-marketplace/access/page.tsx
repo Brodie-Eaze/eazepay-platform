@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   PageHeader,
@@ -11,7 +11,6 @@ import {
   StatusPill,
   Input,
   Select,
-  Banner,
   DataTable,
   Money,
   type Column,
@@ -22,12 +21,11 @@ import {
   marketplaces,
   marketplaceLenders,
   partnerAccessOverrides as seedOverrides,
-  isLenderEnabledForPartner,
   tierLabel,
   type CreditTier,
   type PartnerAccessOverride,
 } from '../../../lib/marketplace-data';
-import { partners as partnerList } from '../../../lib/master-data';
+import { partners as partnerList, type PartnerSummary } from '../../../lib/master-data';
 
 type AccessStatus = { enabled: boolean; via: 'global' | 'override' | 'marketplace-paused' };
 
@@ -42,6 +40,168 @@ const TierPill = ({ tier }: { tier: CreditTier }) => {
           : ('neutral' as const);
   return <StatusPill tone={tone}>{tierLabel[tier]}</StatusPill>;
 };
+
+/** Cap on visible combobox matches — everything past this collapses into
+ *  a "keep typing" hint so the picker stays the same size at 9 partners
+ *  or 10,000. */
+const PICKER_LIMIT = 8;
+
+/**
+ * Searchable partner picker. Replaces the old fixed rail that listed
+ * every partner — that pattern dies at fleet scale, this one doesn't:
+ * the dropdown only ever renders the top N matches for the current
+ * query plus an "N more" hint. Filters on legal name and brand;
+ * arrow keys + Enter to select, Escape to dismiss.
+ */
+function PartnerCombobox({
+  selectedId,
+  onSelect,
+  overrideCountFor,
+}: {
+  selectedId: string;
+  onSelect: (id: string) => void;
+  overrideCountFor: (id: string) => number;
+}) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return partnerList;
+    return partnerList.filter(
+      (p) => p.legalName.toLowerCase().includes(q) || p.product.toLowerCase().includes(q),
+    );
+  }, [query]);
+
+  const visible = matches.slice(0, PICKER_LIMIT);
+  const hiddenCount = matches.length - visible.length;
+
+  // Click-away closes the listbox (same pattern as the shell's brand switcher).
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, []);
+
+  // Keep the active row inside the visible window as the query narrows.
+  useEffect(() => {
+    setActiveIndex((i) => Math.min(i, Math.max(visible.length - 1, 0)));
+  }, [visible.length]);
+
+  const pick = (p: PartnerSummary) => {
+    onSelect(p.id);
+    setQuery('');
+    setOpen(false);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      setOpen(true);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.min(i + 1, visible.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const p = visible[activeIndex];
+      if (p) pick(p);
+    } else if (e.key === 'Escape') {
+      setOpen(false);
+    }
+  };
+
+  return (
+    <div className="relative w-full sm:w-72" ref={rootRef}>
+      <label className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 h-9 text-[13px] focus-within:border-border-focus transition-colors">
+        <SearchIcon size={13} className="text-soft shrink-0" aria-hidden />
+        <span className="sr-only">Switch partner</span>
+        <input
+          role="combobox"
+          aria-expanded={open}
+          aria-controls="partner-picker-listbox"
+          aria-activedescendant={
+            open && visible[activeIndex] ? `partner-opt-${visible[activeIndex].id}` : undefined
+          }
+          aria-autocomplete="list"
+          placeholder="Switch partner — name or brand…"
+          className="bg-transparent outline-none w-full placeholder:text-soft text-ink"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+            setActiveIndex(0);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={onKeyDown}
+        />
+      </label>
+      {open && (
+        <ul
+          id="partner-picker-listbox"
+          role="listbox"
+          aria-label="Partners"
+          className="absolute left-0 right-0 top-10 z-20 rounded-lg border border-line bg-surface shadow-lg overflow-hidden"
+        >
+          {visible.map((p, i) => {
+            const overrideCount = overrideCountFor(p.id);
+            const isActive = i === activeIndex;
+            const isSelected = p.id === selectedId;
+            return (
+              <li
+                key={p.id}
+                id={`partner-opt-${p.id}`}
+                role="option"
+                aria-selected={isSelected}
+                // mousedown beats the input's blur so the pick lands
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pick(p);
+                }}
+                onMouseEnter={() => setActiveIndex(i)}
+                className={
+                  'flex items-center gap-2.5 px-3 py-2 cursor-pointer text-[13px] ' +
+                  (isActive ? 'bg-paper' : '')
+                }
+              >
+                <span className="size-7 rounded-full bg-bg-muted text-fg-secondary inline-flex items-center justify-center text-[10px] font-semibold shrink-0">
+                  {p.initials}
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block font-medium text-ink truncate">{p.legalName}</span>
+                  <span className="block text-[11px] text-muted">
+                    {p.product}
+                    {overrideCount > 0 &&
+                      ` · ${overrideCount} override${overrideCount === 1 ? '' : 's'}`}
+                  </span>
+                </span>
+                {isSelected && <span className="text-[10px] text-soft shrink-0">Current</span>}
+              </li>
+            );
+          })}
+          {visible.length === 0 && (
+            <li className="px-3 py-2.5 text-[12px] text-muted">No partner matches “{query}”</li>
+          )}
+          {hiddenCount > 0 && (
+            <li
+              aria-hidden
+              className="px-3 py-2 text-[11px] text-soft border-t border-line2 bg-paper"
+            >
+              {hiddenCount} more — keep typing
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export default function AccessMatrixPage() {
   const [selectedPartnerId, setSelectedPartnerId] = useState(partnerList[0]?.id ?? '');
@@ -217,8 +377,10 @@ export default function AccessMatrixPage() {
                 className="peer sr-only"
                 aria-label={`Toggle ${l.displayName} for this partner`}
               />
+              {/* Navy fill on, hairline grey off — A&E mono palette, no
+                  traffic-light colours. */}
               <span
-                className="relative h-5 w-9 rounded-full bg-bg-muted ring-1 ring-border transition-colors duration-200 peer-checked:bg-emerald-500 peer-checked:ring-emerald-600/40 peer-focus-visible:ring-2 peer-focus-visible:ring-border-focus"
+                className="relative h-5 w-9 rounded-full bg-line2 ring-1 ring-line transition-colors duration-200 peer-checked:bg-ink peer-checked:ring-ink/40 peer-focus-visible:ring-2 peer-focus-visible:ring-border-focus"
                 aria-hidden
               >
                 <span
@@ -243,7 +405,6 @@ export default function AccessMatrixPage() {
           { label: 'Access Matrix' },
         ]}
         title="Per-partner access matrix"
-        description="Override the global lender pool for one partner at a time. Force a lender on, deny it, or revert to the global default. Every change is written to the audit chain."
         actions={
           <Link href="/lender-marketplace">
             <Button variant="ghost" trailingIcon={<ArrowRightIcon size={14} />}>
@@ -253,123 +414,77 @@ export default function AccessMatrixPage() {
         }
       />
       <PageBody>
-        <Banner intent="info" className="mb-4" title="Inheritance rule">
-          When no override exists for a partner, the partner inherits the lender's{' '}
-          <strong>global</strong> state. An override row replaces inheritance — useful for
-          compliance holds, partner-requested allowlists, or one-off concessions. Overrides survive
-          marketplace pauses (the marketplace status is the highest fence).
-        </Banner>
-
-        <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
-          <Card className="xl:col-span-1 h-fit">
-            <CardHeader
-              title="Partners"
-              description={`${partnerList.length} merchants · click any row to scope the lender matrix`}
-            />
-            <CardBody padded={false}>
-              <div className="max-h-[640px] overflow-y-auto divide-y divide-border">
-                {partnerList.map((p) => {
-                  const overrideCount = overrides.filter((o) => o.merchantId === p.id).length;
-                  const isActive = p.id === selectedPartnerId;
-                  return (
-                    <button
-                      key={p.id}
-                      onClick={() => setSelectedPartnerId(p.id)}
-                      aria-pressed={isActive}
-                      className={
-                        'w-full px-4 py-3 text-left flex items-center gap-3 transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ' +
-                        (isActive
-                          ? 'bg-fg/[0.06] border-l-2 border-fg pl-[14px]'
-                          : 'hover:bg-bg-muted/40 border-l-2 border-transparent')
-                      }
-                    >
-                      <div
-                        className={
-                          'size-9 rounded-full flex items-center justify-center font-semibold text-[11px] shrink-0 ' +
-                          (isActive ? 'bg-fg text-bg-elevated' : 'bg-bg-muted text-fg-secondary')
-                        }
-                      >
-                        {p.initials}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium truncate text-fg">
-                          {p.legalName}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-fg-muted mt-0.5">
-                          <span className="truncate">{p.product}</span>
-                          {overrideCount > 0 && (
-                            <>
-                              <span aria-hidden>·</span>
-                              <span className="inline-flex items-center gap-1 text-amber-700">
-                                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
-                                {overrideCount} override{overrideCount === 1 ? '' : 's'}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      {isActive && (
-                        <ArrowRightIcon size={12} className="text-fg-muted shrink-0" aria-hidden />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </CardBody>
-          </Card>
-
-          <Card className="xl:col-span-3">
-            <CardHeader
-              title={
-                <span className="flex items-center gap-3">
-                  {partner.legalName}
+        {/* Partner context bar — who the matrix below is scoped to, plus
+            the picker. Search-first instead of a rail of every partner:
+            the rail capped out at dozens, the picker doesn't. */}
+        <Card className="mb-4">
+          <CardBody className="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-3.5">
+            <div className="flex items-center gap-3 flex-1 min-w-0">
+              <span className="size-9 rounded-full bg-fg text-bg-elevated inline-flex items-center justify-center text-[11px] font-semibold shrink-0">
+                {partner.initials}
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[14px] font-semibold text-ink truncate">
+                    {partner.legalName}
+                  </span>
                   <StatusPill tone="accent">{partner.product}</StatusPill>
-                </span>
-              }
-              description={
-                <span>
-                  Showing lenders that serve <strong>{partner.product}</strong> ·{' '}
-                  <strong>{effectiveEnabledForPartner}</strong> of {lenderRows.length} effectively
-                  enabled · <strong>{explicitOverridesForPartner}</strong> explicit override
-                  {explicitOverridesForPartner === 1 ? '' : 's'} for this partner
-                </span>
-              }
-              action={
-                <div className="flex items-center gap-2">
-                  <Input
-                    placeholder="Search lender…"
-                    leadingIcon={<SearchIcon size={14} />}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  <Select
-                    label=""
-                    value={marketplaceFilter}
-                    onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                      setMarketplaceFilter(e.target.value)
-                    }
-                    options={[
-                      { value: '', label: 'All marketplaces' },
-                      ...marketplaces.map((m) => ({ value: m.id, label: m.displayName })),
-                    ]}
-                  />
-                  <Link href={`/control-panel/${partner.id}`}>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      trailingIcon={<ArrowRightIcon size={12} />}
-                    >
-                      Open control panel
-                    </Button>
-                  </Link>
                 </div>
-              }
+                <p className="text-[12px] text-muted mt-0.5">
+                  <strong className="text-ink2 font-semibold">{effectiveEnabledForPartner}</strong>{' '}
+                  of {lenderRows.length} lenders enabled ·{' '}
+                  <strong className="text-ink2 font-semibold">{explicitOverridesForPartner}</strong>{' '}
+                  explicit override{explicitOverridesForPartner === 1 ? '' : 's'}
+                </p>
+              </div>
+            </div>
+            <PartnerCombobox
+              selectedId={selectedPartnerId}
+              onSelect={setSelectedPartnerId}
+              overrideCountFor={(id) => overrides.filter((o) => o.merchantId === id).length}
             />
-            <CardBody padded={false}>
-              <DataTable columns={columns} rows={lenderRows} rowKey={(l) => l.id} dense />
-            </CardBody>
-          </Card>
-        </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Lender access"
+            description={
+              <span>
+                Showing lenders that serve <strong>{partner.product}</strong>
+              </span>
+            }
+            action={
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="Search lender…"
+                  leadingIcon={<SearchIcon size={14} />}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                <Select
+                  label=""
+                  value={marketplaceFilter}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                    setMarketplaceFilter(e.target.value)
+                  }
+                  options={[
+                    { value: '', label: 'All marketplaces' },
+                    ...marketplaces.map((m) => ({ value: m.id, label: m.displayName })),
+                  ]}
+                />
+                <Link href={`/control-panel/${partner.id}`}>
+                  <Button size="sm" variant="secondary" trailingIcon={<ArrowRightIcon size={12} />}>
+                    Open control panel
+                  </Button>
+                </Link>
+              </div>
+            }
+          />
+          <CardBody padded={false}>
+            <DataTable columns={columns} rows={lenderRows} rowKey={(l) => l.id} dense />
+          </CardBody>
+        </Card>
       </PageBody>
     </>
   );

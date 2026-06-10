@@ -625,9 +625,7 @@ export default function PaymentLinksPage() {
                 title={`Send consumer financing link`}
                 description={`Generate a per-consumer ${CONSUMER_BRAND_LABEL[consumerBrand]} link, send via SMS or email, then watch the application live.`}
                 action={
-                  <StatusPill tone="accent" dot>
-                    {CONSUMER_BRAND_LABEL[consumerBrand]}
-                  </StatusPill>
+                  <StatusPill tone="accent">{CONSUMER_BRAND_LABEL[consumerBrand]}</StatusPill>
                 }
               />
               <CardBody>
@@ -926,10 +924,6 @@ export default function PaymentLinksPage() {
                             {relativeAgo(inv.createdAt)}
                           </div>
                           <div className="col-span-3 flex items-center gap-2">
-                            <span
-                              className="size-1.5 rounded-full bg-info animate-pulse"
-                              aria-hidden
-                            />
                             <StatusPill tone={tone}>{LIVE_STATUS_LABEL[liveStatus]}</StatusPill>
                           </div>
                           <div className="col-span-2 text-[11px] text-fg-muted">
@@ -1160,11 +1154,7 @@ export default function PaymentLinksPage() {
                             Disable
                           </Button>
                         )}
-                        {l.status === 'COMPLETED' && (
-                          <StatusPill tone="success" dot>
-                            Paid
-                          </StatusPill>
-                        )}
+                        {l.status === 'COMPLETED' && <StatusPill tone="success">Paid</StatusPill>}
                       </div>
                     </li>
                   );

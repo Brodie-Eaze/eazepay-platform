@@ -136,7 +136,6 @@ export default function ApiKeysPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Partner Portal', href: '/' }, { label: 'API keys' }]}
         title="API keys"
-        description="Server-to-server credentials for EazePay's lender adapter API. Keys are HMAC-signed and bound to scopes; secrets are only shown at creation."
         actions={
           <Button leadingIcon={<KeyIcon size={16} />} onClick={generate}>
             Generate key

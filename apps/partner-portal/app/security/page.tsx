@@ -150,7 +150,6 @@ export default function SecurityPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Account' }, { label: 'Security & 2FA' }]}
         title="Security & 2FA"
-        description="Two-factor authentication, device sessions, recovery codes, and recent sign-in activity for this operator account."
         actions={
           <Button
             size="sm"
@@ -181,7 +180,6 @@ export default function SecurityPage() {
               description="Time-based one-time-password from an authenticator app (Authy, 1Password, Google Authenticator)."
               action={
                 <span className="flex items-center gap-1.5">
-                  <span className={'size-2 rounded-full ' + (tfa ? 'bg-success' : 'bg-danger')} />
                   <span className="text-[11px] font-semibold text-fg-secondary">
                     {tfa ? 'Active' : 'Off'}
                   </span>
@@ -298,11 +296,7 @@ export default function SecurityPage() {
                 <li key={s.id} className="grid grid-cols-12 items-center px-5 py-3 text-[12px]">
                   <div className="col-span-3 font-medium text-fg flex items-center gap-2">
                     {s.device}
-                    {s.isCurrent && (
-                      <StatusPill tone="success" dot>
-                        This device
-                      </StatusPill>
-                    )}
+                    {s.isCurrent && <StatusPill tone="success">This device</StatusPill>}
                   </div>
                   <div className="col-span-3 text-fg-secondary">
                     {s.browser}
@@ -345,12 +339,6 @@ export default function SecurityPage() {
               {SIGN_INS.map((s, i) => (
                 <li key={i} className="flex items-center justify-between px-5 py-3 text-[12px]">
                   <div className="flex items-center gap-3">
-                    <span
-                      className={
-                        'size-2 rounded-full ' +
-                        (s.outcome === 'success' ? 'bg-success' : 'bg-danger')
-                      }
-                    />
                     <span className="text-fg font-medium">{s.city}</span>
                     <span className="text-fg-muted">·</span>
                     <span className="font-mono text-[11px] text-fg-muted">{s.ip}</span>

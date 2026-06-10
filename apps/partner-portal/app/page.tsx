@@ -89,7 +89,6 @@ export default function CommandCenter() {
       <PageHeader
         breadcrumbs={[{ label: 'Master' }, { label: 'Command Center' }]}
         title="Command Center"
-        description="Real-time picture of merchants, applications, funding, and credit distribution."
       />
       <PageBody>
         {/* ── KPI grid (6 cards) ── */}

@@ -223,9 +223,8 @@ export default function MerchantInvoicesPage() {
                     </div>
                     <div className="col-span-2 flex items-center justify-end gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${tone.bg} ${tone.text}`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${tone.bg} ${tone.text}`}
                       >
-                        <span className={`size-1.5 rounded-full ${tone.dot}`} />
                         {tone.label}
                       </span>
                     </div>

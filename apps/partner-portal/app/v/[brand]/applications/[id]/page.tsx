@@ -875,12 +875,7 @@ export default function DealDetailPage() {
             </span>
             <span>{app.customer}</span>
             <span className="inline-flex items-center gap-1.5">
-              {isLive && (
-                <span className="size-1.5 rounded-full bg-info animate-pulse" aria-hidden />
-              )}
-              <StatusPill tone={statusTone} dot={!isLive}>
-                {statusLabel}
-              </StatusPill>
+              <StatusPill tone={statusTone}>{statusLabel}</StatusPill>
             </span>
           </span>
         }
@@ -950,7 +945,7 @@ export default function DealDetailPage() {
             action={
               <div className="flex items-center gap-2">
                 {live && (
-                  <StatusPill tone={LIVE_STATUS_TONE[live.status]} dot>
+                  <StatusPill tone={LIVE_STATUS_TONE[live.status]}>
                     {LIVE_STATUS_LABEL[live.status]}
                   </StatusPill>
                 )}

@@ -117,7 +117,6 @@ export default function DeadLetterPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Dead Letter' }]}
         title="Dead Letter"
-        description="Messages parked after retry exhaustion — inspect, replay, or discard. Discards are audit-logged."
         actions={
           <Button
             size="sm"
@@ -158,9 +157,7 @@ export default function DeadLetterPage() {
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 mb-1">
-                        <StatusPill tone="warning" dot>
-                          {r.source}
-                        </StatusPill>
+                        <StatusPill tone="warning">{r.source}</StatusPill>
                         <span className="font-mono text-[11px] text-fg-muted">{r.id}</span>
                         <span className="text-[10px] text-fg-muted">·</span>
                         <span className="text-[11px] text-fg-muted">{r.attempts} attempts</span>

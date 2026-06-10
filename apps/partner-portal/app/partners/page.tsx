@@ -385,11 +385,7 @@ export default function PartnerDirectoryPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Master' }]}
-        title="Partner Directory"
-        description="Approved partners with full onboarding details"
-      />
+      <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Partner Directory" />
       <PageBody>
         <div className="flex items-center gap-2 mb-3">
           <span className="text-[11px] font-semibold text-fg-secondary bg-bg-elevated border border-border rounded-full px-3 py-1 inline-flex items-center gap-1.5">

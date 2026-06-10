@@ -8,7 +8,6 @@ import {
   CardBody,
   Button,
   StatusPill,
-  Banner,
   ArrowRightIcon,
   SendIcon,
   CheckIcon,
@@ -215,7 +214,6 @@ export default function OnboardingPipelinePage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Onboarding' }]}
         title="Onboarding Pipeline"
-        description="Every business EazePay is currently shepherding through configuration. Drill into any row to manage KYB, document requests, comms, and approval."
         actions={
           <div className="flex flex-wrap items-center gap-2 justify-start sm:justify-end">
             <Button size="sm" variant="secondary">
@@ -228,17 +226,13 @@ export default function OnboardingPipelinePage() {
         }
         meta={
           <>
-            <StatusPill tone="neutral" dot>
-              {counts.all} in flight
-            </StatusPill>
-            <StatusPill tone="accent" dot>
-              {counts.review} ready for review
-            </StatusPill>
-            <StatusPill tone="warning" dot>
+            <StatusPill tone="neutral">{counts.all} in flight</StatusPill>
+            <StatusPill tone="accent">{counts.review} ready for review</StatusPill>
+            <StatusPill tone="warning">
               {counts.docs_pending + counts.info_pending} waiting on customer
             </StatusPill>
             {invites.length > 0 && (
-              <StatusPill tone="info" dot>
+              <StatusPill tone="info">
                 {invites.filter((i) => i.status === 'active').length} active invites
               </StatusPill>
             )}
@@ -256,12 +250,6 @@ export default function OnboardingPipelinePage() {
             }}
           />
         )}
-
-        <Banner intent="info" className="mb-4">
-          <strong>How onboarding works.</strong> Generate a direct invite link for a brand, send it
-          to the business, and they land on a brand-locked onboarding wizard with their details
-          prefilled. On submit, the application is stamped with your invite token and shows up here.
-        </Banner>
 
         {/* Tabs */}
         <div className="flex flex-wrap items-center gap-1 mb-3 -mx-1">
@@ -480,9 +468,7 @@ function PipelineRow({
           <span className="md:hidden text-[10px] uppercase tracking-wider font-semibold text-fg-muted">
             Status
           </span>
-          <StatusPill tone={statusPillTone(biz.status)} dot>
-            {STATUS_LABEL[biz.status]}
-          </StatusPill>
+          <StatusPill tone={statusPillTone(biz.status)}>{STATUS_LABEL[biz.status]}</StatusPill>
         </div>
         <div className="md:col-span-2">
           <div className="flex items-center gap-2">
@@ -1022,14 +1008,9 @@ function InviteRowItem({ inv }: { inv: InviteRow }) {
           Brand
         </span>
         <span
-          className="inline-flex items-center gap-1.5 text-[11px] font-semibold"
+          className="inline-flex items-center text-[11px] font-semibold"
           style={{ color: brandMeta?.accent }}
         >
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ background: brandMeta?.accent }}
-            aria-hidden
-          />
           {brandMeta?.name}
         </span>
       </div>
@@ -1041,7 +1022,6 @@ function InviteRowItem({ inv }: { inv: InviteRow }) {
           tone={
             inv.status === 'active' ? 'info' : inv.status === 'redeemed' ? 'success' : 'neutral'
           }
-          dot
         >
           {inv.status === 'active' ? 'Active' : inv.status === 'redeemed' ? 'Redeemed' : 'Expired'}
         </StatusPill>

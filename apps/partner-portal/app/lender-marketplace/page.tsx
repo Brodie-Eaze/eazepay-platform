@@ -115,7 +115,6 @@ export default function LendersPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master' }, { label: 'Lenders' }]}
         title="Lender Panel"
-        description="Direct integrations + marketplace adapters. Toggle availability, inspect approval volume."
         actions={
           <div className="flex flex-wrap items-center gap-2 justify-end">
             <Link href="/docs">

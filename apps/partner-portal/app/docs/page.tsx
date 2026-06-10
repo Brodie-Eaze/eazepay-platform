@@ -22,7 +22,6 @@ export default function DocsPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Partner Portal', href: '/' }, { label: 'Documentation' }]}
         title="Lender adapter documentation"
-        description="The full contract: schemas, signing, error model, replay, SLAs, audit-trail handoff, and the bank-partner-of-record handshake."
         actions={
           <>
             <Link href="/lenders">

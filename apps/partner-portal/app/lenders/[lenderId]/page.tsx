@@ -124,7 +124,7 @@ export default function LenderDetailPage({ params }: { params: { lenderId: strin
         </div>
 
         <div className="mt-6 inline-flex items-center gap-2 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] uppercase tracking-[0.18em] font-semibold text-emerald-700">
-          <span className="size-1.5 rounded-full bg-emerald-500" /> Active on the rail
+          Active on the rail
         </div>
 
         <dl className="mt-7 grid grid-cols-2 md:grid-cols-4 gap-3">

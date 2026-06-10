@@ -17,7 +17,13 @@ import {
   type ButtonSize,
 } from '@eazepay/ui/web';
 import { Modal, ErrorBanner } from '../../components/a11y';
-import { Panel, PanelHeader, KpiTile, HealthBar, STATUS_PILL_CLASS } from '../../components/ae-panel';
+import {
+  Panel,
+  PanelHeader,
+  KpiTile,
+  HealthBar,
+  STATUS_PILL_CLASS,
+} from '../../components/ae-panel';
 
 /* Local typed re-export — the upstream Button declares its props via a
  * destructured function signature, which strict TS JSX inference doesn't
@@ -268,7 +274,6 @@ export default function ControlPanelPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master' }, { label: 'Control Panel' }]}
         title="Control Panel"
-        description="Full partner management — profiles, applications, payouts, users, and lender access"
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <Button
@@ -437,7 +442,11 @@ export default function ControlPanelPage() {
             <tbody>
               {sorted.length === 0 && (
                 <tr>
-                  <td colSpan={8} role="status" className="px-5 py-14 text-center text-[13px] text-muted">
+                  <td
+                    colSpan={8}
+                    role="status"
+                    className="px-5 py-14 text-center text-[13px] text-muted"
+                  >
                     No partners match —{' '}
                     <button
                       type="button"
@@ -510,10 +519,7 @@ export default function ControlPanelPage() {
                       {health && <HealthBar score={health.score} band={health.band} width="w-14" />}
                     </td>
                     {/* Kebab — non-navigating zone; stop the row click here. */}
-                    <td
-                      className={`${cell} text-right`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <td className={`${cell} text-right`} onClick={(e) => e.stopPropagation()}>
                       <div className="relative inline-block">
                         <button
                           type="button"

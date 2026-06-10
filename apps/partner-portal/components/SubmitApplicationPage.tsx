@@ -258,11 +258,7 @@ function SendRow({
     <div>
       <p className="text-[10px] uppercase tracking-[0.16em] font-semibold text-fg-secondary mb-2 flex items-center gap-2">
         {label}
-        {sentTo && (
-          <StatusPill tone="success" dot>
-            Sent to {sentTo}
-          </StatusPill>
-        )}
+        {sentTo && <StatusPill tone="success">Sent to {sentTo}</StatusPill>}
       </p>
       <div className="flex flex-col md:flex-row gap-2.5">
         <input

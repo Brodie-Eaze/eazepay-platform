@@ -240,7 +240,6 @@ export default function ReportsPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Analytics' }, { label: 'Reports' }]}
         title="Reports"
-        description="Operational reporting across the partner network — financials, lender performance, compliance posture."
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <Button size="sm" variant="secondary" onClick={() => setShowSchedules((v) => !v)}>

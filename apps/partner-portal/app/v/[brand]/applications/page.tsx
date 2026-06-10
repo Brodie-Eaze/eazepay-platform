@@ -109,17 +109,8 @@ const statusPill = (s: ApplicationRow['status']) => {
   if (s === 'funded') return <StatusPill tone="success">Funded</StatusPill>;
   if (s === 'approved') return <StatusPill tone="success">Approved</StatusPill>;
   if (s === 'declined') return <StatusPill tone="danger">Declined</StatusPill>;
-  if (s === 'in_review')
-    return (
-      <StatusPill tone="warning" dot>
-        In review
-      </StatusPill>
-    );
-  return (
-    <StatusPill tone="info" dot>
-      Submitted
-    </StatusPill>
-  );
+  if (s === 'in_review') return <StatusPill tone="warning">In review</StatusPill>;
+  return <StatusPill tone="info">Submitted</StatusPill>;
 };
 
 export default function VerticalApplicationsPage() {
@@ -383,10 +374,11 @@ export default function VerticalApplicationsPage() {
         <div className="flex items-center gap-2">
           {myAppIds.has(a.id) && (
             <span
-              className="size-1.5 rounded-full bg-info animate-pulse shrink-0"
-              aria-label="Your invite"
+              className="text-[10px] font-semibold text-info shrink-0"
               title="You sent this consumer the financing link"
-            />
+            >
+              Yours
+            </span>
           )}
           <div>
             <div className="font-medium">{a.customer}</div>
@@ -425,15 +417,11 @@ export default function VerticalApplicationsPage() {
         const live = liveStatusById[a.id];
         if (!live) {
           return (
-            <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-muted">
-              <span className="size-1.5 rounded-full bg-bg-muted" aria-hidden />
-              waiting
-            </span>
+            <span className="inline-flex items-center text-[12px] text-fg-muted">waiting</span>
           );
         }
         return (
           <div className="flex items-center gap-2">
-            <span className="size-1.5 rounded-full bg-info animate-pulse shrink-0" aria-hidden />
             <StatusPill tone={LIVE_STATUS_TONE[live.status]}>
               {LIVE_STATUS_LABEL[live.status]}
             </StatusPill>
@@ -520,9 +508,6 @@ export default function VerticalApplicationsPage() {
               }
               aria-pressed={onlyMyInvites}
             >
-              <span
-                className={'size-1.5 rounded-full ' + (onlyMyInvites ? 'bg-accent' : 'bg-fg-muted')}
-              />
               Show only my invites
               <span className="text-fg-muted font-mono">({myAppIds.size})</span>
             </button>

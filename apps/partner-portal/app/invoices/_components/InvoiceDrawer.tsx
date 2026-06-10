@@ -104,11 +104,7 @@ export function InvoiceDrawer({ invoice, actor, onClose, onMutated }: Props) {
           <DialogTitle className="flex items-center gap-2 flex-wrap">
             <span>{invoice.merchant}</span>
             <span className="font-mono text-[12px] text-fg-muted">{invoice.invoiceNo}</span>
-            {invoice.voided && (
-              <StatusPill tone="danger" dot>
-                Voided
-              </StatusPill>
-            )}
+            {invoice.voided && <StatusPill tone="danger">Voided</StatusPill>}
           </DialogTitle>
           <DialogDescription>
             {invoice.vertical} · {invoice.periodLabel} · {invoice.email}

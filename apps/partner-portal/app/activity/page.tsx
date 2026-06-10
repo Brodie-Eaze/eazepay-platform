@@ -52,11 +52,7 @@ export default function ActivityPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={[{ label: 'Master' }]}
-        title="Live Activity"
-        description="Real-time feed of every event across every partner portal. SSE-backed; reconnects automatically; replays missed events on reconnect."
-      />
+      <PageHeader breadcrumbs={[{ label: 'Master' }]} title="Live Activity" />
       <PageBody>
         <Card className="mb-4">
           <CardBody className="flex items-center justify-between px-5 py-3 text-[13px]">

@@ -12,7 +12,6 @@ import {
   StatusPill,
   Money,
   Button,
-  Banner,
   type Column,
 } from '@eazepay/ui/web';
 
@@ -96,9 +95,7 @@ const columns: Column<Settlement>[] = [
       s.status === 'paid' ? (
         <StatusPill tone="success">Paid</StatusPill>
       ) : s.status === 'in_flight' ? (
-        <StatusPill tone="info" dot>
-          In flight (RTP)
-        </StatusPill>
+        <StatusPill tone="info">In flight (RTP)</StatusPill>
       ) : (
         <StatusPill tone="neutral">Scheduled</StatusPill>
       ),
@@ -149,7 +146,6 @@ export default function SettlementsPage() {
           { label: 'Settlements' },
         ]}
         title="Funding & settlements"
-        description="Weekly net settlement to your operating account. Reconciled against the loan tape line-by-line; full breakdown on each row."
         actions={
           <div className="flex items-center gap-2">
             <Link
@@ -205,12 +201,6 @@ export default function SettlementsPage() {
             hint="0 unresolved breaks in last 90d"
           />
         </div>
-
-        <Banner intent="info" className="mb-4">
-          Settlement uses your bank-of-record's RTP rails (Cross River) with same-day ACH fallback.
-          A signed receipt is sent to your S3 bucket on each transfer and recorded in the audit
-          chain.
-        </Banner>
 
         <DataTable columns={columns} rows={settlements} rowKey={(s) => s.id} />
       </PageBody>

@@ -222,7 +222,6 @@ export default function BrandApiKeysPage() {
                             ? 'danger'
                             : 'warning'
                       }
-                      dot
                     >
                       {w.status}
                     </StatusPill>

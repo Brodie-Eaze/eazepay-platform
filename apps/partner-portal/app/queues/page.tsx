@@ -139,7 +139,6 @@ export default function QueuesPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Master', href: '/' }, { label: 'Queues' }]}
         title="Queues"
-        description="Background job queues — BullMQ on Redis. Inspect depth, retry counts, worker health."
         actions={
           <div className="flex gap-2">
             <Button size="sm" variant="secondary" onClick={() => flash('Stats refreshed')}>
@@ -210,7 +209,7 @@ export default function QueuesPage() {
                     </div>
                     <div className="col-span-1 text-right tabular-nums">{q.workers}</div>
                     <div className="col-span-1">
-                      <StatusPill tone={tone as 'success' | 'warning' | 'danger'} dot>
+                      <StatusPill tone={tone as 'success' | 'warning' | 'danger'}>
                         {q.status}
                       </StatusPill>
                     </div>

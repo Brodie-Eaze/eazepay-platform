@@ -353,9 +353,7 @@ export default function OnboardingPage() {
                       <div className="text-[13px] font-medium">{title}</div>
                       <div className="text-[12px] text-fg-muted">{desc}</div>
                     </div>
-                    <StatusPill tone="success" dot>
-                      Ready to run
-                    </StatusPill>
+                    <StatusPill tone="success">Ready to run</StatusPill>
                   </div>
                 ))}
               </div>
@@ -501,17 +499,12 @@ export default function OnboardingPage() {
 
               {isSingleBrand ? (
                 <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-[12px] text-fg-secondary">
-                  <span
-                    className="size-2 rounded-full"
-                    style={{ background: BRANDS[activeBrands[0]!].accentHex }}
-                  />
                   Landing in your{' '}
                   <strong className="text-fg">{BRANDS[activeBrands[0]!].name}</strong> portal —
                   single-vertical scope.
                 </div>
               ) : activeBrands.length > 1 ? (
                 <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-[12px] text-fg-secondary">
-                  <span className="size-2 rounded-full bg-accent" />
                   Landing in the <strong className="text-fg">Master command centre</strong> —{' '}
                   {activeBrands.map((b) => BRANDS[b].name).join(' + ')} all visible.
                 </div>

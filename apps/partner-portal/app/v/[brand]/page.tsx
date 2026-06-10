@@ -976,9 +976,7 @@ export default function BrandHomePage() {
                                 className="block px-3 py-3"
                                 tabIndex={-1}
                               >
-                                <StatusPill tone={pill.tone} dot>
-                                  {pill.label}
-                                </StatusPill>
+                                <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
                               </Link>
                             </td>
                             <td className="p-0">

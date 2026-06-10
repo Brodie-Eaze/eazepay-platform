@@ -116,7 +116,6 @@ export default function AuditPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Account' }, { label: 'Audit log' }]}
         title="Audit log"
-        description="Append-only record of every state-changing action across the platform. 7-year retention per AU record-keeping rules."
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -221,9 +220,7 @@ export default function AuditPage() {
                   <div className="col-span-3 text-fg truncate">{e.target}</div>
                   <div className="col-span-1 font-mono text-[10px] text-fg-muted">{e.ip}</div>
                   <div className="col-span-1 text-right">
-                    <StatusPill tone={outcomeTone[e.outcome]} dot>
-                      {e.outcome}
-                    </StatusPill>
+                    <StatusPill tone={outcomeTone[e.outcome]}>{e.outcome}</StatusPill>
                   </div>
                 </li>
               ))}
