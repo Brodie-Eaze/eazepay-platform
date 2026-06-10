@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   PageHeader,
   PageBody,
@@ -16,7 +17,7 @@ import {
   type ButtonSize,
 } from '@eazepay/ui/web';
 import { Modal, ErrorBanner } from '../../components/a11y';
-import { KpiTile, HealthBar, STATUS_PILL_CLASS } from '../../components/ae-panel';
+import { Panel, PanelHeader, KpiTile, HealthBar, STATUS_PILL_CLASS } from '../../components/ae-panel';
 
 /* Local typed re-export — the upstream Button declares its props via a
  * destructured function signature, which strict TS JSX inference doesn't
@@ -48,15 +49,22 @@ import { readInvoiceOverrides, type InvoiceOverride } from '../../lib/invoicing'
 
 /**
  * Control Panel — operational list of every partner on the platform,
- * rendered as the A&E Solutions Intelligence business-card grid.
+ * rendered as a dense A&E enterprise table (Stripe-customers density in
+ * A&E chrome). The business-card grid was retired: at thousands of
+ * partners a grid stops making sense as an operational surface.
  *
  *  - Real master roster from lib/master-data.ts (no more 3-row stub).
- *  - Cards are clickable Links to /control-panel/[partnerId].
- *  - Each card has a kebab popover with quick actions (Suspend, Reactivate,
+ *  - Rows click through to /control-panel/[partnerId]; the kebab cell is
+ *    a non-navigating zone.
+ *  - Client-side column sort (partner / funded / approval / net funded /
+ *    health), default net-funded desc. Sticky header + footer scaffold so
+ *    server-side sort + pagination slot in when the real API lands.
+ *  - Each row has a kebab popover with quick actions (Suspend, Reactivate,
  *    View applications, View payouts, Lender access).
  *  - "Add Partner" modal — optimistic state push (engineer wires backend later).
- *  - "Refresh" button shuffles the visible order deterministically so the
- *    page feels live; useful for showing reactivity.
+ *  - "Refresh" button shuffles the pre-sort order deterministically; with a
+ *    column sort always applied it only breaks ties now — kept so the
+ *    button's wiring survives for the live API.
  *  - KPI strip at the top: total partners, active, suspended, funded volume.
  */
 
@@ -85,22 +93,44 @@ function seed(): LocalPartner[] {
   }));
 }
 
-/** Decided-application approval rate — '—' when nothing has been decided. */
-function approvalRateLabel(partnerId: string): string {
+/** Decided-application approval rate — null when nothing has been decided. */
+function approvalRate(partnerId: string): number | null {
   const decided = applicationsForPartner(partnerId).filter(
     (a) => a.status === 'approved' || a.status === 'funded' || a.status === 'declined',
   );
-  if (decided.length === 0) return '—';
+  if (decided.length === 0) return null;
   const positives = decided.filter((a) => a.status !== 'declined').length;
-  return `${Math.round((positives / decided.length) * 100)}%`;
+  return Math.round((positives / decided.length) * 100);
 }
 
+/** Display form — em-dash when the rate is undecidable. */
+function approvalRateLabel(partnerId: string): string {
+  const rate = approvalRate(partnerId);
+  return rate === null ? '—' : `${rate}%`;
+}
+
+/* Column sort — client-side over the filtered array. When the live API
+ * paginates server-side, sortKey/sortDir become query params instead. */
+type SortKey = 'partner' | 'funded' | 'approval' | 'net' | 'health';
+type SortDir = 'asc' | 'desc';
+
+const SORT_LABEL: Record<SortKey, string> = {
+  partner: 'partner name',
+  funded: 'funded count',
+  approval: 'approval rate',
+  net: 'net funded',
+  health: 'health score',
+};
+
 export default function ControlPanelPage() {
+  const router = useRouter();
   const [rows, setRows] = useState<LocalPartner[]>(seed);
   const [search, setSearch] = useState('');
   const [niche, setNiche] = useState<Niche | ''>('');
   const [status, setStatus] = useState<LocalPartner['uiStatus'] | ''>('');
   const [sortSeed, setSortSeed] = useState(0);
+  const [sortKey, setSortKey] = useState<SortKey>('net');
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [openKebab, setOpenKebab] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -158,6 +188,43 @@ export default function ControlPanelPage() {
     }
     return m;
   }, [rows, invoiceOverrides, healthAsOf]);
+
+  /* Column sort over the filtered array — default net funded desc. Nulls
+   * (undecided approval, missing health) sink to the bottom either way. */
+  const sorted = useMemo(() => {
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const val = (p: LocalPartner): number | string => {
+      switch (sortKey) {
+        case 'partner':
+          return p.legalName.toLowerCase();
+        case 'funded':
+          return p.fundedCount;
+        case 'approval':
+          return approvalRate(p.id) ?? (dir === 1 ? Infinity : -Infinity);
+        case 'net':
+          return p.netCents;
+        case 'health':
+          return healthById.get(p.id)?.score ?? (dir === 1 ? Infinity : -Infinity);
+      }
+    };
+    return [...filtered].sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      if (va < vb) return -1 * dir;
+      if (va > vb) return 1 * dir;
+      return 0;
+    });
+  }, [filtered, sortKey, sortDir, healthById]);
+
+  function toggleSort(key: SortKey) {
+    if (key === sortKey) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      // Text sorts read naturally ascending; metrics lead with the biggest.
+      setSortDir(key === 'partner' ? 'asc' : 'desc');
+    }
+  }
 
   /* Stats. */
   const stats = useMemo(() => {
@@ -307,55 +374,147 @@ export default function ControlPanelPage() {
           )}
         </p>
 
-        {/* Section header — A&E "ALL BUSINESSES · 9 OPERATING" treatment. */}
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">
-            All partners · {stats.active} active
-          </h2>
-          <span className="numeric text-[11px] text-soft">{filtered.length} shown</span>
-        </div>
-
-        {filtered.length === 0 ? (
-          <div role="status" className="py-14 text-center text-[13px] text-muted">
-            No partners match —{' '}
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="text-blue-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
-            >
-              clear filters
-            </button>
-          </div>
-        ) : (
-          <ul
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 list-none p-0 m-0"
-            aria-label={`${filtered.length} partners`}
+        {/* Partner table — A&E panel chrome, Stripe-customers density.
+         * Sticky header + footer scaffold are sized for thousands of rows;
+         * the demo roster of 9 just doesn't exercise them yet. */}
+        <Panel>
+          <PanelHeader
+            title="All partners"
+            description={`${stats.active} active · sorted by ${SORT_LABEL[sortKey]}`}
+            action={<span className="numeric text-[11px] text-soft">{sorted.length} shown</span>}
+          />
+          <table
+            className="w-full border-separate border-spacing-0"
+            aria-label={`${sorted.length} partners`}
           >
-            {filtered.map((p) => {
-              const health = healthById.get(p.id);
-              return (
-                <li
-                  key={p.id}
-                  className="card relative p-4 transition hover:ring-1 hover:ring-blue-500"
-                >
-                  {/* Name + eyebrow; the link stretches across the card. */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+            <thead>
+              <tr>
+                <SortableTh
+                  label="Partner"
+                  active={sortKey === 'partner'}
+                  dir={sortDir}
+                  onSort={() => toggleSort('partner')}
+                />
+                <StaticTh>Status</StaticTh>
+                <SortableTh
+                  label="Funded"
+                  active={sortKey === 'funded'}
+                  dir={sortDir}
+                  onSort={() => toggleSort('funded')}
+                  align="right"
+                  className="hidden sm:table-cell"
+                />
+                <SortableTh
+                  label="Approval"
+                  active={sortKey === 'approval'}
+                  dir={sortDir}
+                  onSort={() => toggleSort('approval')}
+                  align="right"
+                  className="hidden md:table-cell"
+                />
+                <StaticTh align="right" className="hidden md:table-cell">
+                  Avg deal
+                </StaticTh>
+                <SortableTh
+                  label="Net funded"
+                  active={sortKey === 'net'}
+                  dir={sortDir}
+                  onSort={() => toggleSort('net')}
+                  align="right"
+                />
+                <SortableTh
+                  label="Health"
+                  active={sortKey === 'health'}
+                  dir={sortDir}
+                  onSort={() => toggleSort('health')}
+                  className="hidden sm:table-cell"
+                />
+                <StaticTh align="right">
+                  <span className="sr-only">Actions</span>
+                </StaticTh>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.length === 0 && (
+                <tr>
+                  <td colSpan={8} role="status" className="px-5 py-14 text-center text-[13px] text-muted">
+                    No partners match —{' '}
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="text-blue-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
+                    >
+                      clear filters
+                    </button>
+                  </td>
+                </tr>
+              )}
+              {sorted.map((p, idx) => {
+                const health = healthById.get(p.id);
+                /* Last row borderless — the footer's border-t draws the close. */
+                const cell = `px-5 py-3 align-middle ${
+                  idx === sorted.length - 1 ? '' : 'border-b border-line2'
+                }`;
+                return (
+                  <tr
+                    key={p.id}
+                    onClick={() => router.push(`/control-panel/${p.id}`)}
+                    className="cursor-pointer hover:bg-paper transition-colors"
+                  >
+                    {/* PARTNER — name + product·niche eyebrow; the Link keeps
+                     * keyboard navigation while the row handles pointer clicks. */}
+                    <td className={cell}>
                       <Link
                         href={`/control-panel/${p.id}`}
-                        className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded after:absolute after:inset-0 after:rounded-xl"
+                        onClick={(e) => e.stopPropagation()}
+                        className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus rounded"
                       >
-                        <p className="text-[15px] font-semibold leading-tight text-ink truncate">
+                        <span className="block max-w-[280px] truncate text-[13px] font-semibold leading-tight text-ink">
                           {p.legalName}
-                        </p>
+                        </span>
                       </Link>
-                      <p className="eyebrow mt-1">
+                      <span className="eyebrow mt-0.5 block">
                         {p.product} · {nicheLabel[p.niche]}
-                      </p>
-                    </div>
-                    <div className="relative z-10 flex items-center gap-1.5 shrink-0">
+                      </span>
+                    </td>
+                    <td className={cell}>
                       <span className={STATUS_PILL_CLASS[p.uiStatus]}>{p.uiStatus}</span>
-                      <div className="relative">
+                    </td>
+                    <td className={`${cell} hidden text-right sm:table-cell`}>
+                      <span className="numeric text-[13px] text-ink2">{p.fundedCount}</span>
+                    </td>
+                    <td className={`${cell} hidden text-right md:table-cell`}>
+                      <span className="numeric text-[13px] text-ink2">
+                        {approvalRateLabel(p.id)}
+                      </span>
+                    </td>
+                    <td className={`${cell} hidden text-right md:table-cell`}>
+                      <span className="numeric text-[13px] text-ink2">
+                        {p.fundedCount > 0 ? (
+                          <Money cents={Math.round(p.netCents / p.fundedCount)} compact />
+                        ) : (
+                          '—'
+                        )}
+                      </span>
+                    </td>
+                    {/* NET FUNDED — the anchor metric, bold ink. */}
+                    <td className={`${cell} text-right`}>
+                      <span className="numeric text-[13px] font-bold tracking-tight text-ink">
+                        <Money cents={p.netCents} compact />
+                      </span>
+                    </td>
+                    <td
+                      className={`${cell} hidden sm:table-cell`}
+                      title={health?.reasons[0] ?? 'No active risk factors'}
+                    >
+                      {health && <HealthBar score={health.score} band={health.band} width="w-14" />}
+                    </td>
+                    {/* Kebab — non-navigating zone; stop the row click here. */}
+                    <td
+                      className={`${cell} text-right`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="relative inline-block">
                         <button
                           type="button"
                           aria-label={`Quick actions for ${p.legalName}`}
@@ -387,7 +546,7 @@ export default function ControlPanelPage() {
                             <div
                               role="menu"
                               aria-label={`Actions for ${p.legalName}`}
-                              className="absolute right-0 top-8 z-30 w-56 rounded-lg border border-line bg-surface shadow-lg py-1 text-[12px]"
+                              className="absolute right-0 top-8 z-30 w-56 rounded-lg border border-line bg-surface shadow-lg py-1 text-[12px] text-left"
                             >
                               {p.uiStatus !== 'Suspended' && (
                                 <KebabItem
@@ -435,51 +594,23 @@ export default function ControlPanelPage() {
                           </>
                         )}
                       </div>
-                    </div>
-                  </div>
-
-                  {/* Big net-funded figure — navy, tabular. */}
-                  <p className="numeric mt-2.5 text-[20px] font-bold tracking-tight leading-none text-ink">
-                    <Money cents={p.netCents} compact />
-                  </p>
-                  <p className="eyebrow mt-1">net funded · all-time</p>
-
-                  {/* Mini-stat rail. */}
-                  <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-                    <div>
-                      <p className="eyebrow">Funded</p>
-                      <p className="numeric text-[11px] text-ink2">{p.fundedCount}</p>
-                    </div>
-                    <div>
-                      <p className="eyebrow">Approval</p>
-                      <p className="numeric text-[11px] text-ink2">{approvalRateLabel(p.id)}</p>
-                    </div>
-                    <div>
-                      <p className="eyebrow">Avg deal</p>
-                      <p className="numeric text-[11px] text-ink2">
-                        {p.fundedCount > 0 ? (
-                          <Money cents={Math.round(p.netCents / p.fundedCount)} compact />
-                        ) : (
-                          '—'
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Score bar — the A&E 80/89/90/91 form. */}
-                  {health && (
-                    <div
-                      className="mt-3 border-t border-line2 pt-2.5"
-                      title={health.reasons[0] ?? 'No active risk factors'}
-                    >
-                      <HealthBar score={health.score} band={health.band} />
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {/* Footer scaffold — page controls slot in on the right once the
+           * live API paginates server-side. No fake buttons until then. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-line2">
+            <p className="text-[12px] text-muted">
+              Showing {sorted.length} of {rows.length} partners
+            </p>
+            <p className="text-[11px] text-soft">
+              All partners loaded — pagination arrives with the live API
+            </p>
+          </div>
+        </Panel>
       </PageBody>
 
       {showAdd && <AddPartnerModal onClose={() => setShowAdd(false)} onAdd={addPartner} />}
@@ -491,6 +622,68 @@ export default function ControlPanelPage() {
 /* ----------------------------------------------------------------------- */
 /*  Sub-components                                                          */
 /* ----------------------------------------------------------------------- */
+
+/* Header cells — 11px uppercase tracked, sticky so the header holds when
+ * the roster is thousands of rows deep. White bg covers rows sliding under. */
+const TH_BASE =
+  'sticky top-0 z-10 bg-surface px-5 py-3 text-[11px] font-medium uppercase tracking-[0.08em] border-b border-line2 whitespace-nowrap';
+
+function SortableTh({
+  label,
+  active,
+  dir,
+  onSort,
+  align = 'left',
+  className = '',
+}: {
+  label: string;
+  active: boolean;
+  dir: SortDir;
+  onSort: () => void;
+  align?: 'left' | 'right';
+  className?: string;
+}) {
+  return (
+    <th
+      scope="col"
+      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}
+      className={`${TH_BASE} ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
+    >
+      <button
+        type="button"
+        onClick={onSort}
+        className={`inline-flex items-center gap-1 uppercase tracking-[0.08em] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus ${
+          active ? 'text-ink' : 'text-muted hover:text-ink'
+        }`}
+      >
+        {label}
+        {/* Invisible (not absent) when inactive — keeps column widths stable. */}
+        <span aria-hidden className={`text-[8px] leading-none ${active ? '' : 'invisible'}`}>
+          {active && dir === 'asc' ? '▲' : '▼'}
+        </span>
+      </button>
+    </th>
+  );
+}
+
+function StaticTh({
+  children,
+  align = 'left',
+  className = '',
+}: {
+  children: React.ReactNode;
+  align?: 'left' | 'right';
+  className?: string;
+}) {
+  return (
+    <th
+      scope="col"
+      className={`${TH_BASE} text-muted ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
+    >
+      {children}
+    </th>
+  );
+}
 
 function KebabItem({
   onClick,
