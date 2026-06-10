@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import {
   PageHeader,
@@ -20,218 +20,99 @@ import {
 import {
   marketplaces,
   marketplaceLenders,
-  partnerAccessOverrides as seedOverrides,
   tierLabel,
+  tierFico,
   type CreditTier,
-  type PartnerAccessOverride,
 } from '../../../lib/marketplace-data';
-import { partners as partnerList, type PartnerSummary } from '../../../lib/master-data';
-
-type AccessStatus = { enabled: boolean; via: 'global' | 'override' | 'marketplace-paused' };
-
-const TierPill = ({ tier }: { tier: CreditTier }) => {
-  const tone =
-    tier === 'prime_plus' || tier === 'prime'
-      ? ('success' as const)
-      : tier === 'near_prime'
-        ? ('info' as const)
-        : tier === 'sub_prime'
-          ? ('warning' as const)
-          : ('neutral' as const);
-  return <StatusPill tone={tone}>{tierLabel[tier]}</StatusPill>;
-};
-
-/** Cap on visible combobox matches — everything past this collapses into
- *  a "keep typing" hint so the picker stays the same size at 9 partners
- *  or 10,000. */
-const PICKER_LIMIT = 8;
+import { BRANDS, BRAND_ORDER, type BrandCode } from '@eazepay/shared-types';
+import {
+  overrideFor,
+  setEnabled,
+  subscribe,
+  snapshot,
+  serverSnapshot,
+} from '../../../lib/vertical-lender-store';
 
 /**
- * Searchable partner picker. Replaces the old fixed rail that listed
- * every partner — that pattern dies at fleet scale, this one doesn't:
- * the dropdown only ever renders the top N matches for the current
- * query plus an "N more" hint. Filters on legal name and brand;
- * arrow keys + Enter to select, Escape to dismiss.
+ * VERTICAL LENDER SETUP  (repurposed from the old "Partner Access" matrix).
+ *
+ * Brodie's walkthrough question on the old page: "if it's per-ACCOUNT lender
+ * control, that's redundant — that's done in the Control Panel per account."
+ * He's right. So this page is flipped to the axis that ISN'T redundant:
+ *
+ *     VERTICAL  →  which lenders serve this whole vertical (the master switch)
+ *     CONTROL PANEL  →  per-account override within what the vertical allows
+ *
+ * Pick a vertical (TradePay / MedPay / CoachPay / Direct) and you see every
+ * lender that serves it, its tier coverage, its envelope, and a single
+ * availability toggle that is the vertical-level default. Turning a lender
+ * off here removes it for EVERY merchant in that vertical; the per-account
+ * toggle in the Control Panel only narrows further within this allow-list.
+ *
+ * The old page's green/blue/amber tier "pills" (which also broke the mono
+ * house palette) are replaced with a TIER COVERAGE METER — four fixed cells
+ * P+ / P / N / S, navy where the lender serves that band, hairline where it
+ * doesn't. Dense, honest, same width on every row.
+ *
+ * Toggles persist via lib/vertical-lender-store (localStorage, reload-safe)
+ * until the `vertical_lender_config` service is wired — labeled as such.
  */
-function PartnerCombobox({
-  selectedId,
-  onSelect,
-  overrideCountFor,
-}: {
-  selectedId: string;
-  onSelect: (id: string) => void;
-  overrideCountFor: (id: string) => number;
-}) {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const rootRef = useRef<HTMLDivElement>(null);
 
-  const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return partnerList;
-    return partnerList.filter(
-      (p) => p.legalName.toLowerCase().includes(q) || p.product.toLowerCase().includes(q),
-    );
-  }, [query]);
+/** Display order + short label for the coverage meter. */
+const TIER_ORDER: { tier: CreditTier; short: string }[] = [
+  { tier: 'prime_plus', short: 'P+' },
+  { tier: 'prime', short: 'P' },
+  { tier: 'near_prime', short: 'N' },
+  { tier: 'sub_prime', short: 'S' },
+];
 
-  const visible = matches.slice(0, PICKER_LIMIT);
-  const hiddenCount = matches.length - visible.length;
-
-  // Click-away closes the listbox (same pattern as the shell's brand switcher).
-  useEffect(() => {
-    const onClick = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('click', onClick);
-    return () => document.removeEventListener('click', onClick);
-  }, []);
-
-  // Keep the active row inside the visible window as the query narrows.
-  useEffect(() => {
-    setActiveIndex((i) => Math.min(i, Math.max(visible.length - 1, 0)));
-  }, [visible.length]);
-
-  const pick = (p: PartnerSummary) => {
-    onSelect(p.id);
-    setQuery('');
-    setOpen(false);
-  };
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      setOpen(true);
-      return;
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIndex((i) => Math.min(i + 1, visible.length - 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      const p = visible[activeIndex];
-      if (p) pick(p);
-    } else if (e.key === 'Escape') {
-      setOpen(false);
-    }
-  };
-
+/** Four-cell tier coverage meter — the replacement for the old colour pills.
+ *  Navy cell = lender serves that band; hairline cell = it doesn't. */
+function TierCoverage({ serves }: { serves: CreditTier[] }) {
+  const set = new Set(serves);
   return (
-    <div className="relative w-full sm:w-72" ref={rootRef}>
-      <label className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 h-9 text-[13px] focus-within:border-border-focus transition-colors">
-        <SearchIcon size={13} className="text-soft shrink-0" aria-hidden />
-        <span className="sr-only">Switch partner</span>
-        <input
-          role="combobox"
-          aria-expanded={open}
-          aria-controls="partner-picker-listbox"
-          aria-activedescendant={
-            open && visible[activeIndex] ? `partner-opt-${visible[activeIndex].id}` : undefined
-          }
-          aria-autocomplete="list"
-          placeholder="Switch partner — name or brand…"
-          className="bg-transparent outline-none w-full placeholder:text-soft text-ink"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setOpen(true);
-            setActiveIndex(0);
-          }}
-          onFocus={() => setOpen(true)}
-          onKeyDown={onKeyDown}
-        />
-      </label>
-      {open && (
-        <ul
-          id="partner-picker-listbox"
-          role="listbox"
-          aria-label="Partners"
-          className="absolute left-0 right-0 top-10 z-20 rounded-lg border border-line bg-surface shadow-lg overflow-hidden"
-        >
-          {visible.map((p, i) => {
-            const overrideCount = overrideCountFor(p.id);
-            const isActive = i === activeIndex;
-            const isSelected = p.id === selectedId;
-            return (
-              <li
-                key={p.id}
-                id={`partner-opt-${p.id}`}
-                role="option"
-                aria-selected={isSelected}
-                // mousedown beats the input's blur so the pick lands
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  pick(p);
-                }}
-                onMouseEnter={() => setActiveIndex(i)}
-                className={
-                  'flex items-center gap-2.5 px-3 py-2 cursor-pointer text-[13px] ' +
-                  (isActive ? 'bg-paper' : '')
-                }
-              >
-                <span className="size-7 rounded-full bg-bg-muted text-fg-secondary inline-flex items-center justify-center text-[10px] font-semibold shrink-0">
-                  {p.initials}
-                </span>
-                <span className="flex-1 min-w-0">
-                  <span className="block font-medium text-ink truncate">{p.legalName}</span>
-                  <span className="block text-[11px] text-muted">
-                    {p.product}
-                    {overrideCount > 0 &&
-                      ` · ${overrideCount} override${overrideCount === 1 ? '' : 's'}`}
-                  </span>
-                </span>
-                {isSelected && <span className="text-[10px] text-soft shrink-0">Current</span>}
-              </li>
-            );
-          })}
-          {visible.length === 0 && (
-            <li className="px-3 py-2.5 text-[12px] text-muted">No partner matches “{query}”</li>
-          )}
-          {hiddenCount > 0 && (
-            <li
-              aria-hidden
-              className="px-3 py-2 text-[11px] text-soft border-t border-line2 bg-paper"
-            >
-              {hiddenCount} more — keep typing
-            </li>
-          )}
-        </ul>
-      )}
+    <div
+      className="inline-flex items-center gap-0.5"
+      role="img"
+      aria-label={`Serves: ${serves.map((t) => tierLabel[t]).join(', ') || 'none'}`}
+    >
+      {TIER_ORDER.map(({ tier, short }) => {
+        const on = set.has(tier);
+        return (
+          <span
+            key={tier}
+            title={`${tierLabel[tier]} (${tierFico[tier]}) — ${on ? 'served' : 'not served'}`}
+            className={
+              'inline-flex h-5 w-6 items-center justify-center rounded text-[10px] font-semibold tabular-nums transition-colors ' +
+              (on ? 'bg-ink text-white' : 'bg-line2 text-soft')
+            }
+            aria-hidden
+          >
+            {short}
+          </span>
+        );
+      })}
     </div>
   );
 }
 
-export default function AccessMatrixPage() {
-  const [selectedPartnerId, setSelectedPartnerId] = useState(partnerList[0]?.id ?? '');
+export default function VerticalLenderSetupPage() {
+  const [brand, setBrand] = useState<BrandCode>('medpay');
   const [query, setQuery] = useState('');
   const [marketplaceFilter, setMarketplaceFilter] = useState('');
-  const [overrides, setOverrides] = useState<PartnerAccessOverride[]>(seedOverrides);
 
-  const partner = partnerList.find((p) => p.id === selectedPartnerId)!;
+  // Subscribe to the vertical-lender store so toggles re-render live and
+  // survive reload. snapshot identity is stable until a write changes it.
+  useSyncExternalStore(subscribe, snapshot, serverSnapshot);
 
-  /**
-   * Map the selected partner's `product` to the lender catalog's brand
-   * code. MedPay / TradePay / CoachPay partners only see lenders that
-   * serve their vertical (or are brand-agnostic via `brands: []`).
-   * Multi-brand / consumer / direct partners see every lender.
-   */
-  const partnerBrandCode = useMemo(() => {
-    const p = partner.product.toLowerCase();
-    if (p === 'medpay') return 'medpay' as const;
-    if (p === 'tradepay') return 'tradepay' as const;
-    if (p === 'coachpay') return 'coachpay' as const;
-    return null;
-  }, [partner.product]);
+  const spec = BRANDS[brand];
 
+  /** Lenders serving the selected vertical. A lender serves a vertical if it
+   *  lists that brand OR is brand-agnostic (brands: []). */
   const lenderRows = useMemo(() => {
-    let list = marketplaceLenders;
-    // 1) Scope the catalog to the selected partner's vertical so picking
-    //    a different partner actually changes the table.
-    if (partnerBrandCode) {
-      list = list.filter((l) => l.brands.length === 0 || l.brands.includes(partnerBrandCode));
-    }
+    let list = marketplaceLenders.filter(
+      (l) => l.brands.length === 0 || l.brands.includes(brand),
+    );
     if (marketplaceFilter) list = list.filter((l) => l.marketplaceId === marketplaceFilter);
     if (query) {
       const q = query.toLowerCase();
@@ -243,41 +124,25 @@ export default function AccessMatrixPage() {
       );
     }
     return list;
-  }, [marketplaceFilter, query, partnerBrandCode]);
+  }, [brand, marketplaceFilter, query]);
 
-  const accessFor = (lenderId: string): AccessStatus => {
+  /** Effective availability for a lender in this vertical: a marketplace that
+   *  isn't active forces off; otherwise the vertical override wins over the
+   *  lender's global default. */
+  const availabilityFor = (
+    lenderId: string,
+  ): { enabled: boolean; via: 'default' | 'override' | 'marketplace-paused' } => {
     const lender = marketplaceLenders.find((l) => l.id === lenderId)!;
     const marketplace = marketplaces.find((m) => m.id === lender.marketplaceId)!;
     if (marketplace.status !== 'active') return { enabled: false, via: 'marketplace-paused' };
-    const override = overrides.find(
-      (o) => o.merchantId === selectedPartnerId && o.marketplaceLenderId === lenderId,
-    );
-    if (override) return { enabled: override.enabled, via: 'override' };
-    return { enabled: lender.globallyEnabled, via: 'global' };
+    const ov = overrideFor(brand, lenderId);
+    if (ov !== null) return { enabled: ov, via: 'override' };
+    return { enabled: lender.globallyEnabled, via: 'default' };
   };
 
-  const setOverride = (lenderId: string, enabled: boolean | null) => {
-    setOverrides((prev) => {
-      const without = prev.filter(
-        (o) => !(o.merchantId === selectedPartnerId && o.marketplaceLenderId === lenderId),
-      );
-      if (enabled === null) return without; // revert to global default
-      return [
-        ...without,
-        {
-          merchantId: selectedPartnerId,
-          marketplaceLenderId: lenderId,
-          enabled,
-          reason: enabled ? 'Force-enabled by master admin' : 'Disabled by master admin',
-          changedAt: new Date().toISOString(),
-        },
-      ];
-    });
-  };
-
-  const effectiveEnabledForPartner = lenderRows.filter((l) => accessFor(l.id).enabled).length;
-  const explicitOverridesForPartner = overrides.filter(
-    (o) => o.merchantId === selectedPartnerId,
+  const enabledCount = lenderRows.filter((l) => availabilityFor(l.id).enabled).length;
+  const overrideCount = lenderRows.filter(
+    (l) => availabilityFor(l.id).via === 'override',
   ).length;
 
   const columns: Column<(typeof marketplaceLenders)[number]>[] = [
@@ -286,11 +151,13 @@ export default function AccessMatrixPage() {
       header: 'Lender',
       cell: (l) => {
         const mkt = marketplaces.find((m) => m.id === l.marketplaceId)!;
+        const agnostic = l.brands.length === 0;
         return (
           <div>
-            <div className="font-medium">{l.displayName}</div>
+            <div className="font-medium text-ink">{l.displayName}</div>
             <div className="text-[12px] text-fg-muted">
               {l.legalName} · {mkt.displayName}
+              {agnostic && ' · all verticals'}
             </div>
           </div>
         );
@@ -298,18 +165,8 @@ export default function AccessMatrixPage() {
     },
     {
       key: 'tiers',
-      header: 'Tiers',
-      cell: (l) => (
-        // Single-line tier list. If the lender serves all 4 tiers we
-        // collapse to one "All tiers" pill so the row stays tight.
-        <div className="flex items-center gap-1 whitespace-nowrap">
-          {l.servesTiers.length >= 4 ? (
-            <StatusPill tone="neutral">All tiers</StatusPill>
-          ) : (
-            l.servesTiers.map((t) => <TierPill key={t} tier={t} />)
-          )}
-        </div>
-      ),
+      header: 'Tier coverage',
+      cell: (l) => <TierCoverage serves={l.servesTiers} />,
     },
     {
       key: 'envelope',
@@ -323,31 +180,28 @@ export default function AccessMatrixPage() {
       ),
     },
     {
-      key: 'access',
-      header: 'Access',
+      key: 'availability',
+      header: `Available to ${spec.name}`,
       align: 'right',
       cell: (l) => {
-        const status = accessFor(l.id);
+        const status = availabilityFor(l.id);
         const lender = marketplaceLenders.find((ml) => ml.id === l.id)!;
-        const isOverridden = status.via === 'override';
-        const isPaused = status.via === 'marketplace-paused';
 
-        if (isPaused) {
+        if (status.via === 'marketplace-paused') {
           return (
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end">
               <StatusPill tone="warning">Marketplace paused</StatusPill>
             </div>
           );
         }
 
-        const handleToggle = () => setOverride(l.id, !status.enabled);
-
+        const isOverridden = status.via === 'override';
         return (
           <div className="flex items-center justify-end gap-2">
             {isOverridden && (
               <button
                 type="button"
-                onClick={() => setOverride(l.id, null)}
+                onClick={() => setEnabled(brand, l.id, null)}
                 className="text-[10px] text-fg-muted hover:text-fg underline-offset-2 hover:underline transition"
                 title={`Reset to global default (${lender.globallyEnabled ? 'enabled' : 'disabled'})`}
               >
@@ -358,8 +212,8 @@ export default function AccessMatrixPage() {
               className="relative inline-flex items-center gap-2 cursor-pointer"
               title={
                 status.enabled
-                  ? 'Click to disable for this partner'
-                  : 'Click to enable for this partner'
+                  ? `Disable for the entire ${spec.name} vertical`
+                  : `Enable for the entire ${spec.name} vertical`
               }
             >
               <span
@@ -373,9 +227,9 @@ export default function AccessMatrixPage() {
               <input
                 type="checkbox"
                 checked={status.enabled}
-                onChange={handleToggle}
+                onChange={() => setEnabled(brand, l.id, !status.enabled)}
                 className="peer sr-only"
-                aria-label={`Toggle ${l.displayName} for this partner`}
+                aria-label={`Toggle ${l.displayName} for the ${spec.name} vertical`}
               />
               {/* Navy fill on, hairline grey off — A&E mono palette, no
                   traffic-light colours. */}
@@ -402,9 +256,9 @@ export default function AccessMatrixPage() {
         breadcrumbs={[
           { label: 'Master' },
           { label: 'Lender Marketplace', href: '/lender-marketplace' },
-          { label: 'Access Matrix' },
+          { label: 'Vertical Lender Setup' },
         ]}
-        title="Per-partner access matrix"
+        title="Vertical lender setup"
         actions={
           <Link href="/lender-marketplace">
             <Button variant="ghost" trailingIcon={<ArrowRightIcon size={14} />}>
@@ -414,44 +268,76 @@ export default function AccessMatrixPage() {
         }
       />
       <PageBody>
-        {/* Partner context bar — who the matrix below is scoped to, plus
-            the picker. Search-first instead of a rail of every partner:
-            the rail capped out at dozens, the picker doesn't. */}
+        {/* Vertical selector — the axis this page is scoped to. Replaces the
+            old per-partner picker (that control lives in the Control Panel). */}
+        <div
+          role="tablist"
+          aria-label="Vertical"
+          className="mb-4 inline-flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface p-1"
+        >
+          {BRAND_ORDER.map((code) => {
+            const b = BRANDS[code];
+            const active = code === brand;
+            return (
+              <button
+                key={code}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setBrand(code)}
+                className={
+                  'inline-flex items-center gap-2 rounded-md px-3 h-8 text-[13px] font-medium transition-colors ' +
+                  (active ? 'bg-ink text-white' : 'text-muted hover:bg-paper hover:text-ink')
+                }
+              >
+                <span
+                  className="inline-block size-2 rounded-full"
+                  style={{ background: active ? '#FFFFFF' : b.accentHex }}
+                  aria-hidden
+                />
+                {b.name}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Context bar — what the table below is scoped to + the count math. */}
         <Card className="mb-4">
           <CardBody className="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-3.5">
-            <div className="flex items-center gap-3 flex-1 min-w-0">
-              <span className="size-9 rounded-full bg-fg text-bg-elevated inline-flex items-center justify-center text-[11px] font-semibold shrink-0">
-                {partner.initials}
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[14px] font-semibold text-ink truncate">
-                    {partner.legalName}
-                  </span>
-                  <StatusPill tone="accent">{partner.product}</StatusPill>
-                </div>
-                <p className="text-[12px] text-muted mt-0.5">
-                  <strong className="text-ink2 font-semibold">{effectiveEnabledForPartner}</strong>{' '}
-                  of {lenderRows.length} lenders enabled ·{' '}
-                  <strong className="text-ink2 font-semibold">{explicitOverridesForPartner}</strong>{' '}
-                  explicit override{explicitOverridesForPartner === 1 ? '' : 's'}
-                </p>
+            <span
+              className="size-9 rounded-lg inline-flex items-center justify-center text-[12px] font-bold text-white shrink-0"
+              style={{ background: spec.accentHex }}
+              aria-hidden
+            >
+              {spec.name.slice(0, 2)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[14px] font-semibold text-ink truncate">{spec.name}</span>
+                <StatusPill tone="accent">vertical</StatusPill>
               </div>
+              <p className="text-[12px] text-muted mt-0.5">
+                <strong className="text-ink2 font-semibold">{enabledCount}</strong> of{' '}
+                {lenderRows.length} lenders available to {spec.name} ·{' '}
+                <strong className="text-ink2 font-semibold">{overrideCount}</strong> explicit
+                override{overrideCount === 1 ? '' : 's'}
+              </p>
             </div>
-            <PartnerCombobox
-              selectedId={selectedPartnerId}
-              onSelect={setSelectedPartnerId}
-              overrideCountFor={(id) => overrides.filter((o) => o.merchantId === id).length}
-            />
+            <Link href="/control-panel" className="shrink-0">
+              <Button size="sm" variant="secondary" trailingIcon={<ArrowRightIcon size={12} />}>
+                Per-account control
+              </Button>
+            </Link>
           </CardBody>
         </Card>
 
         <Card>
           <CardHeader
-            title="Lender access"
+            title="Lenders serving this vertical"
             description={
               <span>
-                Showing lenders that serve <strong>{partner.product}</strong>
+                The <strong>vertical-level</strong> allow-list. Per-merchant overrides happen in
+                the Control Panel — those can only narrow within what's enabled here.
               </span>
             }
             action={
@@ -473,11 +359,6 @@ export default function AccessMatrixPage() {
                     ...marketplaces.map((m) => ({ value: m.id, label: m.displayName })),
                   ]}
                 />
-                <Link href={`/control-panel/${partner.id}`}>
-                  <Button size="sm" variant="secondary" trailingIcon={<ArrowRightIcon size={12} />}>
-                    Open control panel
-                  </Button>
-                </Link>
               </div>
             }
           />
@@ -485,6 +366,13 @@ export default function AccessMatrixPage() {
             <DataTable columns={columns} rows={lenderRows} rowKey={(l) => l.id} dense />
           </CardBody>
         </Card>
+
+        <p className="mt-3 text-[11px] text-soft">
+          Vertical availability is saved locally and survives reload. It becomes the
+          decision-engine's outer gate when the <code className="text-muted">vertical_lender_config</code>{' '}
+          service is wired — until then, changes here are a configuration preview, not yet
+          enforced on live routing.
+        </p>
       </PageBody>
     </>
   );

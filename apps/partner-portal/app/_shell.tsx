@@ -144,14 +144,16 @@ const masterGroups: NavGroup[] = [
     // Lender Network is intentionally two items:
     //   - "Lender Network" is the catalog (was Marketplaces + Lender Panel —
     //     consolidated because they were two views of the same data).
-    //   - "Partner Access" is the override grid: which lenders does each
-    //     partner actually see, with reset-to-default + toggle controls.
+    //   - "Vertical Lender Setup" is the per-vertical allow-list: which lenders
+    //     serve each vertical (the master switch). Per-ACCOUNT lender control
+    //     lives in the Control Panel, so this page is the vertical axis, not a
+    //     duplicate of it (Brodie's walkthrough call).
     // Operations chrome (routing queues, DLQ, webhooks, lender events) lives
     // at its own routes and isn't surfaced here.
     label: 'Lender Network',
     items: [
       { href: '/lender-marketplace', label: 'Lender Network', icon: <BankIcon /> },
-      { href: '/lender-marketplace/access', label: 'Partner Access', icon: <KeyIcon /> },
+      { href: '/lender-marketplace/access', label: 'Vertical Lender Setup', icon: <KeyIcon /> },
       { href: '/routing', label: 'Routing', icon: <RouteIcon /> },
     ],
   },
