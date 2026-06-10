@@ -222,7 +222,7 @@ export default function InsightsPage() {
         buckets={heroBuckets}
         defaultPeriod={DEFAULT_PERIOD}
         context="INSIGHTS"
-        subtitle={(phrase) => `Pipeline & funding ${phrase}`}
+        subtitleTemplate="Pipeline & funding {period}"
       />
 
       {/* Row 1 — funnel + decline insight. items-start so the shorter

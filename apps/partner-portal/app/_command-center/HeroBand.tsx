@@ -75,7 +75,7 @@ export function HeroBand({
   buckets,
   defaultPeriod = 't12',
   context = 'MASTER',
-  subtitle = (phrase) => `Total funded ${phrase} — across all verticals`,
+  subtitleTemplate = 'Total funded {period} — across all verticals',
 }: {
   /** "Tuesday, June 10" — the records date / current date, formatted server-side. */
   eyebrowDate: string;
@@ -83,9 +83,11 @@ export function HeroBand({
   defaultPeriod?: PeriodKey;
   /** Middle segment of the eyebrow — "EAZEPAY · <context> · <date>". */
   context?: string;
-  /** Thin subtitle under the eyebrow; receives the active period phrase so the
-      copy can vary per page while the LAYOUT stays identical. */
-  subtitle?: (periodPhrase: string) => string;
+  /** Thin subtitle under the eyebrow. A STRING template (not a function —
+      this is a client component and a server-component caller cannot pass a
+      function across the boundary). "{period}" is replaced with the active
+      period phrase, so copy varies per page while the LAYOUT stays identical. */
+  subtitleTemplate?: string;
 }) {
   const [period, setPeriod] = useState<PeriodKey>(defaultPeriod);
   const active = buckets[period];
@@ -118,7 +120,7 @@ export function HeroBand({
               EAZEPAY · {context} · {eyebrowDate}
             </p>
             <p className="mt-1 text-[12px] text-white/60">
-              {subtitle(PERIOD_PHRASE[period])}
+              {subtitleTemplate.replace('{period}', PERIOD_PHRASE[period])}
             </p>
             <p className="numeric mt-1.5 text-[31px] font-bold leading-none tracking-tight">
               {active.fundedVolume}
