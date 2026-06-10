@@ -336,13 +336,14 @@ export default function InsightsPage() {
                         >
                           <title>{`${g.label}: ${countLabel} (${fmtPct(g.sharePct, 0)} of submitted)`}</title>
                         </rect>
-                        {/* large hero count */}
+                        {/* hero count — sized to fit thousands / tens of
+                            thousands inside the band (Brodie). */}
                         <text
                           x={FUNNEL_W / 2}
-                          y={g.y + g.bandH / 2 - 2}
+                          y={g.y + g.bandH / 2 - 3}
                           textAnchor="middle"
                           className="numeric pointer-events-none select-none"
-                          fontSize={27}
+                          fontSize={19}
                           fontWeight={700}
                           fill="#FFFFFF"
                         >
@@ -351,7 +352,7 @@ export default function InsightsPage() {
                         {/* secondary: stage name · share% */}
                         <text
                           x={FUNNEL_W / 2}
-                          y={g.y + g.bandH / 2 + 18}
+                          y={g.y + g.bandH / 2 + 14}
                           textAnchor="middle"
                           className="numeric pointer-events-none select-none"
                           fontSize={11}

@@ -187,27 +187,79 @@ function deriveOffer(app: ApplicationRow, lenderId: string, lenderName: string):
 // ─────────────────────────────────────────────────────────────────────────────
 // Brand lockups.
 //
-// Inline monogram chips stand in until real lender marks drop in. SEAM: swap
-// <BrandMark> for the licensed logo asset per lender — keep the chip size +
-// lockup so the row layout is stable. US Bank brand is navy; Covered Care is a
-// neutral/blue chip. No green/red.
+// HOUSE SVG RENDITIONS of the lender marks — crisp inline SVG in the official
+// brand colors, drawn with the page's own type (`currentColor` inherits Inter;
+// no external font). They are NOT the licensed logo files: drop the official
+// "US Bank · Avvance" and "Covered Care" asset SVGs into `public/` and swap the
+// <img> in here later — the ~h-5 (20px) lockup footprint keeps the row stable.
+// The brand accent hex (Avvance green, Covered Care orange) live ONLY inside
+// these marks; the rest of the page stays on the house navy/light-blue palette.
 // ─────────────────────────────────────────────────────────────────────────────
 
-function BrandMark({ lenderId, label }: { lenderId: string; label: string }) {
-  // TODO(brand): replace these monograms with the licensed lender logo
-  // (US Bank wordmark, Covered Care mark) — same 28px footprint.
-  const navy = lenderId === 'us-bank';
+const US_BANK_NAVY = '#0A2240';
+const US_BANK_RED = '#E03A3E';
+const AVVANCE_BLUE = '#2D5BE3';
+const AVVANCE_GREEN = '#3AB54A';
+const COVERED_NAVY = '#1B2A66';
+const COVERED_ORANGE = '#E8722B';
+
+/** "U.S. Bank ▸ Avvance" horizontal lockup, ~20px tall. */
+function UsBankAvvanceMark() {
   return (
     <span
-      aria-hidden
-      className={
-        'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[11px] font-bold tracking-tight ring-1 ring-inset ' +
-        (navy ? 'bg-accent text-white ring-accent/30' : 'bg-info-bg text-info ring-info/30')
-      }
+      aria-label="U.S. Bank Avvance"
+      role="img"
+      className="inline-flex shrink-0 items-center gap-2"
     >
-      {initialsOf(label)}
+      {/* small red shield accent */}
+      <svg width="14" height="18" viewBox="0 0 14 18" aria-hidden className="block">
+        <path d="M7 0 0 2.4V9c0 4.2 2.9 6.9 7 9 4.1-2.1 7-4.8 7-9V2.4L7 0Z" fill={US_BANK_RED} />
+        <path d="M7 2 2 3.7V9c0 3.2 2.1 5.4 5 7 2.9-1.6 5-3.8 5-7V3.7L7 2Z" fill="#fff" opacity={0.18} />
+      </svg>
+      <span
+        className="text-[13px] font-bold leading-none tracking-tight"
+        style={{ color: US_BANK_NAVY }}
+      >
+        U.S.&nbsp;Bank
+      </span>
+      <span aria-hidden className="h-3.5 w-px bg-border" />
+      <span className="text-[13px] font-bold leading-none tracking-tight">
+        <span style={{ color: AVVANCE_BLUE }}>A</span>
+        {/* signature green double-v accent */}
+        <span style={{ color: AVVANCE_GREEN }}>vv</span>
+        <span style={{ color: AVVANCE_BLUE }}>ance</span>
+      </span>
     </span>
   );
+}
+
+/** "covered ▮ CARE" horizontal lockup, ~20px tall. */
+function CoveredCareMark() {
+  return (
+    <span aria-label="Covered Care" role="img" className="inline-flex shrink-0 items-center gap-1.5">
+      <span className="inline-flex items-center gap-1 leading-none">
+        <span className="text-[13px] font-semibold tracking-tight" style={{ color: COVERED_NAVY }}>
+          covered
+        </span>
+        {/* small orange bar accent */}
+        <span
+          aria-hidden
+          className="h-3 w-[3px] rounded-full"
+          style={{ backgroundColor: COVERED_ORANGE }}
+        />
+      </span>
+      <span
+        className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-white"
+        style={{ backgroundColor: COVERED_ORANGE }}
+      >
+        Care
+      </span>
+    </span>
+  );
+}
+
+function BrandMark({ lenderId }: { lenderId: string }) {
+  return lenderId === 'us-bank' ? <UsBankAvvanceMark /> : <CoveredCareMark />;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -366,8 +418,103 @@ export default function DealDetailPage() {
         meta={<span className="text-[13px] font-medium text-fg">{app.partner}</span>}
       />
       <PageBody>
-        {/* ─── A. Live consumer tracker — the rep watches this advance ─── */}
+        {/* ─── A. Live offers — accordion rows; spinner until they land.
+            Sits ABOVE the tracker: the offer that came back is the headline a
+            rep cares about; the flow steps are supporting context below. ─── */}
         <Card className="mb-4">
+          <CardHeader
+            title="Live offers"
+            action={
+              <span className="inline-flex items-center rounded bg-bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-fg-muted ring-1 ring-inset ring-border">
+                Representative
+              </span>
+            }
+          />
+          <CardBody className="space-y-2">
+            {revealedOffers.map((offer, idx) => {
+              const isOpen = openOfferId === offer.lenderId;
+              const panelId = `offer-panel-${offer.lenderId}`;
+              // US Bank is seeded first and priced a touch sharper, so index 0
+              // is the best rate — a quiet affordance, no loud "winner" pill.
+              const isBestRate = idx === 0 && revealedOffers.length > 1;
+              return (
+                <div
+                  key={offer.lenderId}
+                  className={
+                    'group rounded-md border bg-bg-elevated overflow-hidden transition-all duration-200 ' +
+                    'hover:-translate-y-px hover:shadow-sm hover:ring-1 hover:ring-info/30 ' +
+                    'motion-safe:animate-fade-in ' +
+                    (isBestRate ? 'border-info/40 border-l-2 border-l-info' : 'border-border')
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-controls={panelId}
+                    onClick={() => setOpenOfferId((cur) => (cur === offer.lenderId ? null : offer.lenderId))}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-bg-muted/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-info/40"
+                  >
+                    {/* Brand lockup carries the lender name — keep it as the
+                        visual anchor; the line below is APR/term/monthly. */}
+                    <BrandMark lenderId={offer.lenderId} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12px] text-fg-muted tabular-nums">
+                        <Apr bps={offer.aprBps} /> APR · {offer.termMonths} mo ·{' '}
+                        <Money cents={offer.monthlyCents} />
+                        /mo
+                      </span>
+                    </span>
+                    {isBestRate && (
+                      <span className="hidden sm:inline-flex items-center rounded bg-info-bg px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-info ring-1 ring-inset ring-info/30">
+                        Best rate
+                      </span>
+                    )}
+                    <ChevronDownIcon
+                      size={16}
+                      className={
+                        'shrink-0 text-fg-muted transition-transform duration-200 ' +
+                        (isOpen ? 'rotate-180' : '')
+                      }
+                    />
+                  </button>
+                  {isOpen && (
+                    <div
+                      id={panelId}
+                      className="border-t border-border px-3 py-3 motion-safe:animate-fade-in"
+                    >
+                      <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[13px]">
+                        <OfferRow label="Lender" value={offer.lenderName} />
+                        <OfferRow label="Loan amount" value={<Money cents={offer.loanCents} />} />
+                        <OfferRow label="APR" value={<Apr bps={offer.aprBps} />} />
+                        <OfferRow label="Term" value={`${offer.termMonths} months`} />
+                        <OfferRow
+                          label="Monthly payment"
+                          value={<Money cents={offer.monthlyCents} />}
+                        />
+                        <OfferRow
+                          label="Fee"
+                          value={offer.feeCents > 0 ? <Money cents={offer.feeCents} /> : 'None'}
+                        />
+                      </dl>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {offersPending && (
+              <div className="flex items-center gap-3 px-3 py-5 text-[13px] text-fg-muted">
+                <Spinner />
+                <span className="motion-safe:animate-pulse">
+                  Offers will appear here as lenders respond.
+                </span>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        {/* ─── B. Live consumer tracker — the rep watches this advance ─── */}
+        <Card>
           <CardHeader
             title={
               <span className="flex items-center gap-2">
@@ -481,81 +628,6 @@ export default function DealDetailPage() {
                 })}
               </ol>
             </div>
-          </CardBody>
-        </Card>
-
-        {/* ─── B. Live offers — accordion rows; spinner until they land ─── */}
-        <Card>
-          <CardHeader
-            title="Live offers"
-            action={
-              <span className="inline-flex items-center rounded bg-bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-fg-muted ring-1 ring-inset ring-border">
-                Representative
-              </span>
-            }
-          />
-          <CardBody className="space-y-2">
-            {revealedOffers.map((offer) => {
-              const isOpen = openOfferId === offer.lenderId;
-              const panelId = `offer-panel-${offer.lenderId}`;
-              return (
-                <div
-                  key={offer.lenderId}
-                  className="rounded-md border border-border bg-bg-elevated overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    aria-controls={panelId}
-                    onClick={() => setOpenOfferId((cur) => (cur === offer.lenderId ? null : offer.lenderId))}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-bg-muted/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-info/40"
-                  >
-                    <BrandMark lenderId={offer.lenderId} label={offer.lenderName} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-semibold text-fg truncate">
-                        {offer.lenderName}
-                      </span>
-                      <span className="block text-[12px] text-fg-muted tabular-nums">
-                        <Apr bps={offer.aprBps} /> APR · {offer.termMonths} mo ·{' '}
-                        <Money cents={offer.monthlyCents} />
-                        /mo
-                      </span>
-                    </span>
-                    <ChevronDownIcon
-                      size={16}
-                      className={
-                        'shrink-0 text-fg-muted transition-transform ' + (isOpen ? 'rotate-180' : '')
-                      }
-                    />
-                  </button>
-                  {isOpen && (
-                    <div id={panelId} className="border-t border-border px-3 py-3">
-                      <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[13px]">
-                        <OfferRow label="Lender" value={offer.lenderName} />
-                        <OfferRow label="Loan amount" value={<Money cents={offer.loanCents} />} />
-                        <OfferRow label="APR" value={<Apr bps={offer.aprBps} />} />
-                        <OfferRow label="Term" value={`${offer.termMonths} months`} />
-                        <OfferRow
-                          label="Monthly payment"
-                          value={<Money cents={offer.monthlyCents} />}
-                        />
-                        <OfferRow
-                          label="Fee"
-                          value={offer.feeCents > 0 ? <Money cents={offer.feeCents} /> : 'None'}
-                        />
-                      </dl>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {offersPending && (
-              <div className="flex items-center gap-3 px-3 py-5 text-[13px] text-fg-muted">
-                <Spinner />
-                <span>Offers will appear here as lenders respond.</span>
-              </div>
-            )}
           </CardBody>
         </Card>
       </PageBody>
