@@ -87,3 +87,19 @@ html[data-theme='light'] {
 ::-webkit-scrollbar-track {
   background: #f7f8fa;
 }
+
+/* The shared libs/ui globals underline EVERY link on hover (a:hover at
+ * specificity 0,1,1) — a marketing-site default that beats Tailwind's
+ * `.no-underline` (0,1,0) exactly when it matters. In app chrome that
+ * reads cheap (Brodie: "make it feel like a button, not a line").
+ * Three overrides, in this file because it loads after the shared
+ * globals:
+ *   - aside/header scope: nav + topbar links never underline
+ *   - .no-underline:hover (0,2,0): the utility now WINS on hover too,
+ *     so declared intent anywhere in the app actually holds
+ * Prose links elsewhere keep the shared hover-underline behaviour. */
+aside a:hover,
+header a:hover,
+.no-underline:hover {
+  text-decoration: none;
+}
