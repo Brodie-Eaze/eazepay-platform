@@ -275,7 +275,9 @@ export default function VerticalLenderSetupPage() {
           aria-label="Vertical"
           className="mb-4 inline-flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface p-1"
         >
-          {BRAND_ORDER.map((code) => {
+          {/* Verticals only — MedPay / TradePay / CoachPay. EazePay Direct is
+              not a partner vertical, so it's excluded from this selector. */}
+          {BRAND_ORDER.filter((code) => code !== 'direct').map((code) => {
             const b = BRANDS[code];
             const active = code === brand;
             return (

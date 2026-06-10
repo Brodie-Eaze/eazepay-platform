@@ -1,13 +1,36 @@
 'use client';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PageHeader, PageBody, Card, CardBody, Button, BankIcon, XIcon } from '@eazepay/ui/web';
+import {
+  PageHeader,
+  PageBody,
+  Card,
+  CardBody,
+  Button,
+  BankIcon,
+  XIcon,
+  ArrowRightIcon,
+} from '@eazepay/ui/web';
 import { useApi, formatDate, statusBadge } from '../../lib/api-client';
 import {
+  marketplaces,
   marketplaceLenders as seedLenders,
+  type CreditTier,
   type MarketplaceLenderRow,
 } from '../../lib/marketplace-data';
+import {
+  mergeLenders,
+  addLender,
+  updateLender,
+  newLenderId,
+  subscribe,
+  snapshot,
+  serverSnapshot,
+  type StoredLender,
+} from '../../lib/lender-store';
+import type { BrandCode } from '@eazepay/shared-types';
 
 /**
  * Master Command Centre — Lenders.
@@ -25,13 +48,37 @@ import {
 
 const BLANK_FORM = {
   name: '',
+  legalName: '',
+  externalLenderId: '',
+  marketplaceId: 'mkt_engine_tech',
   integrationType: 'API',
   apiBaseUrl: '',
-  products: '',
+  products: '', // comma-separated brand codes; empty = all verticals
+  tiers: '', // comma-separated tier codes; empty = none
   minAmount: '',
   maxAmount: '',
   minCreditScore: '',
+  permittedStates: '', // comma-separated; empty = all states
+  kickbackPct: '', // percent, stored as basis points
+  enabled: true,
 };
+
+/** Parse a comma-separated list into trimmed, non-empty tokens. */
+function csv(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const VALID_BRAND_CODES = new Set<BrandCode>(['tradepay', 'medpay', 'coachpay', 'direct']);
+const VALID_TIER_CODES = new Set<CreditTier>([
+  'prime_plus',
+  'prime',
+  'near_prime',
+  'sub_prime',
+  'no_match',
+]);
 
 type LenderRow = MarketplaceLenderRow & {
   status?: 'active' | 'inactive' | 'disabled' | 'pending';
@@ -47,66 +94,135 @@ type LenderRow = MarketplaceLenderRow & {
 export default function LendersPage() {
   const { call } = useApi();
   const qc = useQueryClient();
+  const router = useRouter();
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({ ...BLANK_FORM });
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery<LenderRow[]>({
+  // Subscribe to the lender store so a just-added lender (or an edit) shows
+  // up in the table immediately and survives reload. snapshot identity is
+  // stable until a write changes it.
+  useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+
+  const { data, isLoading } = useQuery<LenderRow[] | null>({
     queryKey: ['admin', 'lenders'],
     queryFn: async () => {
       try {
         return await call<LenderRow[]>('/admin/marketplace-lenders');
       } catch {
-        return seedLenders.map((l, i) => ({
-          ...l,
-          name: l.displayName,
-          products: l.brands,
-          enabled: l.globallyEnabled,
-          createdAt: l.syncedAt,
-          status: (l.pendingIntegration ? 'pending' : l.globallyEnabled ? 'active' : 'inactive') as
-            | 'active'
-            | 'inactive'
-            | 'disabled'
-            | 'pending',
-          integrationType: 'API',
-          apiBaseUrl: null,
-          applicationsCount: l.pendingIntegration ? 0 : Math.max(0, 24 - i * 3),
-        })) as LenderRow[];
+        return null;
       }
     },
   });
 
-  const lenders = data ?? [];
+  // Seed + stored merge — the source of truth until the BFF is wired. When
+  // the BFF returns rows we use those; otherwise we render the merged
+  // fixture so an added lender appears without a backend.
+  const lenders: LenderRow[] = (data ??
+    mergeLenders(seedLenders).map((l, i) => ({
+      ...l,
+      name: l.displayName,
+      products: l.brands,
+      enabled: l.globallyEnabled,
+      createdAt: l.syncedAt,
+      status: (l.pendingIntegration ? 'pending' : l.globallyEnabled ? 'active' : 'inactive') as
+        | 'active'
+        | 'inactive'
+        | 'disabled'
+        | 'pending',
+      integrationType: 'API',
+      apiBaseUrl: l.apiBaseUrl ?? null,
+      applicationsCount: l.pendingIntegration ? 0 : Math.max(0, 24 - i * 3),
+    }))) as LenderRow[];
 
   const createMutation = useMutation({
-    mutationFn: async (body: Record<string, unknown>) =>
-      call('/admin/marketplace-lenders', { method: 'POST', body: JSON.stringify(body) }),
+    // Store-first: the new lender lands in lib/lender-store so it shows in
+    // the table and has a working detail page without a backend. The BFF
+    // POST is attempted opportunistically and ignored if unwired.
+    mutationFn: async (record: StoredLender) => {
+      addLender(record);
+      try {
+        await call('/admin/marketplace-lenders', {
+          method: 'POST',
+          body: JSON.stringify(record),
+        });
+      } catch {
+        /* BFF not wired — store is the source of truth in dev. */
+      }
+      return record;
+    },
     onSuccess: () => {
       setShowCreate(false);
       setForm({ ...BLANK_FORM });
+      setFormError(null);
       qc.invalidateQueries({ queryKey: ['admin', 'lenders'] });
     },
   });
 
   const statusMutation = useMutation({
-    mutationFn: async ({ id, status }: { id: string; status: string }) =>
-      call(`/admin/marketplace-lenders/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      }),
+    // Persist the toggle locally (globallyEnabled) so it survives reload,
+    // then attempt the BFF PATCH.
+    mutationFn: async ({ id, status }: { id: string; status: string }) => {
+      updateLender(id, { globallyEnabled: status === 'active' });
+      try {
+        await call(`/admin/marketplace-lenders/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        });
+      } catch {
+        /* BFF not wired — store override applies. */
+      }
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'lenders'] }),
   });
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    createMutation.mutate({
-      ...form,
-      products: form.products
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      minAmount: form.minAmount ? parseInt(form.minAmount, 10) * 100 : undefined,
-      maxAmount: form.maxAmount ? parseInt(form.maxAmount, 10) * 100 : undefined,
-      minCreditScore: form.minCreditScore ? parseInt(form.minCreditScore, 10) : undefined,
+    const name = form.name.trim();
+    if (!name) {
+      setFormError('Display name is required.');
+      return;
+    }
+
+    const minAmountCents = form.minAmount ? Math.round(parseFloat(form.minAmount) * 100) : 0;
+    const maxAmountCents = form.maxAmount ? Math.round(parseFloat(form.maxAmount) * 100) : 0;
+    if (maxAmountCents && minAmountCents && maxAmountCents < minAmountCents) {
+      setFormError('Max amount must be greater than or equal to min amount.');
+      return;
+    }
+
+    const brands = csv(form.products).filter((b): b is BrandCode =>
+      VALID_BRAND_CODES.has(b as BrandCode),
+    );
+    const servesTiers = csv(form.tiers).filter((t): t is CreditTier =>
+      VALID_TIER_CODES.has(t as CreditTier),
+    );
+    const minScore = form.minCreditScore ? parseInt(form.minCreditScore, 10) : null;
+    const kickbackBps = form.kickbackPct
+      ? Math.round(parseFloat(form.kickbackPct) * 100)
+      : null;
+
+    const record: StoredLender = {
+      id: newLenderId(name),
+      marketplaceId: form.marketplaceId,
+      externalLenderId: form.externalLenderId.trim() || newLenderId(name),
+      legalName: form.legalName.trim() || name,
+      displayName: name,
+      servesTiers,
+      brands,
+      minAmountCents,
+      maxAmountCents,
+      minScore: minScore != null && Number.isFinite(minScore) ? minScore : null,
+      permittedStates: csv(form.permittedStates).map((s) => s.toUpperCase()),
+      globallyEnabled: form.enabled,
+      syncedAt: new Date().toISOString(),
+      apiBaseUrl: form.apiBaseUrl.trim() || null,
+      kickbackBps,
+    };
+
+    setFormError(null);
+    createMutation.mutate(record, {
+      onSuccess: () => router.push(`/lender-marketplace/${record.id}`),
     });
   };
 
@@ -173,7 +289,7 @@ export default function LendersPage() {
               <form onSubmit={submit} className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
-                    Name *
+                    Display name *
                   </label>
                   <input
                     required
@@ -181,6 +297,43 @@ export default function LendersPage() {
                     value={form.name}
                     onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    Legal name
+                  </label>
+                  <input
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.legalName}
+                    onChange={(e) => setForm((f) => ({ ...f, legalName: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    External lender id
+                  </label>
+                  <input
+                    placeholder="eng_NEWLENDER_001"
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.externalLenderId}
+                    onChange={(e) => setForm((f) => ({ ...f, externalLenderId: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    Marketplace
+                  </label>
+                  <select
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.marketplaceId}
+                    onChange={(e) => setForm((f) => ({ ...f, marketplaceId: e.target.value }))}
+                  >
+                    {marketplaces.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
@@ -196,7 +349,7 @@ export default function LendersPage() {
                     <option>IFRAME</option>
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div>
                   <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
                     API base URL
                   </label>
@@ -208,15 +361,26 @@ export default function LendersPage() {
                     onChange={(e) => setForm((f) => ({ ...f, apiBaseUrl: e.target.value }))}
                   />
                 </div>
-                <div className="col-span-2">
+                <div>
                   <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
-                    Products (comma-separated)
+                    Brands / verticals (comma-separated; blank = all)
                   </label>
                   <input
-                    placeholder="med-pay, trade-pay"
+                    placeholder="medpay, tradepay, coachpay"
                     className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
                     value={form.products}
                     onChange={(e) => setForm((f) => ({ ...f, products: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    Credit tiers served (comma-separated)
+                  </label>
+                  <input
+                    placeholder="prime_plus, prime, near_prime, sub_prime"
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.tiers}
+                    onChange={(e) => setForm((f) => ({ ...f, tiers: e.target.value }))}
                   />
                 </div>
                 <div>
@@ -252,6 +416,41 @@ export default function LendersPage() {
                     onChange={(e) => setForm((f) => ({ ...f, minCreditScore: e.target.value }))}
                   />
                 </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    Referral kickback (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="2.50"
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.kickbackPct}
+                    onChange={(e) => setForm((f) => ({ ...f, kickbackPct: e.target.value }))}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-[11px] font-semibold text-fg-secondary mb-1">
+                    Permitted states (comma-separated; blank = all)
+                  </label>
+                  <input
+                    placeholder="CA, TX, NY"
+                    className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-[13px]"
+                    value={form.permittedStates}
+                    onChange={(e) => setForm((f) => ({ ...f, permittedStates: e.target.value }))}
+                  />
+                </div>
+                <label className="col-span-2 flex items-center gap-2 text-[12px] text-fg-secondary">
+                  <input
+                    type="checkbox"
+                    checked={form.enabled}
+                    onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
+                  />
+                  Globally enabled
+                </label>
+                {formError && (
+                  <p className="col-span-2 text-[11px] text-fg font-semibold">{formError}</p>
+                )}
                 <div className="col-span-2 flex justify-end gap-2 pt-2">
                   <Button
                     variant="secondary"
@@ -316,10 +515,21 @@ export default function LendersPage() {
                   const badgeTooltip = pending
                     ? `${pending.note} Edit ${pending.adapterFilePath} to wire credentials.`
                     : undefined;
+                  const open = () => router.push(`/lender-marketplace/${l.id}`);
                   return (
                     <li
                       key={l.id}
-                      className="grid grid-cols-12 px-5 py-3 items-center hover:bg-bg-muted/40 text-[13px]"
+                      role="link"
+                      tabIndex={0}
+                      onClick={open}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          open();
+                        }
+                      }}
+                      aria-label={`Open ${l.name} detail`}
+                      className="grid grid-cols-12 px-5 py-3 items-center hover:bg-bg-muted/40 text-[13px] cursor-pointer focus:outline-none focus-visible:bg-bg-muted/60"
                     >
                       <div className="col-span-4 min-w-0">
                         <p className="font-medium text-fg truncate">{l.name}</p>
@@ -347,17 +557,26 @@ export default function LendersPage() {
                         <span className="text-[11px] text-fg-muted">
                           {formatDate(l.createdAt ?? new Date().toISOString())}
                         </span>
+                        {/* Status control is interactive — stop the row's
+                            navigation so changing status never opens detail. */}
                         <select
                           className="text-[11px] rounded border border-border bg-bg-elevated px-2 py-1"
                           value={status}
-                          onChange={(e) =>
-                            statusMutation.mutate({ id: l.id, status: e.target.value })
-                          }
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            statusMutation.mutate({ id: l.id, status: e.target.value });
+                          }}
                         >
                           <option value="active">Active</option>
                           <option value="inactive">Inactive</option>
                           <option value="disabled">Disabled</option>
                         </select>
+                        <ArrowRightIcon
+                          size={14}
+                          className="text-fg-muted shrink-0"
+                          aria-hidden
+                        />
                       </div>
                     </li>
                   );
