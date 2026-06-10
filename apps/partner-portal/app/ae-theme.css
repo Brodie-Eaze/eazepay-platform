@@ -88,15 +88,18 @@ html[data-theme='light'] {
   background: #f7f8fa;
 }
 
-/* The shared libs/ui globals underline EVERY link on hover (a:hover at
+/* The shared libs/ui globals underline EVERY link on hover (a:hover,
  * specificity 0,1,1) — a marketing-site default. Brodie: kill it
- * EVERYWHERE in this platform — "anywhere I hover and it puts a line
- * underneath, stop doing that." This is an internal operating system,
- * not a marketing site: no link underlines on hover, full stop. We
- * override app-wide here (this file loads after the shared globals).
- * Links that genuinely need an underline opt IN with `hover:underline`
- * at the call site (0,1,1 + the class) rather than getting it by
- * default. */
-a:hover {
+ * EVERYWHERE in this platform; hover should LIGHT UP (paper-grey lift),
+ * never show a line. This is an internal OS, not a marketing site.
+ *
+ * IMPORTANT (the bug I caused once): a bare `a:hover` here is ALSO
+ * 0,1,1 — a specificity TIE with the libs rule — so it only wins by
+ * load order, which is not guaranteed. We must WIN BY SPECIFICITY.
+ * `body a:hover` is 0,1,2 → beats the libs rule everywhere regardless
+ * of source order. Do not "simplify" this back to `a:hover`.
+ * Links that genuinely want an underline opt IN with `hover:underline`
+ * at the call site. */
+body a:hover {
   text-decoration: none;
 }
