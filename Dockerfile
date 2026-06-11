@@ -57,7 +57,13 @@ RUN pnpm --filter @eazepay/partner-portal build
 # ─────────────────────────────────────────────────────────────────────
 # 3. runner — minimal runtime
 # ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS runner
+# Pinned to Node 18 LTS deliberately. Node 20.6+ changed the `vm` module's
+# context handling, which makes Next.js 14.2's edge-runtime middleware
+# sandbox crash at runtime with `TypeError: Cannot redefine property:
+# __import_unsupported` (it double-defines a non-configurable global on the
+# second module eval). The build stage stays on Node 20 — only the runtime
+# that executes middleware.js needs the pin.
+FROM node:18-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
