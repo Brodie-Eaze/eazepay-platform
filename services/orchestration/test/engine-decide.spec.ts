@@ -169,6 +169,14 @@ describe('runDecision — excluded mapping + suppression (ADR-0029)', () => {
       regBReasonCode: 'CREDIT_PROFILE_NEGATIVE',
       principalReasonText: REG_B_PRINCIPAL_TEXT.CREDIT_PROFILE_NEGATIVE,
     });
+    // Reg B accuracy (P0 #3): a tier decline must NOT tell the consumer their
+    // application is incomplete — the application is complete; their credit
+    // profile did not meet the offer's standard. Guard the corrected text and
+    // the absence of the misleading legacy incompleteness language.
+    expect(REG_B_PRINCIPAL_TEXT.CREDIT_PROFILE_NEGATIVE).toBe(
+      'Credit rating not sufficient for the credit requested',
+    );
+    expect(find('l_tier')?.principalReasonText).not.toMatch(/incomplete/i);
     expect(find('l_small')).toMatchObject({
       reasonCode: 'amount_above_max',
       regBReasonCode: 'LOAN_AMOUNT_TOO_LARGE',
