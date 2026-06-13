@@ -17,5 +17,6 @@ export * from './persistence.js';
 export * from './persistence.in-memory.js';
 export * from './replay.js';
 export * from './shadow-comparator.js';
+export * from './config-shadow.js';
 export * from './disparate-impact.js';
 export * from './fairness-gate.js';
