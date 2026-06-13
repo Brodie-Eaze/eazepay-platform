@@ -7,3 +7,4 @@ export * from './adapters/mock-prime.adapter.js';
 export * from './adapters/us-bank.adapter.js';
 export * from './adapters/engine-tech.adapter.js';
 export * from './adapters/queen-street.adapter.js';
+export * from './adapters/covered-care.adapter.js';

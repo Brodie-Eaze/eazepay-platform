@@ -1,10 +1,12 @@
-import { DynamicModule, Module, Provider } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import type { DynamicModule, Provider } from '@nestjs/common';
+import { Module } from '@nestjs/common';
+import type { PrismaClient } from '@prisma/client';
 import { BuzzPayAdapter } from './adapters/buzzpay.adapter.js';
 import { MockPrimeAdapter } from './adapters/mock-prime.adapter.js';
 import { UsBankLenderAdapter } from './adapters/us-bank.adapter.js';
 import { EngineTechLenderAdapter } from './adapters/engine-tech.adapter.js';
 import { QueenStreetLenderAdapter } from './adapters/queen-street.adapter.js';
+import { CoveredCareLenderAdapter } from './adapters/covered-care.adapter.js';
 import { LenderRegistry } from './lender-registry.service.js';
 import { LENDER_ADAPTERS } from './ports/lender-adapter.port.js';
 import { PRISMA } from './internal/tokens.js';
@@ -25,7 +27,8 @@ export type LenderAdapterKey =
   | 'mock_prime'
   | 'us_bank'
   | 'engine_tech'
-  | 'queen_street';
+  | 'queen_street'
+  | 'covered_care';
 
 export interface LenderModuleOptions {
   prismaToken: symbol | string | (abstract new (...args: never[]) => PrismaClient);
@@ -54,6 +57,8 @@ export class LenderModule {
           return EngineTechLenderAdapter;
         case 'queen_street':
           return QueenStreetLenderAdapter;
+        case 'covered_care':
+          return CoveredCareLenderAdapter;
       }
     });
 
@@ -66,6 +71,7 @@ export class LenderModule {
           | UsBankLenderAdapter
           | EngineTechLenderAdapter
           | QueenStreetLenderAdapter
+          | CoveredCareLenderAdapter
         >
       ) => instances,
       inject: adapterClasses,

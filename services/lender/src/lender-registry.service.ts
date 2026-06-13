@@ -127,6 +127,27 @@ const SEEDS: Seed[] = [
       },
     ],
   },
+  {
+    adapterKey: 'covered_care',
+    legalName: 'Covered Care, LLC',
+    lenderOfRecord: 'Covered Care, LLC',
+    tier: 'near_prime',
+    priority: 230,
+    products: [
+      {
+        // Point-of-care medical financing. Envelope is indicative; Covered
+        // Care underwrites per-procedure and returns the binding offers.
+        productKey: 'covered_care_medical',
+        name: 'Covered Care Medical',
+        category: 'medical',
+        minAmountCents: 30_000n, // $300
+        maxAmountCents: 2_500_000n, // $25,000
+        minTermMonths: 6,
+        maxTermMonths: 60,
+        permittedStates: [],
+      },
+    ],
+  },
 ];
 
 @Injectable()

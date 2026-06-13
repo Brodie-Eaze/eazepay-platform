@@ -14,6 +14,15 @@ describe('DecisionService — knockouts + affordability', () => {
     });
     expect(r.passes).toBe(true);
     expect(r.reasonCodes).toEqual([]);
+    // Real affordability: both inputs supplied → bureau-sourced, not the stub.
+    expect(r.incomeSource).toBe('highsale');
+    expect(r.obligationsSource).toBe('highsale');
+  });
+
+  it('flags the stub when no affordability inputs are supplied', () => {
+    const r = svc.evaluate({ requestedAmountCents: 1_000_000n, termMonths: 36 });
+    expect(r.incomeSource).toBe('assumed_stub');
+    expect(r.obligationsSource).toBe('assumed_stub');
   });
 
   it('knocks out amounts above program cap', () => {

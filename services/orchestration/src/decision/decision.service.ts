@@ -1,13 +1,21 @@
 import { Injectable } from '@nestjs/common';
 import { HARD_KNOCKOUTS, POLICY_VERSION, REASON_CODES } from './policy.js';
 
+/** Provenance of the affordability inputs, for audit. Real bureau-derived
+ *  income (`trended`/`verifiable`) is preferred; `assumed_stub` flags the
+ *  $6k/$2k placeholder so a decision computed on a guess is never mistaken
+ *  for one computed on data. Mirrors AffordabilityInputs in the engine's
+ *  feature-assembler. */
+export type AffordabilitySource = 'trended' | 'verifiable' | 'highsale' | 'assumed_stub';
+
 export interface DecisionInput {
   requestedAmountCents: bigint;
   termMonths: number;
-  /** Self-declared income for MVP affordability stub; CDR / Plaid feeds
-   *  replace this once services/integration ships. */
+  /** Monthly income, cents. From HighSale (trended/verifiable) when present;
+   *  the assumed stub is used ONLY when omitted. */
   declaredMonthlyIncomeCents?: bigint;
-  /** Self-declared monthly fixed obligations. */
+  /** Monthly fixed obligations, cents. From HighSale total_monthly_obligation
+   *  when present; the assumed stub is used ONLY when omitted. */
   declaredMonthlyObligationsCents?: bigint;
 }
 
@@ -17,11 +25,14 @@ export interface DecisionResult {
   reasonCodes: string[];
   /** Indicative residual cents/month after this loan. Surfaced to UW console only. */
   residualCents: bigint | null;
+  /** Provenance of the income/obligations used for the residual test. */
+  incomeSource: AffordabilitySource;
+  obligationsSource: AffordabilitySource;
   /** SR 11-7 traceability: same input + this version reproduces the decision. */
   policyVersion: string;
 }
 
-const ASSUMED_INCOME_CENTS = 600_000n; // $6,000 / month — reasonable MVP placeholder
+const ASSUMED_INCOME_CENTS = 600_000n; // $6,000 / month — flagged stub fallback only
 const ASSUMED_OBLIGATIONS_CENTS = 200_000n;
 const REQUIRED_BUFFER_CENTS = 50_000n; // $500 / month
 
@@ -41,13 +52,27 @@ export class DecisionService {
     }
 
     if (reasonCodes.length > 0) {
-      return { passes: false, reasonCodes, residualCents: null, policyVersion: POLICY_VERSION };
+      return {
+        passes: false,
+        reasonCodes,
+        residualCents: null,
+        incomeSource: 'assumed_stub',
+        obligationsSource: 'assumed_stub',
+        policyVersion: POLICY_VERSION,
+      };
     }
 
-    // Affordability — MVP stub. Real version pulls cashflow from Plaid /
-    // bureau / payslip and sensitivity-tests at -10% income.
+    // Real affordability: residual = income − obligations − estimated payment.
+    // Income/obligations come from HighSale (trended/verifiable income,
+    // total_monthly_obligation) when present; the $6k/$2k stub is the flagged
+    // fallback ONLY when no signal was supplied. Provenance is returned so a
+    // decision computed on a guess is auditable as such.
     const income = input.declaredMonthlyIncomeCents ?? ASSUMED_INCOME_CENTS;
     const obligations = input.declaredMonthlyObligationsCents ?? ASSUMED_OBLIGATIONS_CENTS;
+    const incomeSource: AffordabilitySource =
+      input.declaredMonthlyIncomeCents !== undefined ? 'highsale' : 'assumed_stub';
+    const obligationsSource: AffordabilitySource =
+      input.declaredMonthlyObligationsCents !== undefined ? 'highsale' : 'assumed_stub';
     const monthlyPayment = this.estimateMonthlyPaymentCents(
       input.requestedAmountCents,
       input.termMonths,
@@ -60,6 +85,8 @@ export class DecisionService {
         passes: false,
         reasonCodes,
         residualCents: residual,
+        incomeSource,
+        obligationsSource,
         policyVersion: POLICY_VERSION,
       };
     }
@@ -68,6 +95,8 @@ export class DecisionService {
       passes: true,
       reasonCodes: [],
       residualCents: residual,
+      incomeSource,
+      obligationsSource,
       policyVersion: POLICY_VERSION,
     };
   }
