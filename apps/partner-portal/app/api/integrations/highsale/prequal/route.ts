@@ -17,6 +17,14 @@ import { safeLog } from '@/lib/safe-log';
 import { safeErrorResponse } from '@/lib/safe-error';
 import { enforceOrigin } from '@/lib/origin-guard';
 import { enforce as enforceEdgeRateLimit } from '@/lib/edge-rate-limit';
+import { evaluateDecision, type PrequalInputs } from '@/lib/decision-engine';
+import {
+  isShadowEnabled,
+  notConfiguredShadowEngine,
+  runShadowComparison,
+  toLegacyView,
+  type ShadowDecisionEngine,
+} from '@/lib/decision-engine-shadow';
 
 /**
  * POST /api/integrations/highsale/prequal
@@ -84,6 +92,13 @@ const BodySchema = z.object({
   }),
   requestedAmountCents: z.number().int().positive(),
   requestId: z.string().min(8),
+  /**
+   * Vertical brand this application belongs to. Optional + only consumed
+   * by the DEFAULT-OFF decision-engine shadow path (P0 #6) to build the
+   * canonical prequal for comparison; absent ⇒ shadow records a skip,
+   * never blocks. The served HighSale snapshot is unaffected either way.
+   */
+  brand: z.enum(['medpay', 'tradepay', 'coachpay', 'direct']).optional(),
 });
 
 type PrequalBody = z.infer<typeof BodySchema>;
@@ -167,6 +182,49 @@ async function writeFcraAuditLog(
       msg: err instanceof Error ? err.message : 'unknown',
     });
   }
+}
+
+/**
+ * Decision-engine shadow binding (P0 #6). The prequal route runs the new
+ * engine in SHADOW MODE — behind `DECISION_ENGINE_SHADOW_ENABLED`
+ * (default OFF) — to validate it against the still-serving legacy engine
+ * before any human-approved cutover. Production default is the
+ * not-configured binding (records a skip; no JWT/PII-persistence path is
+ * opened from here). Tests inject a fake via `_setShadowEngineForTest`.
+ */
+let shadowEngine: ShadowDecisionEngine = notConfiguredShadowEngine;
+
+/** Test-only: inject a shadow-engine binding. */
+export function _setShadowEngineForTest(engine: ShadowDecisionEngine | null): void {
+  shadowEngine = engine ?? notConfiguredShadowEngine;
+}
+
+/**
+ * Build the canonical prequal the shadow engine reasons over, from the
+ * served HighSale snapshot + the request body. Returns null when the
+ * brand is absent (shadow then records a skip rather than guessing it).
+ * Pure: no IO, no PII persistence.
+ */
+function buildShadowPrequal(
+  body: PrequalBody,
+  result: {
+    tier: 'A' | 'B' | 'C' | 'D';
+    ficoBand: number | null;
+    dti: number | null;
+    openTradelines: number | null;
+  },
+): PrequalInputs | null {
+  if (!body.brand) return null;
+  return {
+    tier: result.tier,
+    ficoBand: result.ficoBand,
+    dti: result.dti,
+    openTradelines: result.openTradelines,
+    amountCents: body.requestedAmountCents,
+    annualIncomeCents: body.consumer.annualIncomeCents,
+    state: body.consumer.address.state.toUpperCase(),
+    brand: body.brand,
+  };
 }
 
 function pickClientIp(req: NextRequest): string {
@@ -378,6 +436,49 @@ export async function POST(req: NextRequest) {
       tier: result.tier,
       bureau: result.bureau,
     });
+
+    // P0 #6 — DECISION-ENGINE SHADOW (default OFF). When the flag is OFF
+    // this branch is never entered: the OLD engine (here, the served
+    // HighSale snapshot) is the only decision path and behaviour is
+    // byte-identical. When ON we ALSO run the legacy decision engine +
+    // the new engine (via the shadow port) on the same inputs and record
+    // the comparison. We DO NOT serve the new result — the cutover flip
+    // is a separate, human-approved step. Fail-open: the shadow can never
+    // degrade the live prequal.
+    if (isShadowEnabled()) {
+      const shadowPrequal = buildShadowPrequal(body, result);
+      if (shadowPrequal === null) {
+        safeLog.info({
+          event: 'decision_engine.shadow.skipped',
+          applicationId: body.applicationId,
+          reason: 'brand_absent',
+        });
+      } else {
+        try {
+          // Run the OLD engine for the comparison baseline. persist=false:
+          // the shadow comparison must not write a second decisions row.
+          const legacy = await evaluateDecision({
+            applicationId: body.applicationId,
+            prequal: shadowPrequal,
+            engine: 'internal',
+            persist: false,
+          });
+          await runShadowComparison({
+            applicationId: body.applicationId,
+            prequal: shadowPrequal,
+            legacy: toLegacyView(legacy.rankedLenders),
+            engine: shadowEngine,
+          });
+        } catch (err) {
+          // Fail-open — a shadow error never touches the served response.
+          safeLog.error({
+            event: 'decision_engine.shadow.error',
+            applicationId: body.applicationId,
+            msg: err instanceof Error ? err.message : 'unknown',
+          });
+        }
+      }
+    }
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
