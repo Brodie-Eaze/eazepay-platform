@@ -37,6 +37,13 @@ export const canonicalPrequalSchema = z
     /** 2-letter US state / territory (uppercase). */
     state: z.string().regex(/^[A-Z]{2}$/),
     brand: z.enum(BRANDS),
+    /**
+     * HighSale's own approvability estimate, quantized to whole percent
+     * (0..100). NULL on a thin / no-hit file. Read only by the v2+ scorer
+     * (config-gated); v1 ignores it. Optional so existing v1 prequal
+     * literals and fixtures are unaffected.
+     */
+    approvabilityPct: z.number().int().min(0).max(100).nullable().optional(),
   })
   .strict();
 
@@ -58,4 +65,5 @@ export const PREQUAL_FIELD_CLASSIFICATION: Record<keyof CanonicalPrequal, DataCl
   annualIncomeCents: 'pii_financial',
   state: 'pii_quasi',
   brand: 'internal',
+  approvabilityPct: 'pii_financial',
 };

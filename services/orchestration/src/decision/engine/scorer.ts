@@ -31,7 +31,12 @@ import type { EngineConfig } from './config.js';
 
 /** A single named factor's signed contribution, in scoreScale units. */
 export interface ScoreContribution {
-  factor: 'fico_above_floor' | 'dti_penalty' | 'open_tradelines' | 'amount_over_penalty';
+  factor:
+    | 'fico_above_floor'
+    | 'dti_penalty'
+    | 'open_tradelines'
+    | 'highsale_approvability'
+    | 'amount_over_penalty';
   /** Signed delta in scoreScale units; negative = penalty. Always an integer. */
   deltaScaled: number;
 }
@@ -126,6 +131,15 @@ export function scorePropensity(
     const deltaScaled =
       uncapped < weights.maxTradelineCredit ? uncapped : weights.maxTradelineCredit;
     if (deltaScaled !== 0) contributions.push({ factor: 'open_tradelines', deltaScaled });
+  }
+
+  // HighSale approvability (v2+). HighSale's own approvability estimate,
+  // quantized to whole percent upstream — pure integer here. v1 omits the
+  // weight, so this contributes nothing under v1 (no behaviour change).
+  if (prequal.approvabilityPct != null) {
+    const weight = weights.pointsPerApprovabilityPct ?? 0;
+    const deltaScaled = prequal.approvabilityPct * weight;
+    if (deltaScaled !== 0) contributions.push({ factor: 'highsale_approvability', deltaScaled });
   }
 
   // Soft amount-over penalty (only when a product max is supplied and exceeded).

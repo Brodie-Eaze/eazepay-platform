@@ -160,6 +160,20 @@ function deriveAnnualIncomeCents(r: HighSaleResponse): number {
 }
 
 /**
+ * HighSale approvability quantized to whole percent (0..100) for the v2+
+ * scorer. `approval_rate` is HighSale's own approval probability. Single
+ * float→int boundary, then clamped. Returns null on a thin / no-hit file so
+ * the scorer treats it as absent. Defensive on scale: a value ≤1 is read as
+ * a fraction (×100); a value >1 is read as an already-expressed percent.
+ */
+function deriveApprovabilityPct(r: HighSaleResponse): number | null {
+  const rate = r.approval_rate;
+  if (rate === null || rate === undefined) return null;
+  const pct = Math.round(rate <= 1 ? rate * 100 : rate);
+  return pct < 0 ? 0 : pct > 100 ? 100 : pct;
+}
+
+/**
  * Assemble the engine feature vector from a HighSale response. ALLOW-LIST
  * ONLY — see the module header. Every field below is read by NAME from the
  * credit/income/model surface; the demographic block is structurally
@@ -178,6 +192,7 @@ export function assembleFeatures(
     annualIncomeCents: deriveAnnualIncomeCents(response),
     state: context.state,
     brand: context.brand,
+    approvabilityPct: deriveApprovabilityPct(response),
   };
 
   const income = resolveMonthlyIncome(response);

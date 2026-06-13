@@ -49,6 +49,13 @@ export interface ScorerWeights {
   maxTradelineCredit: number;
   /** Points subtracted per whole percent the request exceeds product max. */
   penaltyPerPctAmountOver: number;
+  /**
+   * Points added per whole percent of HighSale approvability (v2+). Omitted
+   * in v1, where it contributes nothing — so v1 stays byte-identical. Lets
+   * the score discriminate WITHIN a tier using HighSale's own approvability
+   * model (the v1 score did not — see the decision-engine gap audit).
+   */
+  pointsPerApprovabilityPct?: number;
 }
 
 export interface EngineConfig {
@@ -110,4 +117,21 @@ export const ENGINE_CONFIG_V1: EngineConfig = deepFreeze({
     maxTradelineCredit: 1000,
     penaltyPerPctAmountOver: 200,
   },
+});
+
+/** v2 config version. Activating v2 revs the content digest + snapshot id. */
+export const CONFIG_VERSION_V2 = 'config-2026.06.13-highsale-v2';
+
+/**
+ * v2 — adds HighSale approvability as a fixed-point scored factor so the
+ * propensity discriminates WITHIN a tier (v1 did not — see the
+ * decision-engine gap audit). v1 (ENGINE_CONFIG_V1) is left byte-identical
+ * so its snapshot / replay digests are unaffected; v2 is NOT yet the active
+ * config. The 10-points/% coefficient is a pre-calibration starting value and
+ * MUST clear the ADR-0029 disparate-impact gate before v2 is made active.
+ */
+export const ENGINE_CONFIG_V2: EngineConfig = deepFreeze({
+  ...ENGINE_CONFIG_V1,
+  configVersion: CONFIG_VERSION_V2,
+  weights: { ...ENGINE_CONFIG_V1.weights, pointsPerApprovabilityPct: 10 },
 });
