@@ -1,0 +1,2843 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "CoveredCare.Aggregator.Api",
+    "version": "v1"
+  },
+  "paths": {
+    "/Aggregator/lead-offer-request": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Creates a loan application and returns offers based lead data submitted. Offers are not generated in certain cases, such as when the applicant is not of legal age or when the procedure date is in the past.",
+        "requestBody": {
+          "description": "Lead data, including applicant, patient, procedure, and amount information.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeadOfferRequestModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoakResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/adjust-loan-request": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Updates the requested amount or the procedure name of an existing Inprogress loan application.",
+        "requestBody": {
+          "description": "An object containing the loan application's unique identifier and the updated values.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimpleLoanAdjustmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InProcessLoanUpdateResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/check-loan-adjustment": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Checks the requested amount or the procedure name of an existing Inprogress or booked loan application.",
+        "requestBody": {
+          "description": "An object containing the loan application's unique identifier and the updated values.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckLoanAdjustmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InProcessLoanCheckAdjustmentResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/adjust-loan": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Updates the requested amount or the procedure date of an existing booked loan.",
+        "requestBody": {
+          "description": "An object containing the loan application's unique identifier and the updated values.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoanAdjustRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanAdjustResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/cancel-loan": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Cancels an existing loan application.",
+        "requestBody": {
+          "description": "An object describing either generated offer details or error details.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelLoanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelLoanResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/add-branch": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Creates new provider branch locations on the Covered Care system.",
+        "requestBody": {
+          "description": "An object describing the branches to be created.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderLocationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AddBranchResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/offer-details": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Gets offer data under a specified loan application.",
+        "requestBody": {
+          "description": "An object describing the offer data requested, including the unique identifier of the corresponding loan application.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoanDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/loan-statuses": {
+      "get": {
+        "tags": ["Aggregator"],
+        "summary": "Gets a list of possible loan statuses.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/settlement-detail": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Gets settlement data.",
+        "requestBody": {
+          "description": "An object describing the settlement data requested, including the desired date range.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetSettlementDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SettlementDetailsRecord"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/settlement-detail-v2": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Gets settlement data V2.",
+        "requestBody": {
+          "description": "An object describing the settlement data requested, including the desired date range.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetSettlementDetailsRequest2"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SettlementDetailsRecord2"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/create-provider-location-settlement": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Creates provider location settlement data.",
+        "requestBody": {
+          "description": "An object describing the settlement data to be created.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderAccountCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderAccountOperationResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/get-provider-location-settlements": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Gets the provider location settlement data.",
+        "requestBody": {
+          "description": "An object describing the requested provider location settlement data.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderAccountGetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderAccountListItem"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/update-provider-location-settlements": {
+      "put": {
+        "tags": ["Aggregator"],
+        "summary": "Updates provider location settlement data.",
+        "requestBody": {
+          "description": "An object describing the updates to be made.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderAccountUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderAccountOperationResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/transfer-location": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Transfers approved applications between same provider's locations.",
+        "requestBody": {
+          "description": "An object containing the loan application's unique identifier and the updated values.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferLocationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferLocationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/lookup-account": {
+      "post": {
+        "tags": ["Aggregator"],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturningCustomerRequestModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturningCustomerResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/returning-customer-lookup": {
+      "post": {
+        "tags": ["Aggregator"],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturningCustomerRequestModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturningCustomerV2Response"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/Aggregator/returning-customer-offer-request": {
+      "post": {
+        "tags": ["Aggregator"],
+        "summary": "Creates a loan application for returning customers and returns offers based on the submitted data.",
+        "requestBody": {
+          "description": "Returning customer data, including applicant, patient, procedure, and amount information.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturningCustomerOfferRequestModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoakResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthcheck/ready": {
+      "get": {
+        "tags": ["HealthCheck"],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccountStatusEnum": {
+        "enum": [1, 2],
+        "type": "integer",
+        "format": "int32"
+      },
+      "AddBranchResponse": {
+        "type": "object",
+        "properties": {
+          "branchGuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string",
+            "nullable": true
+          },
+          "isSuccess": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "COAK": {
+        "type": "object",
+        "properties": {
+          "errstatus": {
+            "$ref": "#/components/schemas/ERRSTATUS"
+          },
+          "loanAppNumber": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelLoanRequest": {
+        "required": ["providerGuid", "branchGuid", "loanNumber", "note"],
+        "type": "object",
+        "properties": {
+          "providerGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "branchGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "loanNumber": {
+            "type": "string",
+            "description": ""
+          },
+          "loggedUserEmail": {
+            "type": "string",
+            "description": ""
+          },
+          "note": {
+            "type": "string",
+            "description": "A note or comment regarding the loan cancellation request."
+          }
+        }
+      },
+      "CancelLoanResponse": {
+        "type": "object",
+        "properties": {
+          "loanNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "returnDescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "branchGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "success": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckLoanAdjustmentRequest": {
+        "required": ["trackingGuid", "requestedAmount"],
+        "type": "object",
+        "properties": {
+          "trackingGuid": {
+            "type": "string",
+            "description": "Tracking guid of the loan from sender's system",
+            "format": "uuid"
+          },
+          "requestedAmount": {
+            "type": "number",
+            "description": "The new amount requested for financing through the loan application. Should be less than the original amount requested.",
+            "format": "decimal"
+          },
+          "procedureName": {
+            "type": "string",
+            "description": ""
+          },
+          "serviceDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-28"
+          }
+        }
+      },
+      "CoakResult": {
+        "type": "object",
+        "properties": {
+          "coack": {
+            "$ref": "#/components/schemas/COAK"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ERRSTATUS": {
+        "type": "object",
+        "properties": {
+          "trackingGUID": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "starturl": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxapprovedamt": {
+            "type": "string",
+            "nullable": true
+          },
+          "minapprovedamt": {
+            "type": "string",
+            "nullable": true
+          },
+          "loangradedescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "errornum": {
+            "type": "string",
+            "nullable": true
+          },
+          "errordescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "offers": {
+            "$ref": "#/components/schemas/OffersDTO"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GetSettlementDetailsRequest": {
+        "required": ["aggregatorGuid", "providerGuid", "startDate", "endDate"],
+        "type": "object",
+        "properties": {
+          "aggregatorGuid": {
+            "type": "string",
+            "description": "This is the GUID of the aggregator",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier generated by the Covered Care system for the corresponding provider branch.",
+            "format": "uuid"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-23"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-28"
+          }
+        }
+      },
+      "GetSettlementDetailsRequest2": {
+        "required": ["aggregatorGuid", "providerGuid", "startDate", "endDate"],
+        "type": "object",
+        "properties": {
+          "aggregatorGuid": {
+            "type": "string",
+            "description": "This is the GUID of the aggregator",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier generated by the Covered Care system for the corresponding provider branch.",
+            "format": "uuid"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "The start date for the settlement details query.",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-01"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "The end date for the settlement details query.",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-28"
+          }
+        }
+      },
+      "InProcessLoanCheckAdjustmentResponse": {
+        "type": "object",
+        "properties": {
+          "showChangeAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "minApprovedAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxApprovedAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferDto3"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "InProcessLoanUpdateResponse": {
+        "type": "object",
+        "properties": {
+          "showChangeAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "minApprovedAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxApprovedAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferDto2"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LeadContactInfo": {
+        "required": [
+          "leadGuid",
+          "leadFirstName",
+          "leadLastName",
+          "leadAddress",
+          "leadCity",
+          "leadState",
+          "leadZip",
+          "leadEmailAddress",
+          "leadPhone"
+        ],
+        "type": "object",
+        "properties": {
+          "leadGuid": {
+            "type": "string",
+            "description": "The unique identifier for the lead contact.",
+            "format": "uuid"
+          },
+          "leadFirstName": {
+            "type": "string",
+            "description": "The first name of the lead contact."
+          },
+          "leadLastName": {
+            "type": "string",
+            "description": "The last name of the lead contact."
+          },
+          "leadDateOfBirth": {
+            "type": "string",
+            "description": ""
+          },
+          "leadCustomerId": {
+            "type": "string",
+            "description": ""
+          },
+          "leadPatientId": {
+            "type": "string",
+            "description": ""
+          },
+          "leadAddress": {
+            "type": "string",
+            "description": "The address of the lead contact."
+          },
+          "leadAddress2": {
+            "type": "string",
+            "description": ""
+          },
+          "leadCity": {
+            "type": "string",
+            "description": "The city of the lead contact."
+          },
+          "leadState": {
+            "type": "string",
+            "description": "The state of the lead contact."
+          },
+          "leadZip": {
+            "type": "string",
+            "description": "The zip code of the lead contact."
+          },
+          "leadEmailAddress": {
+            "type": "string",
+            "description": "The email address of the lead contact."
+          },
+          "leadPhone": {
+            "type": "string",
+            "description": "The phone number of the lead contact."
+          },
+          "leadSSN": {
+            "type": "string",
+            "description": ""
+          },
+          "salaryAnnual": {
+            "type": "number",
+            "description": "",
+            "format": "decimal",
+            "nullable": true
+          },
+          "salaryMonthly": {
+            "type": "number",
+            "description": "",
+            "format": "decimal",
+            "nullable": true
+          },
+          "relationshipToPatient": {
+            "type": "string",
+            "description": ""
+          },
+          "leadHomePhone": {
+            "type": "string",
+            "description": ""
+          },
+          "leadWorkPhone": {
+            "type": "string",
+            "description": ""
+          },
+          "timeAtJob": {
+            "type": "number",
+            "description": "",
+            "format": "double",
+            "nullable": true
+          },
+          "employmentType": {
+            "type": "string",
+            "description": ""
+          },
+          "employerName": {
+            "type": "string",
+            "description": ""
+          },
+          "residenceType": {
+            "type": "string",
+            "description": ""
+          },
+          "mortgageRentAmount": {
+            "type": "number",
+            "description": "",
+            "format": "decimal",
+            "nullable": true
+          },
+          "educationLevel": {
+            "type": "string",
+            "description": ""
+          },
+          "creditScore": {
+            "type": "integer",
+            "description": "",
+            "format": "int32",
+            "nullable": true
+          }
+        }
+      },
+      "LeadInformation": {
+        "required": [
+          "partnerGUID",
+          "branchLocationGUID",
+          "trackingGUID",
+          "leadPatientID",
+          "requestDate",
+          "leadContactInfo",
+          "loanRequest"
+        ],
+        "type": "object",
+        "properties": {
+          "partnerGUID": {
+            "type": "string",
+            "description": "The unique identifier of the partner organization.",
+            "format": "uuid"
+          },
+          "partnerState": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerName": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerVertical": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerAddress1": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerAddress2": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerCity": {
+            "type": "string",
+            "description": ""
+          },
+          "partnerZipCode": {
+            "type": "string",
+            "description": ""
+          },
+          "branchLocationGUID": {
+            "type": "string",
+            "description": "The unique identifier of the branch location.",
+            "format": "uuid"
+          },
+          "trackingGUID": {
+            "type": "string",
+            "description": "The unique tracking identifier for the lead.",
+            "format": "uuid"
+          },
+          "offerProductTypeGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid",
+            "nullable": true
+          },
+          "leadPatientID": {
+            "type": "string",
+            "description": "The patient ID associated with the lead."
+          },
+          "requestDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "example": "2025-03-28"
+          },
+          "returnOffers": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "language": {
+            "type": "string",
+            "description": ""
+          },
+          "assignTo": {
+            "type": "string",
+            "description": ""
+          },
+          "leadSource": {
+            "type": "string",
+            "description": ""
+          },
+          "marketingCampaign": {
+            "type": "string",
+            "description": ""
+          },
+          "agreeToEsignConsent": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeToPrivacyPolicy": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeToServicingComms": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeToCreditCheckAuthorization": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeToBankPrivacyPolicy": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeToPatriotAct": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          },
+          "agreeDateTime": {
+            "type": "string",
+            "description": ""
+          },
+          "leadContactInfo": {
+            "$ref": "#/components/schemas/LeadContactInfo"
+          },
+          "loanRequest": {
+            "$ref": "#/components/schemas/LoanRequest"
+          },
+          "patientInformation": {
+            "$ref": "#/components/schemas/PatientInformation"
+          },
+          "coLeadContactInfo": {
+            "$ref": "#/components/schemas/LeadContactInfo"
+          }
+        }
+      },
+      "LeadOfferRequestModel": {
+        "type": "object",
+        "properties": {
+          "leadInformation": {
+            "$ref": "#/components/schemas/LeadInformation"
+          }
+        }
+      },
+      "LoanAdjustRequest": {
+        "required": ["providerGuid", "branchGuid", "loanNumber", "note"],
+        "type": "object",
+        "properties": {
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier generated by the Covered Care system for the corresponding provider.",
+            "format": "uuid"
+          },
+          "branchGuid": {
+            "type": "string",
+            "description": "The unique identifier generated by the Covered Care system for the corresponding provider branch.",
+            "format": "uuid"
+          },
+          "loanNumber": {
+            "type": "string",
+            "description": "The loan application number."
+          },
+          "updatedRequestAmt": {
+            "type": "number",
+            "description": "The new amount requested for financing through the loan application. Should be less than the original amount requested.",
+            "format": "decimal"
+          },
+          "serviceDate": {
+            "type": "string",
+            "description": "The date of the procedure or operation. Cannot be in the past based on CST. Cannot be more than 60 days in the future based on CST.",
+            "format": "date-time",
+            "example": "2025-03-28"
+          },
+          "doctorName": {
+            "type": "string",
+            "description": ""
+          },
+          "loggedUserEmail": {
+            "type": "string",
+            "description": ""
+          },
+          "note": {
+            "type": "string",
+            "description": "A note or comment regarding the loan adjustment request."
+          }
+        }
+      },
+      "LoanAdjustResponse": {
+        "type": "object",
+        "properties": {
+          "branchGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "loanNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "serviceDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "doctorName": {
+            "type": "string",
+            "nullable": true
+          },
+          "returnDescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "success": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoanApplicationDetail": {
+        "type": "object",
+        "properties": {
+          "loanCampaignTargetId": {
+            "type": "string",
+            "nullable": true
+          },
+          "trackingGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          },
+          "approvedAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "firstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "leadPatientId": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "startURL": {
+            "type": "string",
+            "nullable": true
+          },
+          "minApprovedAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxApprovedAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OFFERDTO"
+            },
+            "nullable": true
+          },
+          "loan": {
+            "$ref": "#/components/schemas/LoanDetail"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoanDetail": {
+        "type": "object",
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "nullable": true,
+            "example": "2025-03-28"
+          },
+          "amount": {
+            "type": "number",
+            "format": "double"
+          },
+          "mdr": {
+            "type": "number",
+            "format": "double"
+          },
+          "netamount": {
+            "type": "number",
+            "format": "double"
+          },
+          "apr": {
+            "type": "number",
+            "format": "double"
+          },
+          "term": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "DownPayment": {
+            "type": "number",
+            "format": "double"
+          },
+          "IntroInterestRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "IntroTerm": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoanDetailResult": {
+        "type": "object",
+        "properties": {
+          "found": {
+            "type": "string",
+            "nullable": true
+          },
+          "applicantFirstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "applicantLastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "providerId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "branchId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "loanId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "loanApplications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoanApplicationDetail"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoanDetailsRequest": {
+        "required": ["aggregatorGuid", "providerGuid", "loanNumber"],
+        "type": "object",
+        "properties": {
+          "aggregatorGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "providerGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "loanNumber": {
+            "type": "string",
+            "description": ""
+          },
+          "ssn": {
+            "type": "string",
+            "description": ""
+          },
+          "dob": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-28"
+          }
+        }
+      },
+      "LoanRequest": {
+        "required": ["loanType", "requestedAmount"],
+        "type": "object",
+        "properties": {
+          "loanType": {
+            "type": "string",
+            "description": "The type of loan being requested."
+          },
+          "requestedAmount": {
+            "type": "number",
+            "description": "The amount requested for the loan.",
+            "format": "decimal"
+          },
+          "Procedures": {
+            "$ref": "#/components/schemas/Procedures"
+          }
+        }
+      },
+      "OFFERDTO": {
+        "type": "object",
+        "properties": {
+          "OfferOrder": {
+            "type": "string",
+            "nullable": true
+          },
+          "LoanAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "LoanInterest": {
+            "type": "string",
+            "nullable": true
+          },
+          "EstMonthlyPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "DownPayment": {
+            "type": "string",
+            "nullable": true
+          },
+          "MinDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "MaxDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "MinPaymentTypeID": {
+            "type": "string",
+            "nullable": true
+          },
+          "MinPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "DownPaymentMinPct": {
+            "type": "string",
+            "nullable": true
+          },
+          "Term": {
+            "type": "string",
+            "nullable": true
+          },
+          "MarketingMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "ExpireDate": {
+            "type": "string",
+            "nullable": true,
+            "example": "2025-03-23"
+          },
+          "DownPaymentResult": {
+            "type": "string",
+            "nullable": true
+          },
+          "LoanMDR": {
+            "type": "string",
+            "nullable": true
+          },
+          "LoanGradeDescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "OfferGUID": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "MatrixGUID": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "StartURL": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "OfferDto2": {
+        "type": "object",
+        "properties": {
+          "offerOrder": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanInterest": {
+            "type": "string",
+            "nullable": true
+          },
+          "estMonthlyPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "downPayment": {
+            "type": "string",
+            "nullable": true
+          },
+          "minDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "minPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "downPaymentMinPct": {
+            "type": "string",
+            "nullable": true
+          },
+          "term": {
+            "type": "string",
+            "nullable": true
+          },
+          "minPaymentTypeId": {
+            "type": "string",
+            "nullable": true
+          },
+          "marketingMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "expireDate": {
+            "type": "string",
+            "nullable": true,
+            "example": "2025-03-23"
+          },
+          "downPaymentResult": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanMdr": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanGradeDescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "offerGuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startUrl": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "OfferDto3": {
+        "type": "object",
+        "properties": {
+          "offerOrder": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanInterest": {
+            "type": "string",
+            "nullable": true
+          },
+          "estMonthlyPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "downPayment": {
+            "type": "string",
+            "nullable": true
+          },
+          "minDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxDownPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "minPaymentAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "downPaymentMinPct": {
+            "type": "string",
+            "nullable": true
+          },
+          "term": {
+            "type": "string",
+            "nullable": true
+          },
+          "minPaymentTypeId": {
+            "type": "string",
+            "nullable": true
+          },
+          "marketingMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "expireDate": {
+            "type": "string",
+            "nullable": true,
+            "example": "2025-03-23"
+          },
+          "downPaymentResult": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanMdr": {
+            "type": "string",
+            "nullable": true
+          },
+          "loanGradeDescription": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "OffersDTO": {
+        "type": "object",
+        "properties": {
+          "showChangeAmt": {
+            "type": "string",
+            "nullable": true
+          },
+          "offer": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OFFERDTO"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "PatientInformation": {
+        "type": "object",
+        "properties": {
+          "patientGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "patientFirstName": {
+            "type": "string",
+            "description": ""
+          },
+          "patientLastName": {
+            "type": "string",
+            "description": ""
+          },
+          "patientDateOfBirth": {
+            "type": "string",
+            "description": ""
+          },
+          "patientAddress": {
+            "type": "string",
+            "description": ""
+          },
+          "patientAddress2": {
+            "type": "string",
+            "description": ""
+          },
+          "patientCity": {
+            "type": "string",
+            "description": ""
+          },
+          "patientState": {
+            "type": "string",
+            "description": ""
+          },
+          "patientZip": {
+            "type": "string",
+            "description": ""
+          },
+          "patientEmailAddress": {
+            "type": "string",
+            "description": ""
+          },
+          "patientPhone": {
+            "type": "string",
+            "description": ""
+          },
+          "patientSSN": {
+            "type": "string",
+            "description": ""
+          },
+          "isPatientSameAsLead": {
+            "type": "boolean",
+            "description": ""
+          },
+          "patientId": {
+            "type": "string",
+            "description": ""
+          },
+          "patientHomePhone": {
+            "type": "string",
+            "description": ""
+          },
+          "patientWorkPhone": {
+            "type": "string",
+            "description": ""
+          }
+        }
+      },
+      "ProcedureService": {
+        "type": "object",
+        "properties": {
+          "procedureAmount": {
+            "type": "number",
+            "description": "",
+            "format": "decimal",
+            "nullable": true
+          },
+          "procedureDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true
+          },
+          "procedureId": {
+            "type": "string",
+            "description": ""
+          },
+          "procedureName": {
+            "type": "string",
+            "description": ""
+          },
+          "procedureSKU": {
+            "type": "string",
+            "description": ""
+          },
+          "doctor": {
+            "type": "string",
+            "description": ""
+          }
+        }
+      },
+      "Procedures": {
+        "type": "object",
+        "properties": {
+          "ProcedureService": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProcedureService"
+            },
+            "description": "",
+            "format": "array"
+          }
+        }
+      },
+      "ProviderAccountCreateRequest": {
+        "required": ["providerGuid", "branchGuid", "settlements"],
+        "type": "object",
+        "properties": {
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier for the provider.",
+            "format": "uuid"
+          },
+          "branchGuid": {
+            "type": "string",
+            "description": "The unique identifier for the branch.",
+            "format": "uuid",
+            "nullable": true
+          },
+          "settlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderAccountDetail"
+            },
+            "description": "The list of settlement account details for the provider.",
+            "format": "array"
+          }
+        }
+      },
+      "ProviderAccountDetail": {
+        "required": ["bankName", "bankAccount", "bankRouting"],
+        "type": "object",
+        "properties": {
+          "bankName": {
+            "type": "string",
+            "description": "The name of the bank."
+          },
+          "bankAccount": {
+            "type": "string",
+            "description": "The bank account number."
+          },
+          "bankRouting": {
+            "type": "string",
+            "description": "The bank routing number."
+          },
+          "bankWiringInstr": {
+            "type": "string",
+            "description": ""
+          },
+          "contactName": {
+            "type": "string",
+            "description": ""
+          },
+          "contactPhone": {
+            "type": "string",
+            "description": ""
+          },
+          "contactEmail": {
+            "type": "string",
+            "description": ""
+          },
+          "lockBox": {
+            "type": "string",
+            "description": ""
+          },
+          "bankAccountType": {
+            "type": "string",
+            "description": ""
+          },
+          "accountName": {
+            "type": "string",
+            "description": ""
+          },
+          "isDeleted": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          }
+        }
+      },
+      "ProviderAccountDetailExtended": {
+        "required": ["branchSettlementGuid", "bankName", "bankAccount", "bankRouting"],
+        "type": "object",
+        "properties": {
+          "branchSettlementGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "bankName": {
+            "type": "string",
+            "description": "The name of the bank."
+          },
+          "bankAccount": {
+            "type": "string",
+            "description": "The bank account number."
+          },
+          "bankRouting": {
+            "type": "string",
+            "description": "The bank routing number."
+          },
+          "bankWiringInstr": {
+            "type": "string",
+            "description": ""
+          },
+          "contactName": {
+            "type": "string",
+            "description": ""
+          },
+          "contactPhone": {
+            "type": "string",
+            "description": ""
+          },
+          "contactEmail": {
+            "type": "string",
+            "description": ""
+          },
+          "lockBox": {
+            "type": "string",
+            "description": ""
+          },
+          "bankAccountType": {
+            "type": "string",
+            "description": ""
+          },
+          "accountName": {
+            "type": "string",
+            "description": ""
+          },
+          "isDeleted": {
+            "type": "boolean",
+            "description": "",
+            "nullable": true
+          }
+        }
+      },
+      "ProviderAccountGetRequest": {
+        "required": ["aggregatorGuid", "providerGuid", "branchLocationGuid"],
+        "type": "object",
+        "properties": {
+          "aggregatorGuid": {
+            "type": "string",
+            "description": "The unique identifier for the aggregator.",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier for the provider.",
+            "format": "uuid"
+          },
+          "branchLocationGuid": {
+            "type": "string",
+            "description": "The unique identifier for the branch location.",
+            "format": "uuid",
+            "nullable": true
+          }
+        }
+      },
+      "ProviderAccountListItem": {
+        "required": ["bankAccount", "bankName", "bankRouting", "branchSettlementGuid"],
+        "type": "object",
+        "properties": {
+          "bankName": {
+            "type": "string",
+            "nullable": true
+          },
+          "bankAccount": {
+            "type": "string",
+            "nullable": true
+          },
+          "bankRouting": {
+            "type": "string",
+            "nullable": true
+          },
+          "bankWiringInstr": {
+            "type": "string",
+            "nullable": true
+          },
+          "contactName": {
+            "type": "string",
+            "nullable": true
+          },
+          "contactPhone": {
+            "type": "string",
+            "nullable": true
+          },
+          "contactEmail": {
+            "type": "string",
+            "nullable": true
+          },
+          "lockBox": {
+            "type": "string",
+            "nullable": true
+          },
+          "bankAccountType": {
+            "type": "string",
+            "nullable": true
+          },
+          "accountName": {
+            "type": "string",
+            "nullable": true
+          },
+          "isDeleted": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "branchSettlementGuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "aggregatorName": {
+            "type": "string",
+            "nullable": true
+          },
+          "aggregatorGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "providerName": {
+            "type": "string",
+            "nullable": true
+          },
+          "providerGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "branchGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "branch_ID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderAccountOperationResponse": {
+        "type": "object",
+        "properties": {
+          "branchSettlementGuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "message": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderAccountUpdateRequest": {
+        "required": ["providerGuid", "branchGuid", "settlements"],
+        "type": "object",
+        "properties": {
+          "providerGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "branchGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid",
+            "nullable": true
+          },
+          "settlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderAccountDetailExtended"
+            },
+            "description": "",
+            "format": "array"
+          }
+        }
+      },
+      "ProviderLocation": {
+        "required": [
+          "country",
+          "locationId",
+          "locationName",
+          "annualRevenue",
+          "yearsCurrentOwnership",
+          "address",
+          "city",
+          "state",
+          "contact",
+          "zipCode",
+          "phone",
+          "email"
+        ],
+        "type": "object",
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "The country where the provider location is situated.",
+            "example": "USA"
+          },
+          "locationId": {
+            "type": "string",
+            "description": "The unique identifier for the location."
+          },
+          "locationName": {
+            "type": "string",
+            "description": "The name of the provider location."
+          },
+          "legalName": {
+            "type": "string",
+            "description": ""
+          },
+          "businessType": {
+            "type": "string",
+            "description": ""
+          },
+          "annualRevenue": {
+            "type": "number",
+            "description": "The annual revenue for the provider location.",
+            "format": "decimal"
+          },
+          "taxId": {
+            "type": "string",
+            "description": ""
+          },
+          "licenseNo": {
+            "type": "string",
+            "description": ""
+          },
+          "licenseState": {
+            "type": "string",
+            "description": ""
+          },
+          "yearsCurrentOwnership": {
+            "type": "integer",
+            "description": "The number of years under current ownership.",
+            "format": "int32"
+          },
+          "address": {
+            "type": "string",
+            "description": "The address of the provider location."
+          },
+          "address2": {
+            "type": "string",
+            "description": ""
+          },
+          "city": {
+            "type": "string",
+            "description": "The city where the provider location is situated."
+          },
+          "state": {
+            "type": "string",
+            "description": "The state where the provider location is situated.",
+            "example": "TX"
+          },
+          "contact": {
+            "type": "string",
+            "description": "The main contact person for the provider location."
+          },
+          "zipCode": {
+            "type": "string",
+            "description": "The zip code for the provider location.",
+            "example": "75222"
+          },
+          "phone": {
+            "type": "string",
+            "description": "The phone number for the provider location.",
+            "example": "(123) 123-4567"
+          },
+          "email": {
+            "type": "string",
+            "description": "The email address for the provider location.",
+            "example": "test@example.com"
+          },
+          "website": {
+            "type": "string",
+            "description": ""
+          },
+          "region": {
+            "type": "string",
+            "description": ""
+          },
+          "subRegion": {
+            "type": "string",
+            "description": ""
+          },
+          "settlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Settlement"
+            },
+            "description": "",
+            "format": "array"
+          },
+          "feeStateBasisID": {
+            "type": "string",
+            "description": "",
+            "nullable": true
+          }
+        }
+      },
+      "ProviderLocationRequest": {
+        "required": ["providerGuid", "locations"],
+        "type": "object",
+        "properties": {
+          "providerGuid": {
+            "type": "string",
+            "description": "The unique identifier for the provider.",
+            "format": "uuid"
+          },
+          "locations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderLocation"
+            },
+            "description": "The list of provider locations to be processed.",
+            "format": "array"
+          }
+        }
+      },
+      "ReturningCustomerInformation": {
+        "required": ["partnerGUID", "branchLocationGUID"],
+        "type": "object",
+        "properties": {
+          "partnerGUID": {
+            "type": "string",
+            "description": "The unique identifier of the partner organization.",
+            "format": "uuid"
+          },
+          "branchLocationGUID": {
+            "type": "string",
+            "description": "The unique identifier of the branch location.",
+            "format": "uuid"
+          },
+          "leadSSN": {
+            "type": "string",
+            "description": "The unique tracking identifier for the lead."
+          },
+          "leadDateOfBirth": {
+            "type": "string",
+            "description": ""
+          }
+        }
+      },
+      "ReturningCustomerOfferInformation": {
+        "required": ["partnerGUID", "branchLocationGUID"],
+        "type": "object",
+        "properties": {
+          "partnerGUID": {
+            "type": "string",
+            "description": "The unique identifier of the partner organization.",
+            "format": "uuid"
+          },
+          "branchLocationGUID": {
+            "type": "string",
+            "description": "The unique identifier of the branch location.",
+            "format": "uuid"
+          },
+          "accountID": {
+            "type": "string",
+            "description": "The unique tracking identifier for the lead."
+          },
+          "requestedAmount": {
+            "type": "number",
+            "description": "",
+            "format": "decimal",
+            "nullable": true
+          },
+          "procedureDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "ReturningCustomerOfferRequestModel": {
+        "type": "object",
+        "properties": {
+          "returningCustomerOfferInformation": {
+            "$ref": "#/components/schemas/ReturningCustomerOfferInformation"
+          }
+        }
+      },
+      "ReturningCustomerRequestModel": {
+        "type": "object",
+        "properties": {
+          "returningCustomerInformation": {
+            "$ref": "#/components/schemas/ReturningCustomerInformation"
+          }
+        }
+      },
+      "ReturningCustomerResponse": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "Phone": {
+            "type": "string",
+            "nullable": true
+          },
+          "Email": {
+            "type": "string",
+            "nullable": true
+          },
+          "FirstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "LastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "AvailableAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "OriginalMaxAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "AccountId": {
+            "type": "string",
+            "nullable": true
+          },
+          "AccountStatus": {
+            "$ref": "#/components/schemas/AccountStatusEnum"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReturningCustomerV2Response": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "phone": {
+            "type": "string",
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "firstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "availableAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "originalMaxAmount": {
+            "type": "string",
+            "nullable": true
+          },
+          "accountId": {
+            "type": "string",
+            "nullable": true
+          },
+          "customerExists": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Settlement": {
+        "type": "object",
+        "properties": {
+          "providerAccountDetailID": {
+            "type": "integer",
+            "description": "",
+            "format": "int32"
+          },
+          "providerId": {
+            "type": "integer",
+            "description": "",
+            "format": "int32"
+          },
+          "branchId": {
+            "type": "integer",
+            "description": "",
+            "format": "int32",
+            "nullable": true
+          },
+          "bankName": {
+            "type": "string",
+            "description": ""
+          },
+          "bankAccount": {
+            "type": "string",
+            "description": ""
+          },
+          "bankRouting": {
+            "type": "string",
+            "description": ""
+          },
+          "bankWiringInstr": {
+            "type": "string",
+            "description": ""
+          },
+          "contactName": {
+            "type": "string",
+            "description": ""
+          },
+          "contactPhone": {
+            "type": "string",
+            "description": ""
+          },
+          "contactEmail": {
+            "type": "string",
+            "description": ""
+          },
+          "lockBox": {
+            "type": "string",
+            "description": ""
+          },
+          "bankAccountType": {
+            "type": "string",
+            "description": ""
+          },
+          "accountName": {
+            "type": "string",
+            "description": ""
+          },
+          "createdDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "integer",
+            "description": "",
+            "format": "int32"
+          },
+          "lastUpdatedDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time"
+          },
+          "lastUpdatedBy": {
+            "type": "integer",
+            "description": "",
+            "format": "int32"
+          },
+          "providerAccountDetailGUID": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          }
+        }
+      },
+      "SettlementAdjustmentsRecord": {
+        "type": "object",
+        "properties": {
+          "AdjustedSettlementID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Contract_Adjustment": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Contract_Adjustment_Count": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Contract_Adjustment_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Net_Funded_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SettlementDetailsRecord": {
+        "type": "object",
+        "properties": {
+          "DataDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "PatientFirstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "PatientLastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Loan_Number": {
+            "type": "string",
+            "nullable": true
+          },
+          "PatientID": {
+            "type": "string",
+            "nullable": true
+          },
+          "LocationID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Location_Name": {
+            "type": "string",
+            "nullable": true
+          },
+          "ProviderBranchID": {
+            "type": "string",
+            "nullable": true
+          },
+          "state": {
+            "type": "string",
+            "nullable": true
+          },
+          "ProviderParentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "AggregatorGUID": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "Product": {
+            "type": "string",
+            "nullable": true
+          },
+          "Origination_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "MDR_Pct": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Procedure_Service_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "Total_Procedure_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Down_Payment_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Financed_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Contract_Adjustment": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Contract_Adjustment_Count": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Contract_Adjustment_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "CurrentAPR": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "OriginalAPR": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Term": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "MonthlyPayment": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "FP_Due_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "Purchase_Price_Pct": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Original_FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Net_Funded_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Original_Net_Funded_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "is_Cancelled": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "cancelled_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SettlementDetailsRecord2": {
+        "type": "object",
+        "properties": {
+          "BookedSettlementID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "DataDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "PatientFirstName": {
+            "type": "string",
+            "nullable": true
+          },
+          "PatientLastName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Loan_Number": {
+            "type": "string",
+            "nullable": true
+          },
+          "PatientID": {
+            "type": "string",
+            "nullable": true
+          },
+          "LocationID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Location_Name": {
+            "type": "string",
+            "nullable": true
+          },
+          "ProviderBranchID": {
+            "type": "string",
+            "nullable": true
+          },
+          "BranchLocationGUID": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "state": {
+            "type": "string",
+            "nullable": true
+          },
+          "ProviderParentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "AggregatorGUID": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "Product": {
+            "type": "string",
+            "nullable": true
+          },
+          "Origination_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "MDR_Pct": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Procedure_Service_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "Total_Procedure_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Down_Payment_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Financed_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Contract_Adjustment": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Contract_Adjustment_Count": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Contract_Adjustment_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "CurrentAPR": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "OriginalAPR": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Term": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "MonthlyPayment": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "FP_Due_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "Purchase_Price_Pct": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Original_FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Net_Funded_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Original_Net_Funded_Amount": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "is_Cancelled": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "cancelled_Date": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2023-05-13"
+          },
+          "Cancelled_SettlementID": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Cancellation_FeetoCovered": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "Adjustment": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettlementAdjustmentsRecord"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SimpleLoanAdjustmentRequest": {
+        "required": ["trackingGuid", "requestedAmount"],
+        "type": "object",
+        "properties": {
+          "trackingGuid": {
+            "type": "string",
+            "description": "Tracking guid of the loan from sender's system",
+            "format": "uuid"
+          },
+          "requestedAmount": {
+            "type": "number",
+            "description": "The new amount requested for financing through the loan application. Should be less than the original amount requested.",
+            "format": "decimal"
+          },
+          "procedureName": {
+            "type": "string",
+            "description": ""
+          },
+          "serviceDate": {
+            "type": "string",
+            "description": "",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2025-03-28"
+          }
+        }
+      },
+      "TransferLocationRequest": {
+        "required": ["loanGuid", "branchGuid"],
+        "type": "object",
+        "properties": {
+          "loanGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          },
+          "branchGuid": {
+            "type": "string",
+            "description": "",
+            "format": "uuid"
+          }
+        }
+      },
+      "TransferLocationResponse": {
+        "type": "object",
+        "properties": {
+          "loanNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "isSuccess": {
+            "type": "boolean"
+          },
+          "oldBranchId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "newBranchId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "ApiKey": {
+        "type": "apiKey",
+        "description": "ApiKey must appear in header",
+        "name": "Ocp-Apim-Subscription-Key",
+        "in": "header"
+      }
+    }
+  },
+  "security": [
+    {
+      "ApiKey": []
+    }
+  ]
+}
