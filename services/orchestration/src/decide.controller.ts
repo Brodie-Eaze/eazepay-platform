@@ -8,7 +8,10 @@ import {
   InternalServerErrorException,
   Logger,
   Post,
+  UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth } from '@nestjs/swagger';
+import { JwtAuthGuard } from '@eazepay/service-auth';
 import {
   aggregateDecision,
   decideRequestSchema,
@@ -50,9 +53,17 @@ import {
  * false, which is safe for the civilian (World A) path. When DMDC lands,
  * pass the value from the credit-pull result.
  *
- * Auth: enforced at the app layer (JWT / API-key guard). This controller
- * carries no auth decorators so it is testable without a guard provider.
+ * Auth: this endpoint consumes and persists consumer financial PII, so it
+ * MUST NOT be reachable unauthenticated (P0 #5, DECISION-ENGINE-GAP-AUDIT).
+ * `JwtAuthGuard` is the platform's standard bearer-token guard and is also
+ * registered globally in apps/api via APP_GUARD. We apply it explicitly at
+ * the controller level too (defense in depth): the guard travels with this
+ * controller wherever it is mounted, so the PII protection does not silently
+ * depend on the global APP_GUARD array staying intact or a future @Public()
+ * regression. Matches the events/admin controllers' guard pattern.
  */
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
 @Controller()
 export class DecideController {
   private readonly logger = new Logger(DecideController.name);
