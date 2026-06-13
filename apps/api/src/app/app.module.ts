@@ -6,7 +6,7 @@ import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis'
 import { LoggerModule } from 'nestjs-pino';
 import { AuthModule, JwtAuthGuard, PASSWORD_RESET_EMAIL_DISPATCHER } from '@eazepay/service-auth';
 import { EmailModule, PrismaEmailDispatchAudit } from '@eazepay/service-email';
-import { UserModule, PiiVaultService } from '@eazepay/service-user';
+import { UserModule } from '@eazepay/service-user';
 import { AdminModule } from '@eazepay/service-admin';
 import { ApplicationModule } from '@eazepay/service-application';
 import { AuditModule } from '@eazepay/service-audit';
@@ -31,6 +31,7 @@ import { ProblemExceptionFilter } from '../common/filters/problem-exception.filt
 import { RequestIdMiddleware } from '../common/middleware/request-id.middleware.js';
 import { OrchestrationPostSubmitAdapter } from './post-submit.adapter.js';
 import { PaymentContractedHookAdapter } from './contracted-hook.adapter.js';
+import { BasisCipherPiiVaultAdapter } from './basis-cipher-pii-vault.adapter.js';
 import { ApplicationLinkController } from './application-link.controller.js';
 import { ESignWebhookController } from './esign-webhook.controller.js';
 import { HighsaleWebhookController } from './highsale-webhook.controller.js';
@@ -152,10 +153,15 @@ const env = loadEnv();
     }),
     OrchestrationModule.forRoot({
       prismaToken: PrismaService,
-      // BasisCipherPort → PiiVaultService (service-user opaque envelope).
-      // The orchestration module never imports service-user directly;
-      // this is the only place the DI boundary crosses (ADR-0027).
-      basisCipherToken: PiiVaultService,
+      // BasisCipherPort → BasisCipherPiiVaultAdapter, which delegates to
+      // PiiVaultService.sealOpaque/openOpaque (service-user opaque envelope).
+      // The raw PiiVaultService cannot bind directly: its `seal(userId, pii)`
+      // is the structured-PII path with an incompatible signature, so the
+      // engine's `seal(plaintext, aad)` would dispatch onto the wrong method
+      // and corrupt every DecisionBasis/DecisionDlq row. The orchestration
+      // module never imports service-user directly; this is the only place
+      // the DI boundary crosses (ADR-0027).
+      basisCipherToken: BasisCipherPiiVaultAdapter,
     }),
     ScheduleModule.forRoot(),
     // Global rate limiting — three tiers. Per-route decorators
@@ -285,6 +291,11 @@ const env = loadEnv();
     Reflector,
     OrchestrationPostSubmitAdapter,
     PaymentContractedHookAdapter,
+    // Bound to BASIS_CIPHER_PORT via OrchestrationModule.forRoot's
+    // basisCipherToken (useExisting). Must be registered here so the
+    // alias can resolve it. Delegates to PiiVaultService (UserModule is
+    // global, so the dep resolves without an explicit import).
+    BasisCipherPiiVaultAdapter,
     // Bridges service-auth's PasswordResetEmailDispatcher port to
     // service-email's BrandedEmailService. Lives in apps/api because
     // this is the only place both modules compose; service-auth must
