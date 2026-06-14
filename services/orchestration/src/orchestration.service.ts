@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { PrismaClient } from '@prisma/client';
 import { type Prisma } from '@prisma/client';
@@ -10,6 +11,19 @@ import { WEBHOOK_PUBLISHER, type WebhookPublisher } from '@eazepay/service-webho
 import { PRISMA } from './internal/tokens.js';
 import type { DecisionService } from './decision/decision.service.js';
 import { POLICY_VERSION, REASON_CODES } from './decision/policy.js';
+import {
+  aggregateDecision,
+  persistDecision,
+  runDecision,
+  CATALOG_SOURCE_PORT,
+  DECISION_REPOSITORY_PORT,
+  BASIS_CIPHER_PORT,
+  type CanonicalPrequal,
+  type Brand,
+  type CatalogSourcePort,
+  type DecisionRepositoryPort,
+  type BasisCipherPort,
+} from './decision/engine/index.js';
 
 const QUOTE_TIMEOUT_MS = 5_000;
 const MAX_OFFERS = 5;
@@ -40,6 +54,9 @@ export class OrchestrationService {
     @Inject(PRISMA) private readonly prisma: PrismaClient,
     private readonly registry: LenderRegistry,
     private readonly decision: DecisionService,
+    @Inject(CATALOG_SOURCE_PORT) private readonly catalog: CatalogSourcePort,
+    @Inject(DECISION_REPOSITORY_PORT) private readonly repository: DecisionRepositoryPort,
+    @Inject(BASIS_CIPHER_PORT) private readonly cipher: BasisCipherPort,
     @Optional() private readonly risk?: RiskService,
     @Optional() @Inject(NOTIFY_PORT) private readonly notify?: NotifyPort,
     @Optional() private readonly complianceDoc?: ComplianceDocService,
@@ -208,24 +225,6 @@ export class OrchestrationService {
       data: { status: 'underwriting' },
     });
 
-    const decision = this.decision.evaluate({
-      requestedAmountCents: app.requestedAmountCents,
-      termMonths: app.termMonths,
-    });
-
-    if (!decision.passes) {
-      await this.completeAsDeclined(app.id, app.userId, decision.reasonCodes);
-      await this.fireNotify({
-        userId: app.userId,
-        templateKey: 'application.declined',
-        payload: { reasonCodes: decision.reasonCodes },
-        subjectType: 'Application',
-        subjectId: app.id,
-        merchantId: app.merchantId,
-      });
-      return;
-    }
-
     // Risk gate. Consultative: a `decline` recommendation short-circuits
     // here BEFORE any external lender call (saves bureau cost + lender
     // SLA budget on obvious-bad apps). `manual_review` and `accept`
@@ -265,12 +264,79 @@ export class OrchestrationService {
       }
     }
 
-    const candidates = await this.registry.listEnabled(
-      app.category,
-      app.user.consumerProfile?.residentState ?? null,
-    );
+    // ── Decision engine (World A catalog-only prequal, ADR-0027) ─────────
+    // Build a CanonicalPrequal from the application. Credit signals
+    // (tier/ficoBand/dti/openTradelines) default to thin-file until the
+    // HighSale CreditPullPort ships (item #12, DECISION-ENGINE-GAP-AUDIT).
+    // annualIncomeCents uses the same assumed-income placeholder as the
+    // legacy DecisionService (V1 interim — $72k/yr) so affordabilityAssessable
+    // returns true and the engine produces OFFERS when lenders are eligible.
+    const ASSUMED_ANNUAL_INCOME_CENTS = 7_200_000; // $6k/mo × 12 — MVP placeholder
+    const prequal: CanonicalPrequal = {
+      tier: this.toEngineTier(app.riskScore),
+      ficoBand: null,
+      dti: null,
+      openTradelines: null,
+      annualIncomeCents: ASSUMED_ANNUAL_INCOME_CENTS,
+      amountCents: Number(app.requestedAmountCents),
+      state: (app.user.consumerProfile?.residentState ?? 'US').toUpperCase(),
+      brand: this.toEngineBrand(app.category, app.channel),
+    };
 
-    if (candidates.length === 0) {
+    const catalogSignal = AbortSignal.timeout(8_000);
+    const products = await this.catalog.listEnabled({ signal: catalogSignal });
+    const runResult = runDecision(prequal, products, { mlaCovered: false });
+    const aggregated = aggregateDecision(prequal, runResult);
+
+    // Persist the §615(a) compliance record for every evaluated application
+    // (decision_records table). Best-effort — capture failure is logged and
+    // swallowed; the orchestration continues either way.
+    const engineRequest = { ...prequal, applicationId: app.id };
+    try {
+      await persistDecision(
+        {
+          request: engineRequest,
+          runResult,
+          aggregated,
+          merchantId: app.merchantId,
+          mlaCovered: false,
+          highsaleSnapshotId: null,
+        },
+        {
+          repository: this.repository,
+          cipher: this.cipher,
+          now: () => new Date(),
+          newId: () => randomUUID(),
+          onCaptureError: (err, ctx) =>
+            this.logger.warn({ err, ...ctx }, 'engine event capture failed — decision continues'),
+        },
+      );
+    } catch (err) {
+      this.logger.error(
+        { err, applicationId: app.id },
+        'engine persist failed — continuing without compliance record (P0: investigate)',
+      );
+    }
+
+    // Engine knocked out the entire catalog → decline.
+    if (aggregated.disposition === 'ADVERSE_ACTION') {
+      const reasonCodes =
+        aggregated.reasonCodes.length > 0
+          ? (aggregated.reasonCodes as string[])
+          : [REASON_CODES.noEligibleLender];
+      await this.completeAsDeclined(app.id, app.userId, reasonCodes);
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.declined',
+        payload: { reasonCodes },
+        subjectType: 'Application',
+        subjectId: app.id,
+        merchantId: app.merchantId,
+      });
+      return;
+    }
+
+    if (aggregated.disposition === 'NO_OFFER') {
       await this.completeAsDeclined(app.id, app.userId, [REASON_CODES.noEligibleLender]);
       await this.fireNotify({
         userId: app.userId,
@@ -282,6 +348,48 @@ export class OrchestrationService {
       });
       return;
     }
+
+    // Build the propensity-ordered include set from the engine's ranked list.
+    // OFFERS and INCOMPLETE both proceed to live lender quotes — INCOMPLETE
+    // means no income signal, not a program knockout, so we still call the
+    // adapters (their own underwriting applies full affordability logic).
+    // Engine's IncludedLender carries lenderId (the lender entity),
+    // not lenderProductId (the product row). Registry candidates have both.
+    // Match on lenderId — that's the correct join key here.
+    const engineRankedLenderIds =
+      aggregated.disposition === 'OFFERS' ? aggregated.offers.map((r) => r.lenderId) : null; // INCOMPLETE — no engine order, fall back to registry order
+
+    const allCandidates = await this.registry.listEnabled(
+      app.category,
+      app.user.consumerProfile?.residentState ?? null,
+    );
+
+    if (allCandidates.length === 0) {
+      await this.completeAsDeclined(app.id, app.userId, [REASON_CODES.noEligibleLender]);
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.declined',
+        payload: { reasonCodes: [REASON_CODES.noEligibleLender] },
+        subjectType: 'Application',
+        subjectId: app.id,
+        merchantId: app.merchantId,
+      });
+      return;
+    }
+
+    // Filter registry to engine-included lenders (engine already knocked
+    // out geography + tier + amount mismatches). Sort by propensity rank so
+    // the highest-approval-probability lender is called first.
+    const candidates =
+      engineRankedLenderIds !== null
+        ? allCandidates
+            .filter((c) => engineRankedLenderIds.includes(c.lenderId))
+            .sort(
+              (a, b) =>
+                engineRankedLenderIds.indexOf(a.lenderId) -
+                engineRankedLenderIds.indexOf(b.lenderId),
+            )
+        : allCandidates;
 
     const ctx: LenderEvaluationContext = {
       applicationId: app.id,
@@ -499,6 +607,25 @@ export class OrchestrationService {
       });
       return { outcome: 'offers_presented' as const, offerCount: approvals.length };
     });
+  }
+
+  private toEngineBrand(category: string, channel: string): Brand {
+    if (channel === 'consumer_direct') return 'direct';
+    switch (category) {
+      case 'medical':
+        return 'medpay';
+      case 'home_improvement':
+        return 'tradepay';
+      default:
+        return 'direct';
+    }
+  }
+
+  private toEngineTier(riskScore: number | null): 'A' | 'B' | 'C' | 'D' {
+    if (riskScore === null || riskScore < 25) return 'D';
+    if (riskScore < 50) return 'C';
+    if (riskScore < 75) return 'B';
+    return 'A';
   }
 
   private async completeAsDeclined(
