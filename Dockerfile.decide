@@ -1,0 +1,113 @@
+# syntax=docker/dockerfile:1.6
+#
+# EazePay decide-service - standalone production image for Railway.
+#
+# Hosts ONLY the World A `/v1/decide` prequal endpoint (the decision engine)
+# as its own Railway service, isolated from the monolith's webhooks, crons,
+# payments, e-sign, and BFF surface. Entry point is the thin bootstrap at
+# apps/api/src/decide-service.main.ts → DecideServiceModule (no new business
+# logic; re-mounts the same DecideController + OrchestrationModule + Prisma +
+# JwtAuthGuard the full API uses for /v1/decide).
+#
+# Three-stage build, mirroring Dockerfile.api exactly so anyone who has read
+# that one is at home here:
+#   1. deps     - install pnpm workspace deps with the lockfile
+#   2. builder  - produce the NestJS compiled output (tsc → dist/)
+#   3. runner   - minimal runtime image that runs the decide bootstrap
+#
+# The build is identical to Dockerfile.api (the whole @eazepay/api package is
+# compiled, so decide-service.main.js + its module graph land in dist/). Only
+# the runtime CMD differs: we start dist/decide-service.main.js instead of
+# dist/main.js. This keeps one source of truth for the build and lets the
+# operator run the monolith and the decide-service from the same image lineage.
+
+# ─────────────────────────────────────────────────────────────────────
+# 1. deps - install pnpm + workspace dependencies
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS deps
+WORKDIR /repo
+
+RUN apk add --no-cache libc6-compat openssl \
+  && corepack enable \
+  && corepack prepare pnpm@9.12.0 --activate
+
+# Copy only the files needed for a deterministic install.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc* ./
+COPY apps/api/package.json apps/api/
+COPY libs ./libs
+COPY services ./services
+
+# Install workspace deps. --frozen-lockfile so Railway builds fail loud if
+# package.json + lockfile drift.
+RUN pnpm install --frozen-lockfile --filter=@eazepay/api...
+
+# ─────────────────────────────────────────────────────────────────────
+# 2. builder - produce the NestJS compiled output
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS builder
+WORKDIR /repo
+
+RUN apk add --no-cache libc6-compat openssl \
+  && corepack enable \
+  && corepack prepare pnpm@9.12.0 --activate
+
+# Bring in the installed node_modules + the full repo source.
+COPY --from=deps /repo/node_modules ./node_modules
+COPY --from=deps /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --from=deps /repo/libs ./libs
+COPY --from=deps /repo/services ./services
+COPY . .
+
+ENV NODE_ENV=production
+
+# Prisma client must be generated before tsc - the engine imports types from
+# @prisma/client. Generated artefacts land in apps/api/node_modules.
+RUN pnpm --filter @eazepay/api prisma:generate
+
+# Compile TypeScript → dist/. `tsc -p tsconfig.json` compiles the whole
+# apps/api/src tree, so dist/decide-service.main.js is produced alongside
+# dist/main.js.
+RUN pnpm --filter @eazepay/api build
+
+# ─────────────────────────────────────────────────────────────────────
+# 3. runner - minimal runtime
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS runner
+WORKDIR /app
+
+RUN apk add --no-cache openssl
+
+ENV NODE_ENV=production
+# Railway sets $PORT automatically. The bootstrap binds 0.0.0.0:$PORT (see
+# apps/api/src/decide-service.main.ts). Default to 3300 if missing so local
+# docker-run works without a port-mapping override.
+ENV PORT=3300
+ENV HOST=0.0.0.0
+# Distinguish this service's spans from the monolith's in the OTel collector.
+ENV OTEL_SERVICE_NAME=eazepay-decide
+
+# Non-root user (security best practice).
+RUN addgroup --system --gid 1001 nodejs \
+  && adduser  --system --uid 1001 nestjs
+
+# Copy the compiled output, the API's own node_modules (Prisma engines
+# included), the workspace-linked node_modules at the repo root, the libs/ and
+# services/ sources (the dist/ files import from them), and the Prisma schema
+# (Prisma client reads schema.prisma at runtime). Identical to Dockerfile.api.
+COPY --from=builder --chown=nestjs:nodejs /repo/apps/api/dist ./apps/api/dist
+COPY --from=builder --chown=nestjs:nodejs /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --from=builder --chown=nestjs:nodejs /repo/apps/api/package.json ./apps/api/package.json
+COPY --from=builder --chown=nestjs:nodejs /repo/apps/api/prisma ./apps/api/prisma
+COPY --from=builder --chown=nestjs:nodejs /repo/node_modules ./node_modules
+COPY --from=builder --chown=nestjs:nodejs /repo/libs ./libs
+COPY --from=builder --chown=nestjs:nodejs /repo/services ./services
+COPY --from=builder --chown=nestjs:nodejs /repo/package.json ./package.json
+COPY --from=builder --chown=nestjs:nodejs /repo/pnpm-workspace.yaml ./pnpm-workspace.yaml
+
+USER nestjs
+EXPOSE 3300
+
+# Health checks at /v1/health/live and /v1/health/ready (HealthController is
+# mounted by DecideServiceModule; the global prefix v1 is set in the bootstrap
+# via app.setGlobalPrefix('v1')).
+CMD ["node", "apps/api/dist/decide-service.main.js"]

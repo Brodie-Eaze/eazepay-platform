@@ -1,0 +1,90 @@
+# Railway service configuration for the EazePay decide-service.
+#
+# A standalone Railway service that hosts ONLY the World A `/v1/decide`
+# prequal endpoint (the decision engine). Separate from the monolith API
+# (railway.api.toml) and the partner-portal (railway.toml). Splitting it out
+# lets the operator:
+#
+#   • scale the latency-sensitive, PII-handling decision path independently
+#     of the monolith's webhook/cron/payment workloads
+#   • deploy the decision engine without restarting the rest of the platform
+#     (and vice-versa)
+#   • set Railway memory / CPU limits sized for the decision workload
+#   • give the decision path its own OTel service name + dashboards
+#
+# Entry point: apps/api/src/decide-service.main.ts → DecideServiceModule.
+# No new business logic — re-mounts the same DecideController +
+# OrchestrationModule + Prisma + JwtAuthGuard the monolith uses for /v1/decide.
+#
+# Deploy command (after `railway link` to the eazepay-decide service):
+#   railway up
+# Full operator steps (init / up / domain / env vars) are in
+# docs/runbooks/decide-service-deploy.md.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile.decide"
+
+[deploy]
+# Run the decide bootstrap (the Dockerfile.decide CMD); set here so it is
+# visible in the Railway deploy UI.
+startCommand = "node apps/api/dist/decide-service.main.js"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+# Liveness probe. Returns { status: 'ok' } once the process is accepting
+# connections. HealthController is mounted by DecideServiceModule under the
+# global prefix v1 (set in apps/api/src/decide-service.main.ts). Flip to
+# /v1/health/ready once the deploy is stable for DB+Redis-aware health.
+healthcheckPath = "/v1/health/live"
+healthcheckTimeout = 30
+
+# ─────────────────────────────────────────────────────────────────────
+# Environment variables the operator sets on the eazepay-decide service.
+# Railway injects $PORT automatically; the bootstrap binds 0.0.0.0:$PORT.
+# Set these via `railway variables --set KEY=value` or the dashboard. NEVER
+# hardcode secrets here — this file is committed to git.
+# ─────────────────────────────────────────────────────────────────────
+#
+# Core (required):
+#   NODE_ENV=production
+#   DATABASE_URL                Postgres connection string (Railway plugin or
+#                               external). Same database the monolith writes
+#                               DecisionEvent / DecisionBasis / DecisionDlq to.
+#   REDIS_URL                   Redis connection string. JwtAuthGuard + the
+#                               /v1/health/ready probe use it.
+#   JWT_ACCESS_SECRET           >=32 chars. MUST match the issuing API so
+#                               bearer tokens minted there validate here.
+#   JWT_ISSUER, JWT_AUDIENCE    Must match the issuing API's values.
+#   CORS_ALLOWED_ORIGINS        Comma-separated explicit origins. REQUIRED in
+#                               production/staging — the env schema refuses to
+#                               boot with an empty allowlist (SEC-047/SEC-116).
+#
+# PII vault / KEK (required — the decide path seals DecisionBasis under the KEK):
+#   KEY_MANAGER=aws-kms         Use the KMS path in production (local is dev-only).
+#   KMS_KEK_KEY_ID              KMS key ARN or alias (e.g. alias/eazepay-kek-prod).
+#   AWS_REGION                  Region for the KMS client (or rely on the SDK
+#                               default credential chain).
+#   # Dev/staging-only alternative to KMS:
+#   # KEY_MANAGER=local
+#   # LOCAL_KEK_HEX             64 hex chars (32 bytes). `openssl rand -hex 32`.
+#
+# Lender / partner credentials (optional for World A catalog-only prequal —
+# the /v1/decide path ranks the DB-backed catalog and does NOT call these at
+# request time. Set them only when the engine starts issuing live quotes):
+#   HIGHSALE_API_KEY            HighSale soft-pull API key (highsale-client.ts).
+#   COVERED_CARE_BASE_URL       Covered Care Aggregator base URL.
+#   COVERED_CARE_SUBSCRIPTION_KEY  Covered Care ApiKey-scheme subscription key.
+#   US_BANK_AVVANCE_BASE_URL    U.S. Bank Avvance base URL.
+#   US_BANK_AVVANCE_API_KEY     U.S. Bank Avvance bearer API key.
+#
+# Engine flags (optional):
+#   PROPENSITY_MODEL_VERSION    Pin the propensity model version the engine
+#                               loads (model-registry.ts). Unset → default.
+#   WAREHOUSE_EXPORT_BUCKET     Object-storage bucket for the DS/ML warehouse
+#                               export. Unset → the export job ships dormant.
+#
+# Observability (optional but recommended):
+#   OTEL_SERVICE_NAME           Defaults to eazepay-decide (set in the image).
+#   OTEL_EXPORTER_OTLP_ENDPOINT OTLP/HTTP collector endpoint. Unset in prod →
+#                               spans recorded but not exported (no stdout dump).
+#   LOG_LEVEL                   pino level (default info).
