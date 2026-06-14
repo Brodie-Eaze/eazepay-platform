@@ -320,6 +320,20 @@ const EnvSchema = z
           'CORS_ALLOWED_ORIGINS must list at least one explicit origin in production or staging (e.g. https://app.eazepay.com,https://partners.eazepay.com). The dev Lovable wildcard is refused.',
       });
     }
+
+    // P0-7 / CWE-321: KEY_MANAGER=local uses an in-process KEK that ships
+    // in .env.example. A deploy with no KEY_MANAGER set boots with the
+    // example placeholder and encrypts all PII with a publicly-known key.
+    // Block at startup so Railway's health check fails and traffic stays
+    // on the previous (correctly-keyed) revision.
+    if (env.KEY_MANAGER === 'local') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['KEY_MANAGER'],
+        message:
+          'KEY_MANAGER=local is forbidden in production/staging. Set KEY_MANAGER=aws-kms and configure KMS_KEY_ARN.',
+      });
+    }
   })
   // After validation, compile pattern strings into RegExp objects,
   // strip Lovable wildcards when running in a hardened environment
