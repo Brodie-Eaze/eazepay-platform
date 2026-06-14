@@ -3,6 +3,7 @@ import {
   HEURISTIC_PROPENSITY_VERSION,
   type PerLenderPropensity,
 } from './lender-propensity.port.js';
+import type { DisparateImpactResult } from './disparate-impact.js';
 
 // Re-export the port surface so a single index.ts line (this module) exposes
 // both the registry AND the contract DS models implement.
@@ -58,16 +59,30 @@ export class PropensityModelRegistry {
   private readonly models = new Map<string, PerLenderPropensity>();
 
   constructor() {
-    this.register(HEURISTIC_PER_LENDER_PROPENSITY);
+    // The heuristic is pre-vetted pure mechanism (not a learned model), so it
+    // bypasses the fairness gate and seeds the registry directly. The gate is
+    // an invariant for DS/ML models only — requiring it here would be circular
+    // (there are no outcomes to evaluate until the heuristic itself runs).
+    this.models.set(HEURISTIC_PER_LENDER_PROPENSITY.version, HEURISTIC_PER_LENDER_PROPENSITY);
   }
 
   /**
-   * Register a model under its immutable `version`. Throws on a duplicate
-   * version: a `version` is content-addressed (it pins weights), so reusing one
-   * for a different impl would silently break replay — that is a programmer
-   * error, fail closed.
+   * Register a model under its immutable `version`. Requires a passing
+   * `fairnessGateResult` — a model that failed disparate-impact testing cannot
+   * be registered, let alone activated. This is a code-enforced precondition
+   * (ADR-0029): the promotion ladder is not advisory.
+   *
+   * Throws on a duplicate version: a `version` is content-addressed (it pins
+   * weights), so reusing one for a different impl would silently break replay —
+   * that is a programmer error, fail closed.
    */
-  register(model: PerLenderPropensity): void {
+  register(model: PerLenderPropensity, fairnessGateResult: DisparateImpactResult): void {
+    if (!fairnessGateResult.passes) {
+      throw new Error(
+        `model_registry_fairness_gate_failed: cannot register ${model.version} — disparate-impact gate did not pass. ` +
+          `Flagged groups: ${fairnessGateResult.flaggedGroups.join(', ')}`,
+      );
+    }
     if (this.models.has(model.version)) {
       throw new Error(
         `propensity_model_duplicate_version: '${model.version}' is already registered; a version pins weights and must be unique`,
@@ -110,13 +125,31 @@ export class PropensityModelRegistry {
    * Fails CLOSED: if the env names a version that is NOT registered, this
    * throws rather than silently serving the heuristic — a misconfigured
    * activation must be loud, not a silent downgrade to a different model.
+   *
+   * The returned model's `scoreFor` is wrapped with a runtime clamp to
+   * [0, 100] (integer). The contract says MUST return an integer 0..100, but
+   * there is no compile-time enforcement on implementations; an out-of-range
+   * score reaching the wire `propensityScore` field or the routing comparator
+   * would corrupt the consumer-best ordering. The clamp is the call site's
+   * last line of defence — it does not excuse a non-conforming implementation.
    */
   resolveActive(version?: string): PerLenderPropensity {
     const selected = version ?? process.env[PROPENSITY_MODEL_VERSION_ENV];
-    if (selected === undefined || selected === '') {
-      return this.get(HEURISTIC_PROPENSITY_VERSION);
-    }
-    return this.get(selected);
+    const model =
+      selected === undefined || selected === ''
+        ? this.get(HEURISTIC_PROPENSITY_VERSION)
+        : this.get(selected);
+
+    // Wrap scoreFor with the [0,100] integer clamp at the call site so the
+    // routing layer always receives a value within the wire contract range,
+    // regardless of what a registered model returns.
+    return {
+      version: model.version,
+      scoreFor(features, lenderId): number {
+        const raw = model.scoreFor(features, lenderId);
+        return Math.round(Math.min(100, Math.max(0, raw)));
+      },
+    };
   }
 }
 

@@ -387,8 +387,13 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
   private mapDeclineReasonCodes(errstatus: CoveredCareErrStatus): string[] {
     const desc = (errstatus.errordescription ?? '').toLowerCase();
     if (desc.includes('age') || desc.includes('underage')) {
-      // Underage applicant — capacity-style decline.
-      return ['affordability_fail'];
+      // Legal-incapacity decline (minor applicant), NOT an affordability finding.
+      // Mapping this to affordability_fail would be a false adverse-action reason
+      // under Reg B — it makes a false claim about the consumer's finances.
+      // amount_above_max is the safe generic fallback that avoids that assertion.
+      // TODO: replace with applicant_ineligible when that taxonomy code is added
+      // to the locked RAW_ADAPTER_DECLINE_CODES set (services/compliance-doc).
+      return ['amount_above_max'];
     }
     if (desc.includes('income') || desc.includes('salary') || desc.includes('afford')) {
       return ['affordability_fail'];

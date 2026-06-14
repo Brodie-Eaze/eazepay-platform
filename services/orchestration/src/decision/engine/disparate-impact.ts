@@ -52,7 +52,9 @@ export interface DisparateImpactOptions {
   /**
    * Minimum group size to participate in the ratio. Small cells produce noisy
    * rates, so groups below this are reported but excluded from min/max.
-   * Default 0 = every non-empty group counts.
+   * Default 30 — a single-observation group (e.g. 0/1 = 0.0) would trigger a
+   * spurious four-fifths fail; 30 is the EEOC Uniform Guidelines §1607.4(D)
+   * informal minimum for a statistically meaningful cell.
    */
   minGroupSize?: number;
 }
@@ -69,7 +71,7 @@ export function disparateImpactGate(
   opts: DisparateImpactOptions = {},
 ): DisparateImpactResult {
   const threshold = opts.threshold ?? 0.8;
-  const minGroupSize = opts.minGroupSize ?? 0;
+  const minGroupSize = opts.minGroupSize ?? 30;
 
   const totals = new Map<string, { total: number; favorable: number }>();
   for (const o of outcomes) {

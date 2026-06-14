@@ -80,7 +80,9 @@ describe('fairness gate (pre-launch disparate-impact enforcement)', () => {
       ...Array.from({ length: 10 }, () => ({ group: 'no_income', prequal: noIncome })),
     ];
 
-    const result = evaluateFairnessGate(samples, FAIRNESS_CATALOG);
+    // minGroupSize: 0 so the 10-person synthetic groups participate in the
+    // ratio — this test is about INCOMPLETE vs OFFERS semantics, not cell-size.
+    const result = evaluateFairnessGate(samples, FAIRNESS_CATALOG, { minGroupSize: 0 });
     expect(result.rates.find((r) => r.group === 'has_income')?.rate).toBe(1);
     expect(result.rates.find((r) => r.group === 'no_income')?.rate).toBe(0);
     expect(result.passes).toBe(false);

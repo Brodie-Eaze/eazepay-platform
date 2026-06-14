@@ -186,12 +186,11 @@ export class DecisionPrismaRepository {
 // ─── private helpers ──────────────────────────────────────────────────────────
 
 async function insertRecord(tx: PrismaClient, r: DecisionRecordRow): Promise<void> {
-  // reason_codes is TEXT[]. We serialise as a PostgreSQL array literal so the
-  // raw-parameter binding round-trips cleanly through the pg driver.
-  const reasonCodesLiteral = Prisma.raw(
-    `ARRAY[${r.reasonCodes.map((c) => `'${c.replace(/'/g, "''")}'`).join(',')}]::TEXT[]`,
-  );
-
+  // reason_codes is TEXT[]. Passing the array directly via the Prisma.sql
+  // tagged template hands it to the pg wire protocol as a bound parameter,
+  // avoiding any string-interpolation injection risk. The ::TEXT[] cast is
+  // inlined as Prisma.raw because it is a type keyword, not a value — safe
+  // to inline, consistent with the other ::uuid / ::jsonb casts above.
   await tx.$executeRaw`
     INSERT INTO decision_records (
       id,
@@ -215,7 +214,7 @@ async function insertRecord(tx: PrismaClient, r: DecisionRecordRow): Promise<voi
       ${r.merchantId ?? null}::uuid,
       ${r.idempotencyKey},
       ${r.disposition}::"DecisionDisposition",
-      ${reasonCodesLiteral},
+      ${r.reasonCodes}::TEXT[],
       ${r.offerCount},
       ${r.policyVersion},
       ${r.ruleVersion},

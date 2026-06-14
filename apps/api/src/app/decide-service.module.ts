@@ -1,5 +1,7 @@
 import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, Reflector } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import { LoggerModule } from 'nestjs-pino';
 import { AuthModule, JwtAuthGuard } from '@eazepay/service-auth';
 import { UserModule } from '@eazepay/service-user';
@@ -90,6 +92,23 @@ const env = loadEnv();
       // is the structured-PII path) — see the adapter docstring (ADR-0027).
       basisCipherToken: BasisCipherPiiVaultAdapter,
     }),
+    // Global rate limiting — three tiers mirroring AppModule (SEC-throttle).
+    // Counters live in Redis so the limit is enforced across the whole fleet,
+    // not per replica. The decide path is the latency-sensitive hot path;
+    // rate limiting must fire before JWT validation to prevent unauthenticated
+    // floods from burning CPU on token verification.
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redis: RedisService) => ({
+        throttlers: [
+          { name: 'short', ttl: 1_000, limit: 5 }, // 5 req/sec/IP — burst guard
+          { name: 'medium', ttl: 10_000, limit: 30 }, // 30 req/10s/IP — spike guard
+          { name: 'long', ttl: 60_000, limit: 120 }, // 120 req/min/IP — sustained
+        ],
+        storage: new ThrottlerStorageRedisService(redis.client),
+      }),
+    }),
     LoggerModule.forRoot({
       pinoHttp: {
         level: env.LOG_LEVEL,
@@ -153,6 +172,10 @@ const env = loadEnv();
     // basisCipherToken (useExisting). Registered here so the alias resolves;
     // delegates to PiiVaultService (UserModule is global). Mirrors AppModule.
     BasisCipherPiiVaultAdapter,
+    // Rate limiter runs BEFORE the JWT guard so unauthenticated floods
+    // can't burn CPU on token validation. Order matters in NestJS:
+    // guards execute in the order they appear in this array. Mirrors AppModule.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     // Global guard mirrors AppModule. The DecideController also applies
     // JwtAuthGuard via @UseGuards (defense in depth) so the PII protection
     // never depends solely on this array staying intact.

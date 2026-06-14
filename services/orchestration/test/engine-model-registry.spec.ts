@@ -12,6 +12,7 @@ import {
   type PerLenderPropensity,
   type PropensityFeatures,
 } from '../src/decision/engine/index.js';
+import type { DisparateImpactResult } from '../src/decision/engine/disparate-impact.js';
 
 /**
  * Stage 2 — per-lender propensity ML hook + model registry. These specs hold
@@ -98,10 +99,28 @@ class FakePerLenderModel implements PerLenderPropensity {
   }
 }
 
+/** Passing fairness gate result — the default for test registrations. */
+const GATE_PASS: DisparateImpactResult = {
+  passes: true,
+  adverseImpactRatio: 1,
+  threshold: 0.8,
+  rates: [],
+  flaggedGroups: [],
+};
+
+/** Failing fairness gate result — used to test the gate enforcement. */
+const GATE_FAIL: DisparateImpactResult = {
+  passes: false,
+  adverseImpactRatio: 0.5,
+  threshold: 0.8,
+  rates: [],
+  flaggedGroups: ['group_x'],
+};
+
 describe('PropensityModelRegistry — registration + activation', () => {
   it('uses a registered model when it is the ACTIVE version (per-lender scores)', () => {
     const registry = new PropensityModelRegistry();
-    registry.register(new FakePerLenderModel());
+    registry.register(new FakePerLenderModel(), GATE_PASS);
     process.env[PROPENSITY_MODEL_VERSION_ENV] = FAKE_VERSION;
 
     const active = registry.resolveActive();
@@ -113,7 +132,7 @@ describe('PropensityModelRegistry — registration + activation', () => {
 
   it('an explicit version arg overrides the env selection', () => {
     const registry = new PropensityModelRegistry();
-    registry.register(new FakePerLenderModel());
+    registry.register(new FakePerLenderModel(), GATE_PASS);
     process.env[PROPENSITY_MODEL_VERSION_ENV] = FAKE_VERSION;
     // Explicit arg pins the heuristic even though env names the fake.
     expect(registry.resolveActive(HEURISTIC_PROPENSITY_VERSION).version).toBe(
@@ -142,8 +161,8 @@ describe('PropensityModelRegistry — fails CLOSED (adversarial)', () => {
 
   it('throws on a duplicate version registration (a version pins weights)', () => {
     const registry = new PropensityModelRegistry();
-    registry.register(new FakePerLenderModel());
-    expect(() => registry.register(new FakePerLenderModel())).toThrow(
+    registry.register(new FakePerLenderModel(), GATE_PASS);
+    expect(() => registry.register(new FakePerLenderModel(), GATE_PASS)).toThrow(
       /propensity_model_duplicate_version/,
     );
   });
@@ -154,6 +173,73 @@ describe('PropensityModelRegistry — fails CLOSED (adversarial)', () => {
       version: HEURISTIC_PROPENSITY_VERSION,
       scoreFor: () => 0,
     };
-    expect(() => registry.register(collide)).toThrow(/propensity_model_duplicate_version/);
+    expect(() => registry.register(collide, GATE_PASS)).toThrow(
+      /propensity_model_duplicate_version/,
+    );
+  });
+
+  it('throws when the fairness gate did not pass — blocks registration', () => {
+    const registry = new PropensityModelRegistry();
+    expect(() => registry.register(new FakePerLenderModel(), GATE_FAIL)).toThrow(
+      /model_registry_fairness_gate_failed/,
+    );
+    // Model must not be reachable after a gate failure.
+    expect(registry.has(FAKE_VERSION)).toBe(false);
+  });
+
+  it('gate failure message names the flagged groups', () => {
+    const registry = new PropensityModelRegistry();
+    let msg = '';
+    try {
+      registry.register(new FakePerLenderModel(), GATE_FAIL);
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toContain('group_x');
+    expect(msg).toContain(FAKE_VERSION);
+  });
+});
+
+describe('PropensityModelRegistry — resolveActive() scoreFor clamp', () => {
+  /** A model that deliberately returns out-of-range values to exercise the clamp. */
+  const CLAMP_VERSION = 'fake-out-of-range-v1';
+  class OutOfRangeModel implements PerLenderPropensity {
+    readonly version = CLAMP_VERSION;
+    constructor(private readonly raw: number) {}
+    scoreFor(_features: PropensityFeatures, _lenderId: string): number {
+      return this.raw;
+    }
+  }
+
+  it('clamps a score above 100 to 100', () => {
+    const registry = new PropensityModelRegistry();
+    registry.register(new OutOfRangeModel(150), GATE_PASS);
+    process.env[PROPENSITY_MODEL_VERSION_ENV] = CLAMP_VERSION;
+    expect(registry.resolveActive().scoreFor(features, 'l_x')).toBe(100);
+    delete process.env[PROPENSITY_MODEL_VERSION_ENV];
+  });
+
+  it('clamps a negative score to 0', () => {
+    const registry = new PropensityModelRegistry();
+    registry.register(new OutOfRangeModel(-5), GATE_PASS);
+    process.env[PROPENSITY_MODEL_VERSION_ENV] = CLAMP_VERSION;
+    expect(registry.resolveActive().scoreFor(features, 'l_x')).toBe(0);
+    delete process.env[PROPENSITY_MODEL_VERSION_ENV];
+  });
+
+  it('rounds a fractional score to the nearest integer', () => {
+    const registry = new PropensityModelRegistry();
+    registry.register(new OutOfRangeModel(72.7), GATE_PASS);
+    process.env[PROPENSITY_MODEL_VERSION_ENV] = CLAMP_VERSION;
+    expect(registry.resolveActive().scoreFor(features, 'l_x')).toBe(73);
+    delete process.env[PROPENSITY_MODEL_VERSION_ENV];
+  });
+
+  it('passes an in-range integer through unchanged', () => {
+    const registry = new PropensityModelRegistry();
+    registry.register(new OutOfRangeModel(55), GATE_PASS);
+    process.env[PROPENSITY_MODEL_VERSION_ENV] = CLAMP_VERSION;
+    expect(registry.resolveActive().scoreFor(features, 'l_x')).toBe(55);
+    delete process.env[PROPENSITY_MODEL_VERSION_ENV];
   });
 });

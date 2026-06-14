@@ -253,6 +253,11 @@ export function buildDurableBasis(args: {
     annualIncomeCents: request.annualIncomeCents,
     state: request.state,
     brand: request.brand,
+    // ENGINE_CONFIG_V2 uses approvabilityPct as a scoring input; omitting it
+    // from the basis echo would cause a replay under V2 to re-score differently
+    // than the original decision (ADR-0028). undefined→null preserves the
+    // optional field contract without introducing a missing key in the basis JSON.
+    approvabilityPct: request.approvabilityPct ?? null,
   };
 
   const score = scorePropensity(input, runResult.snapshot.config);
@@ -549,10 +554,22 @@ async function safeCaptureEvent(
     const event = buildDecisionEvent(args);
     await deps.repository.captureEvent(event);
   } catch (error) {
-    deps.onCaptureError?.(error, {
-      decisionId: args.decisionId,
-      applicationId: args.request.applicationId,
-    });
+    if (deps.onCaptureError) {
+      deps.onCaptureError(error, {
+        decisionId: args.decisionId,
+        applicationId: args.request.applicationId,
+      });
+    } else {
+      // No caller-provided handler — emit a structured error so the violation
+      // is never silently swallowed in environments without DI-wired logging.
+      // A fair-lending guard throw reaching this branch means a prohibited-basis
+      // column may have touched the training substrate; silence is not acceptable.
+      console.error('[decision-engine] capture failed — decision authoritative', {
+        err: error,
+        decisionId: args.decisionId,
+        applicationId: args.request.applicationId,
+      });
+    }
   }
 }
 

@@ -120,13 +120,14 @@ describe('aggregateDecision — ADVERSE_ACTION', () => {
     });
   });
 
-  it('orders reasons by causation frequency first (most-blocking reason leads)', () => {
-    // 2× tier_mismatch (CREDIT_PROFILE_NEGATIVE) + 1× state (GEOGRAPHY).
-    // Frequency beats proximity: CPN (freq 2) leads GEOGRAPHY (freq 1, higher priority).
+  it('orders reasons by causation-proximity first (most fundamental reason leads)', () => {
+    // 2× tier_mismatch (CREDIT_PROFILE_NEGATIVE, priority 2) + 1× state (GEOGRAPHY, priority 1).
+    // Proximity beats frequency: GEOGRAPHY leads even though CPN blocked more lenders,
+    // because geography is structurally more fundamental to the credit decision (ADR-0032).
     const result = decide(prequal, [tierMissA, tierMissA2, stateMiss]);
     expect(result.disposition).toBe('ADVERSE_ACTION');
     if (result.disposition !== 'ADVERSE_ACTION') throw new Error('unreachable');
-    expect(result.reasonCodes).toEqual(['CREDIT_PROFILE_NEGATIVE', 'GEOGRAPHY']);
+    expect(result.reasonCodes).toEqual(['GEOGRAPHY', 'CREDIT_PROFILE_NEGATIVE']);
   });
 
   it('breaks a frequency tie by knockout-proximity priority', () => {

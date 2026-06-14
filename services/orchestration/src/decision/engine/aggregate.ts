@@ -87,11 +87,12 @@ export function affordabilityAssessable(prequal: CanonicalPrequal): boolean {
  * already free of no_offer suppressions — P4 omits them — so every reason
  * here is an honest adverse-action reason.
  *
- * Order: frequency descending (a reason that blocks more lenders is more
- * causally responsible for the no-offer) → fixed proximity priority → code
- * string (total-order determinism). At v1 only four distinct codes exist, so
- * the cap never culls; the ordering is what matters today and the cull is
- * principled if the taxonomy grows.
+ * Order: causation-proximity priority ascending (most fundamentally responsible
+ * reason first — what is structurally closest to the credit decision) →
+ * frequency descending (if two reasons share the same causation level, surface
+ * the one that blocked more lenders) → code string (total-order determinism).
+ * This ordering produces the most defensible §615(a) "principal reasons" list:
+ * the examiner reads them in the order a lender would actually cite them.
  */
 export function aggregateRegBReasons(excluded: readonly ExcludedLender[]): RegBReasonCode[] {
   const frequency = new Map<RegBReasonCode, number>();
@@ -100,10 +101,10 @@ export function aggregateRegBReasons(excluded: readonly ExcludedLender[]): RegBR
   }
   return [...frequency.entries()]
     .sort(([codeA, freqA], [codeB, freqB]) => {
-      if (freqA !== freqB) return freqB - freqA;
       const priorityA = REG_B_CAUSATION_PRIORITY[codeA];
       const priorityB = REG_B_CAUSATION_PRIORITY[codeB];
       if (priorityA !== priorityB) return priorityA - priorityB;
+      if (freqA !== freqB) return freqB - freqA;
       return codeA.localeCompare(codeB);
     })
     .slice(0, MAX_PRINCIPAL_REASONS)

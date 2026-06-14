@@ -12,9 +12,13 @@ import {
   type IncludedLender,
 } from '../src/decision/engine/index.js';
 
+// applicationId must be a UUID (Fix 2 — non-UUID produces a confusing Postgres
+// type-cast 500; a clear 400 is better UX and matches the DB column type).
+const APPLICATION_ID = '3f6e4b1a-8c2d-4e9f-a012-5b7d3c1e8f90';
+
 /** A payload identical in shape to what the partner-portal posts today. */
 const validRequest = {
-  applicationId: 'app_123',
+  applicationId: APPLICATION_ID,
   tier: 'B' as const,
   ficoBand: 720,
   dti: 0.32,
@@ -28,8 +32,18 @@ const validRequest = {
 describe('decideRequestSchema — /v1/decide request boundary', () => {
   it('accepts a well-formed portal payload', () => {
     const parsed = decideRequestSchema.parse(validRequest);
-    expect(parsed.applicationId).toBe('app_123');
+    expect(parsed.applicationId).toBe(APPLICATION_ID);
     expect(parsed.amountCents).toBe(1_000_000);
+  });
+
+  it('rejects a non-UUID applicationId', () => {
+    expect(() =>
+      decideRequestSchema.parse({ ...validRequest, applicationId: 'app_123' }),
+    ).toThrow();
+  });
+
+  it('rejects amountCents above the program envelope max ($100k)', () => {
+    expect(() => decideRequestSchema.parse({ ...validRequest, amountCents: 10_000_001 })).toThrow();
   });
 
   it('accepts a thin file (null fico / dti / tradelines)', () => {

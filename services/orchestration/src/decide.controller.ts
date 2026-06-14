@@ -77,7 +77,7 @@ export class DecideController {
     private readonly catalog: CatalogSourcePort,
   ) {}
 
-  @Post('v1/decide')
+  @Post('decide')
   @HttpCode(200)
   async decide(@Body() body: unknown): Promise<DecideHttpResponse> {
     // ── 1. Parse ──────────────────────────────────────────────────────────
@@ -93,7 +93,8 @@ export class DecideController {
     // ── 2. Load catalog ───────────────────────────────────────────────────
     let products;
     try {
-      products = await this.catalog.listEnabled();
+      const catalogSignal = AbortSignal.timeout(8_000); // 8s ceiling; catalog query should be << 100ms
+      products = await this.catalog.listEnabled({ signal: catalogSignal });
     } catch (err) {
       this.logger.error(
         { err, applicationId: request.applicationId },

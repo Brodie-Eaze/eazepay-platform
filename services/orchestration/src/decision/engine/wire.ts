@@ -51,7 +51,7 @@ export function isIncludedLender(r: RankedLender): r is IncludedLender {
 
 /** Request body: flattened `{ applicationId, ...canonicalPrequal }`. */
 export const decideRequestSchema = canonicalPrequalSchema.extend({
-  applicationId: z.string().min(1),
+  applicationId: z.string().uuid(),
 });
 
 export type DecideRequest = z.infer<typeof decideRequestSchema>;

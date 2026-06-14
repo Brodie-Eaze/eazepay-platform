@@ -31,7 +31,7 @@ export const canonicalPrequalSchema = z
     dti: z.number().min(0).max(1).nullable(),
     openTradelines: z.number().int().min(0).nullable(),
     /** Loan size requested by the consumer, in cents. */
-    amountCents: z.number().int().positive(),
+    amountCents: z.number().int().positive().max(10_000_000),
     /** Annual income in cents (self-reported, bureau-validated). */
     annualIncomeCents: z.number().int().min(0),
     /** 2-letter US state / territory (uppercase). */
