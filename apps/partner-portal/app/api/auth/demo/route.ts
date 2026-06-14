@@ -38,7 +38,12 @@ import { signDemoPreset } from '../../../../lib/demo-cookie';
  */
 
 function isDemoModeAllowed(): boolean {
-  return process.env.DEMO_MODE_ENABLED !== 'false';
+  // P0-6: hard-block in production regardless of env vars. A misconfigured
+  // or default deploy must never mint demo sessions against real data.
+  if (process.env.NODE_ENV === 'production') return false;
+  // Opt-in, not opt-out: requires DEMO_MODE_ENABLED=true. Pre-fix this was
+  // !== 'false' which defaulted to ON when the var was absent.
+  return process.env.DEMO_MODE_ENABLED === 'true';
 }
 
 /** Default-deny gate for the `master` preset (SEC-109). */

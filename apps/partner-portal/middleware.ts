@@ -133,7 +133,12 @@ const isPublic = (pathname: string): boolean => {
  * forged cookie hitting a hardened deployment fails both layers.
  */
 function demoCookieTrusted(): boolean {
-  return process.env.DEMO_MODE_ENABLED !== 'false';
+  // P0-6 / P1-9: opt-in, not opt-out. Pre-fix this defaulted to ON when
+  // DEMO_MODE_ENABLED was absent; a production deploy with no env var set
+  // would honour demo cookies. Hard-block in production; require explicit
+  // =true elsewhere so the default posture is always demo-off.
+  if (process.env.NODE_ENV === 'production') return false;
+  return process.env.DEMO_MODE_ENABLED === 'true';
 }
 
 export async function middleware(req: NextRequest) {

@@ -43,6 +43,9 @@ function forgedDemoRequest(url: string, fakeValue = 'medpay'): NextRequest {
 
 describe('partner-portal middleware', () => {
   beforeEach(() => {
+    // P0-6: demoCookieTrusted() is now opt-in (=== 'true'). Enable demo mode
+    // so tests that exercise demo-cookie auth paths see the intended behaviour.
+    process.env.DEMO_MODE_ENABLED = 'true';
     _resetDemoCookieKeyCache();
     process.env.DEMO_COOKIE_SECRET = 'unit-test-secret-x'.padEnd(40, '_');
   });
