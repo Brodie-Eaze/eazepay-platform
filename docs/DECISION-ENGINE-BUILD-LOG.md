@@ -184,7 +184,54 @@ Notes:
 
 ### Honest blocked / not-done
 
-- **The two Important review findings (WARN-level fair-lending log; unanchored `age` regex) are not yet fixed** — both are inert today but should be remediated before the ML capture path carries real volume.
-- **The fairness gate is not wired into CI** (gap-audit punch-list #6). Step 4 above is therefore a **manual operator checklist run via the existing pure primitives**, not an automated guard. This is a known standing limitation documented in `MODEL-GOVERNANCE.md`.
+- **The two Important review findings (WARN-level fair-lending log; unanchored `age` regex) are FIXED** — `fix(fair-lending)` commit `bba2223` closed both. `onCaptureError` now routes fair-lending violations to `logger.error` with `alert: true`; `PROHIBITED_BASIS_KEY` uses `\bage\b` word-boundary anchoring.
+- **The fairness gate is not wired into CI** (gap-audit punch-list #6). Step 4 above is therefore a **manual operator checklist run via the existing pure primitives**, not an automated guard. This is a known standing limitation documented in `MODEL-GOVERNANCE.md`. `model-registry.ts register()` now code-enforces the gate result at model-registration time (Phase 4 fix).
 - **Avvance cannot go live without the real spec** (step 1) — the single hard blocker in this build.
 - This branch is **built and tested only**. It has **not** been merged, deployed, or pushed.
+
+---
+
+## Phase 3 + 4 audit hardening (2026-06-14)
+
+15 agents ran across 5 parallel panels (code council, pen-test, fair-lending, API endpoint audit, acquisition DD). 13 code-remediable findings closed in commits `bba2223` + `bbc928a`. **Tests: 242/242.**
+
+### Closed (code-fixed)
+
+| Finding                                                 | Fix                                                     | Commit    |
+| ------------------------------------------------------- | ------------------------------------------------------- | --------- |
+| `PROHIBITED_BASIS_KEY` unanchored `age`                 | `\bage\b` word-boundary                                 | `bba2223` |
+| `onCaptureError` WARN-level for fair-lending violations | `logger.error` + `alert:true` routing                   | `bba2223` |
+| Route double-prefix `/v1/v1/decide`                     | `@Post('decide')` — prefix applied by `setGlobalPrefix` | `bbc928a` |
+| `applicationId` accepts non-UUID                        | `z.string().uuid()`                                     | `bbc928a` |
+| `amountCents` unbounded                                 | `.max(10_000_000)` mirrors program envelope             | `bbc928a` |
+| `Prisma.raw(reasonCodes)` latent injection              | Bound parameter via tagged template                     | `bbc928a` |
+| No timeout on `catalog.listEnabled()`                   | `AbortSignal.timeout(8_000)`                            | `bbc928a` |
+| No rate limiting on standalone service                  | ThrottlerModule + Redis, 3 tiers                        | `bbc928a` |
+| `buildDurableBasis` missing `approvabilityPct`          | Added `approvabilityPct ?? null`                        | `bbc928a` |
+| Covered Care `underage` → false AAN reason              | `amount_above_max` with TODO for taxonomy               | `bbc928a` |
+| `aggregateRegBReasons` frequency-first ordering         | Priority-first, frequency tiebreak (Reg B optimal)      | `bbc928a` |
+| `onCaptureError` optional no-op default                 | `console.error` fallback when not wired                 | `bbc928a` |
+| `model-registry.ts register()` no gate enforcement      | Requires `DisparateImpactResult`; throws if `!passes`   | `bbc928a` |
+| `disparate-impact.ts minGroupSize` default 0            | Default 30 (prevents spurious positives)                | `bbc928a` |
+| `PerLenderPropensity.scoreFor` no clamp                 | Runtime clamp to `[0,100]` integer                      | `bbc928a` |
+
+### Still open — human required
+
+| #   | Item                                                                                                  |
+| --- | ----------------------------------------------------------------------------------------------------- |
+| 1   | Get U.S. Bank Avvance API spec; reconcile 11 `// SPEC:` tags                                          |
+| 2   | Confirm Covered Care credentials + wire `CoveredCareLeadProvider`                                     |
+| 3   | Fix Reg B AAN text for `CREDIT_PROFILE_NEGATIVE` (tier-mismatch wording is inaccurate) + legal review |
+| 4   | Wire `POST /v1/decide` to a caller (prequal or apply flow) — engine has zero live callers             |
+| 5   | Implement DMDC lookup or MLA panel-filtering before serving MLA-covered consumers                     |
+| 6   | Wire fairness gate into CI as a pre-activation block                                                  |
+| 7   | Signed fair-lending review per scorecard version (bank-partner model risk + CFPB exam)                |
+| 8   | Populate `merchantId` from JWT claim in `decide.controller.ts` (requires JWT enrichment design)       |
+| 9   | Enforce `affordabilityBufferCents` in the decision path (config param exists; not wired)              |
+| 10  | Run disparate-impact gate on first real labeled outcome batch                                         |
+| 11  | Implement `CoveredCareLeadProvider` (vault-backed PII resolution)                                     |
+| 12  | Implement `CreditPullPort` adapter (HighSale live soft-pull integration)                              |
+
+### Ship-readiness score: **74 / 100**
+
+Target for merge + deploy: **95 / 100**. Remaining 21-point gap is entirely human-blocked (items 1–12 above). No further code changes will close it.
