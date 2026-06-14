@@ -10,6 +10,7 @@ import type {
   IdempotencyRow,
   StoredDecision,
 } from './persistence.port.js';
+import type { DecisionEventRow } from './decision-event.js';
 
 /**
  * In-memory test + shadow doubles for the persistence ports (P6, ADR-0033).
@@ -33,12 +34,15 @@ import type {
 export class InMemoryDecisionRepository implements DecisionRepositoryPort {
   persistShouldThrow: boolean | Error = false;
   dlqShouldThrow: boolean | Error = false;
+  /** Capture-failure hook for the best-effort DS/ML event write. */
+  captureShouldThrow: boolean | Error = false;
 
   private readonly records = new Map<string, DecisionRecordRow>();
   private readonly bases = new Map<string, DecisionBasisRow>();
   private readonly idempotency = new Map<string, StoredDecision>();
   private readonly auditRows: AuditOutboxRow[] = [];
   private readonly dlqRows: DecisionDlqWrite[] = [];
+  private readonly events = new Map<string, DecisionEventRow>();
 
   findByIdempotencyKey(idempotencyKey: string): Promise<StoredDecision | null> {
     return Promise.resolve(this.idempotency.get(idempotencyKey) ?? null);
@@ -64,6 +68,15 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
     return Promise.resolve();
   }
 
+  /** Best-effort DS/ML capture double — keyed by decisionId, append-only. */
+  captureEvent(event: DecisionEventRow): Promise<void> {
+    if (this.captureShouldThrow) {
+      return Promise.reject(asError(this.captureShouldThrow, 'in_memory_capture_failed'));
+    }
+    this.events.set(event.decisionId, { ...event });
+    return Promise.resolve();
+  }
+
   // ---- Inspection helpers (tests only; not part of the port) -------------
 
   getRecord(decisionId: string): DecisionRecordRow | undefined {
@@ -72,6 +85,14 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
 
   getBasis(decisionId: string): DecisionBasisRow | undefined {
     return this.bases.get(decisionId);
+  }
+
+  getEvent(decisionId: string): DecisionEventRow | undefined {
+    return this.events.get(decisionId);
+  }
+
+  get eventCount(): number {
+    return this.events.size;
   }
 
   get audit(): readonly AuditOutboxRow[] {

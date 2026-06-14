@@ -5,6 +5,8 @@ import type { RunDecisionResult } from './decide.js';
 import type { AggregatedDecision, DecisionDisposition, IncompleteField } from './aggregate.js';
 import type { RegBReasonCode } from './reason-codes.js';
 import type { EngineVersionPins } from './decision-engine.port.js';
+import type { HighSalePriors } from './feature-assembler.js';
+import { buildDecisionEvent } from './decision-event.js';
 import { scorePropensity, type ScoreContribution } from './scorer.js';
 import {
   DecisionPersistenceError,
@@ -362,6 +364,17 @@ export interface PersistDecisionInput {
    * Must match the `mlaCovered` passed to `runDecision`/`aggregateDecision`.
    */
   mlaCovered?: boolean;
+  /**
+   * FK to the EXISTING encrypted HighsaleSnapshot the decision reasoned over
+   * (Wave 1 DS/ML capture). NULL on a portal-signal run with no soft-pull.
+   * The DecisionEvent references it; raw bureau PII is NEVER re-stored.
+   */
+  highsaleSnapshotId?: string | null;
+  /**
+   * HighSale model priors, when a soft-pull supplied them. Captured into the
+   * DecisionEvent feature vector as priors only (never a basis).
+   */
+  priors?: HighSalePriors;
 }
 
 export interface PersistDecisionDeps {
@@ -371,6 +384,13 @@ export interface PersistDecisionDeps {
   now: () => Date;
   /** Injected id factory — mints the decisionId deterministically under test. */
   newId: () => string;
+  /**
+   * Best-effort capture-failure sink (Wave 1). DecisionEvent capture is
+   * downstream of the authoritative decision write: if it throws, the caller
+   * logs here and continues — the decision still succeeds. Optional; defaults
+   * to a no-op so existing call sites (and the pure tests) are unaffected.
+   */
+  onCaptureError?: (error: unknown, context: { decisionId: string; applicationId: string }) => void;
 }
 
 /**
@@ -475,6 +495,24 @@ export async function persistDecision(
     throw new DecisionPersistenceError('decision_durable_write_failed', { cause });
   }
 
+  // Best-effort DS/ML capture (Wave 1). Runs AFTER the authoritative decision
+  // is durable: the decision is the system of record, the DecisionEvent is a
+  // downstream analytics convenience. A capture failure is logged via
+  // onCaptureError and swallowed — it MUST NOT fail the decision (which has
+  // already succeeded) and MUST NOT poison the idempotent replay path.
+  await safeCaptureEvent(
+    {
+      decisionId,
+      request,
+      runResult,
+      projected,
+      merchantId,
+      highsaleSnapshotId: input.highsaleSnapshotId ?? null,
+      priors: input.priors,
+    },
+    deps,
+  );
+
   return {
     decisionId,
     idempotencyKey,
@@ -482,6 +520,40 @@ export async function persistDecision(
     response: runResult.response,
     replayed: false,
   };
+}
+
+/**
+ * Append the immutable DecisionEvent for DS/ML, best-effort. Three guards keep
+ * the decision authoritative:
+ *   1. A repository without `captureEvent` (shadow doubles, legacy adapters)
+ *      simply skips — capture is optional.
+ *   2. `buildDecisionEvent` runs the fair-lending assertion; a violation throws
+ *      HERE, inside the try, so it is logged + swallowed, never surfaced as a
+ *      decision failure.
+ *   3. Any throw routes to `onCaptureError` (default no-op) and is swallowed.
+ */
+async function safeCaptureEvent(
+  args: {
+    decisionId: string;
+    request: DecideRequest;
+    runResult: RunDecisionResult;
+    projected: ProjectedAggregate;
+    merchantId: string | null;
+    highsaleSnapshotId: string | null;
+    priors?: HighSalePriors;
+  },
+  deps: PersistDecisionDeps,
+): Promise<void> {
+  if (deps.repository.captureEvent === undefined) return;
+  try {
+    const event = buildDecisionEvent(args);
+    await deps.repository.captureEvent(event);
+  } catch (error) {
+    deps.onCaptureError?.(error, {
+      decisionId: args.decisionId,
+      applicationId: args.request.applicationId,
+    });
+  }
 }
 
 /** AAD that binds the sealed basis to this decision so it can't be replayed elsewhere. */

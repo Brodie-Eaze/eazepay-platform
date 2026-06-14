@@ -1515,6 +1515,10 @@ model HighsaleSnapshot {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  /// DS/ML decision-capture rows that referenced this snapshot (Wave 1). The
+  /// raw bureau PII stays sealed here; DecisionEvent only points at the id.
+  decisionEvents DecisionEvent[]
+
   @@index([creditTier, status])
   @@map("highsale_snapshots")
 }
@@ -1578,6 +1582,8 @@ model DecisionRecord {
   createdAt                  DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
 
   basis DecisionBasis?
+  /// DS/ML capture row — one per decision (Wave 1), append-only.
+  event DecisionEvent?
 
   @@index([applicationId, decidedAt(sort: Desc)])
   @@index([disposition, decidedAt])
@@ -1635,6 +1641,104 @@ model DecisionDlq {
   @@index([resolvedAt, createdAt])
   @@index([idempotencyKey])
   @@map("decision_dlq")
+}
+
+/// DS/ML data-capture substrate — one immutable, append-only row per
+/// /v1/decide call (Wave 1). This is the TRAINING surface: it captures the
+/// allow-listed feature vector, the eligibility results, the propensity score
+/// + its signed contributions, the disposition/offers/reason-codes, the
+/// version pins the decision ran under, a REFERENCE to the encrypted
+/// HighsaleSnapshot (never a re-store of raw PII), and a NULLABLE outcome
+/// label filled later by the funding/repayment labelling job.
+///
+/// Distinct from DecisionRecord/DecisionBasis (the COMPLIANCE spine, whose
+/// §615(a) basis is encrypted-at-rest and not trainable directly): this is
+/// the QUERYABLE ANALYTICS surface. It carries NO direct identifiers and NO
+/// prohibited basis — featureVector is allow-listed + fair-lending-asserted at
+/// the writer (assertFeatureVectorFairLending). The encrypted bureau PII stays
+/// in HighsaleSnapshot, referenced by highsaleSnapshotId.
+///
+/// Best-effort: written AFTER the authoritative decision commits; a capture
+/// failure is logged, not surfaced — the decision is the system of record.
+/// Append-only: no update path for captured columns; only the outcome block is
+/// later-mutable, written by the labelling job keyed on decisionId.
+model DecisionEvent {
+  id                  String          @id @default(uuid()) @db.Uuid
+  /// FK → DecisionRecord.id — the join key from the compliance spine.
+  decisionId          String          @unique @map("decision_id") @db.Uuid
+  decision            DecisionRecord  @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  applicationId       String          @map("application_id") @db.Uuid
+  /// Denormalised tenant for RLS + DS partitioning; null when none applies.
+  merchantId          String?         @map("merchant_id") @db.Uuid
+  /// FK → the EXISTING encrypted HighsaleSnapshot. Raw bureau PII stays sealed
+  /// there; this only references it. Null on a portal-signal run (no soft-pull).
+  highsaleSnapshotId  String?           @map("highsale_snapshot_id") @db.Uuid
+  highsaleSnapshot    HighsaleSnapshot? @relation(fields: [highsaleSnapshotId], references: [id], onDelete: SetNull)
+
+  /// Allow-listed, fair-lending-asserted FEATURE VECTOR (the column DS trains
+  /// on). PII-key-free + prohibited-basis-free by construction (12 CFR 1002.6).
+  featureVectorJson    Json    @map("feature_vector_json")
+  /// FeatureVector schema version — DS keys pipelines off this (column drift).
+  featureSchemaVersion Int     @map("feature_schema_version")
+
+  /// configDigest the decision ran under (config-as-data version, ADR-0028).
+  configVersion        String  @map("config_version")
+  /// Pinned engine versions (policy/rule/scorer/catalog snapshot, SR 11-7).
+  engineVersion        Json    @map("engine_version")
+
+  /// Per-lender eligibility results (included flag + honest internal/Reg B code).
+  eligibilityResultsJson Json  @map("eligibility_results_json")
+
+  /// Propensity (0..100) + the signed per-factor breakdown (explainable).
+  propensityScore        Int   @map("propensity_score")
+  scoreContributionsJson Json  @map("score_contributions_json")
+
+  /// The aggregated consumer disposition (ADR-0032).
+  disposition         DecisionDisposition
+  /// Included-offer summary (lenderId + rank + estimate); no consumer data.
+  offersJson          Json     @map("offers_json")
+  /// Ordered Reg B principal-reason codes; empty unless ADVERSE_ACTION.
+  reasonCodesJson     Json     @map("reason_codes_json")
+  /// Missing-yet-required fields; non-empty only on INCOMPLETE.
+  incompleteFieldsJson Json    @map("incomplete_fields_json")
+
+  // ── Outcome label (NULL at decide time; filled by the labelling job) ──────
+  /// e.g. 'funded' | 'declined_post_offer' | 'abandoned' | 'charged_off' | 'repaid'.
+  outcomeStatus       String?    @map("outcome_status")
+  outcomeAt           DateTime?  @map("outcome_at") @db.Timestamptz(6)
+  /// Funded principal in cents (denormalised training label); null until funded.
+  fundedAmountCents   BigInt?    @map("funded_amount_cents")
+
+  /// This capture row's own schema version (self-describing once exported).
+  eventSchemaVersion  Int        @map("event_schema_version")
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // DS query patterns: time-window training pulls, per-config cohorts,
+  // disposition cohorts, label-join (where outcome filled), per-application.
+  @@index([createdAt])
+  @@index([configVersion, createdAt])
+  @@index([disposition, createdAt])
+  @@index([applicationId])
+  @@index([outcomeStatus, outcomeAt])
+  @@map("decision_events")
+}
+
+/// Watermark cursor for the warehouse export job (Wave 1). One row per export
+/// STREAM (keyed by `name`), holding the last fully-exported DecisionEvent's
+/// (createdAt, id). The job reads rows with `(created_at, id) > (lastCreatedAt,
+/// lastId)` and advances this AFTER the object write lands, so a crashed/retried
+/// run resumes from the last durable page — never skips, never double-counts.
+/// Generic by design (a `name` per stream) so future export jobs reuse it.
+model ExportCursor {
+  /// Stream id, e.g. 'decision_events_warehouse_v1'. One watermark per stream.
+  name          String   @id
+  /// Last exported row's created_at — rows strictly after this are unexported.
+  lastCreatedAt DateTime @map("last_created_at") @db.Timestamptz(6)
+  /// Tie-break for rows sharing lastCreatedAt — the last exported row's id.
+  lastId        String   @map("last_id") @db.Uuid
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("export_cursors")
 }
 
 // ─────────────────────────────────────────────────────────────────────

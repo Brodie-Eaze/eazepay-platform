@@ -10,6 +10,7 @@ import {
   type DurableDecisionWrite,
   type StoredDecision,
 } from './engine/persistence.port.js';
+import type { DecisionEventRow } from './engine/decision-event.js';
 import type { DecideResponse } from './engine/wire.js';
 
 /**
@@ -118,6 +119,66 @@ export class DecisionPrismaRepository {
         ${entry.failureReason},
         ${entry.retainUntil}
       )
+    `;
+  }
+
+  /**
+   * Append the immutable DS/ML DecisionEvent (Wave 1). Called by the
+   * persistence core AFTER the authoritative decision write commits, so this
+   * is its own statement, not part of the decision transaction — capture is
+   * best-effort and must never roll back a committed decision.
+   *
+   * `ON CONFLICT (decision_id) DO NOTHING` makes it idempotent: a retried
+   * capture (or a replay that re-entered this path) writes at most one event
+   * per decision. The JSONB blobs are serialised once and cast via ::jsonb;
+   * the feature vector was already fair-lending-asserted at the writer.
+   */
+  async captureEvent(event: DecisionEventRow): Promise<void> {
+    const featureVectorJson = JSON.stringify(event.featureVector);
+    const engineVersionJson = JSON.stringify(event.engineVersion);
+    const eligibilityResultsJson = JSON.stringify(event.eligibilityResults);
+    const scoreContributionsJson = JSON.stringify(event.scoreContributions);
+    const offersJson = JSON.stringify(event.offers);
+    const reasonCodesJson = JSON.stringify(event.reasonCodes);
+    const incompleteFieldsJson = JSON.stringify(event.incompleteFields);
+
+    await this.prisma.$executeRaw`
+      INSERT INTO decision_events (
+        decision_id,
+        application_id,
+        merchant_id,
+        highsale_snapshot_id,
+        feature_vector_json,
+        feature_schema_version,
+        config_version,
+        engine_version,
+        eligibility_results_json,
+        propensity_score,
+        score_contributions_json,
+        disposition,
+        offers_json,
+        reason_codes_json,
+        incomplete_fields_json,
+        event_schema_version
+      ) VALUES (
+        ${event.decisionId}::uuid,
+        ${event.applicationId}::uuid,
+        ${event.merchantId ?? null}::uuid,
+        ${event.highsaleSnapshotId ?? null}::uuid,
+        ${featureVectorJson}::jsonb,
+        ${event.featureSchemaVersion},
+        ${event.configVersion},
+        ${engineVersionJson}::jsonb,
+        ${eligibilityResultsJson}::jsonb,
+        ${event.propensityScore},
+        ${scoreContributionsJson}::jsonb,
+        ${event.disposition}::"DecisionDisposition",
+        ${offersJson}::jsonb,
+        ${reasonCodesJson}::jsonb,
+        ${incompleteFieldsJson}::jsonb,
+        ${event.eventSchemaVersion}
+      )
+      ON CONFLICT (decision_id) DO NOTHING
     `;
   }
 }

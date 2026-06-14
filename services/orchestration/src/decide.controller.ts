@@ -109,15 +109,27 @@ export class DecideController {
     const aggregated = aggregateDecision(request, runResult);
 
     // ── 4. Persist idempotently ───────────────────────────────────────────
+    // highsaleSnapshotId: null in World A v1 — the engine runs on portal-
+    // supplied prequal signals, not a live soft-pull (DECISION-ENGINE-GAP-
+    // AUDIT §3). When the CreditPullPort lands it passes the snapshot id here
+    // so the DecisionEvent references the encrypted HighsaleSnapshot.
     let persisted;
     try {
       persisted = await persistDecision(
-        { request, runResult, aggregated, merchantId: null, mlaCovered },
+        { request, runResult, aggregated, merchantId: null, mlaCovered, highsaleSnapshotId: null },
         {
           repository: this.repository,
           cipher: this.cipher,
           now: () => new Date(),
           newId: () => randomUUID(),
+          // DS/ML capture is best-effort: a capture failure is logged here and
+          // swallowed inside persistDecision — the decision still succeeds.
+          onCaptureError: (error, ctx) => {
+            this.logger.warn(
+              { err: error, decisionId: ctx.decisionId, applicationId: ctx.applicationId },
+              'decision event capture failed — decision authoritative, capture skipped',
+            );
+          },
         },
       );
     } catch (err) {

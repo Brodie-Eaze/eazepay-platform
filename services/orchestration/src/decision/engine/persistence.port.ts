@@ -2,6 +2,7 @@ import type { RegBReasonCode } from './reason-codes.js';
 import type { EngineVersionPins } from './decision-engine.port.js';
 import type { DecideResponse } from './wire.js';
 import type { DecisionDisposition } from './aggregate.js';
+import type { DecisionEventRow } from './decision-event.js';
 
 /**
  * Decision persistence ports + payload types (P6, ADR-0033).
@@ -143,11 +144,24 @@ export interface PersistedDecision extends StoredDecision {
  * The atomic data-access seam (ADR-0033). Implemented by an in-memory adapter
  * (P6) and a Prisma adapter (P7). `persist` MUST be all-or-nothing: a throw
  * means nothing was written, so dead-letter-then-retry never double-writes.
+ *
+ * `captureEvent` is the OPTIONAL Wave-1 DS/ML hook: it appends one immutable
+ * DecisionEvent in the SAME transaction as `persist` when supported. It is
+ * best-effort by contract — the caller never lets its failure fail the
+ * decision (data capture is downstream of the authoritative decision write).
+ * A repository that does not implement it (older adapters, shadow doubles)
+ * simply omits the method and capture is skipped.
  */
 export interface DecisionRepositoryPort {
   findByIdempotencyKey(idempotencyKey: string): Promise<StoredDecision | null>;
   persist(write: DurableDecisionWrite): Promise<void>;
   deadLetter(entry: DecisionDlqWrite): Promise<void>;
+  /**
+   * Append the immutable DS/ML DecisionEvent. Implemented atomically with the
+   * decision write where the backend allows; best-effort otherwise. Optional
+   * so the port stays back-compatible with adapters that predate capture.
+   */
+  captureEvent?(event: DecisionEventRow): Promise<void>;
 }
 
 /**

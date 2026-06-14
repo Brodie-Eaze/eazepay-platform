@@ -8,6 +8,7 @@ import {
   DecisionPrismaRepository,
   DECISION_REPOSITORY_PORT,
 } from './decision/persistence.prisma.js';
+import { WarehouseExportJob, WAREHOUSE_EXPORT_BUCKET } from './decision/warehouse-export.job.js';
 import { LenderCatalogService, CATALOG_SOURCE_PORT } from './decision/catalog.service.js';
 import { BASIS_CIPHER_PORT } from './decision/engine/persistence.port.js';
 import { PRISMA } from './internal/tokens.js';
@@ -42,6 +43,12 @@ export interface OrchestrationModuleOptions {
    * The orchestration module itself never imports service-user.
    */
   basisCipherToken: symbol | string | (abstract new (...args: never[]) => unknown);
+  /**
+   * Object-storage bucket for the DS/ML warehouse export. Unset (the default) →
+   * WarehouseExportJob.run() is an inert no-op, so the job ships dormant in
+   * dev/CI and only exports once an operator opts the environment in.
+   */
+  warehouseExportBucket?: string | null;
 }
 
 @Module({})
@@ -67,6 +74,12 @@ export class OrchestrationModule {
       useExisting: LenderCatalogService,
     };
 
+    // Null (the default) keeps WarehouseExportJob inert — see the option doc.
+    const warehouseExportBucket: Provider = {
+      provide: WAREHOUSE_EXPORT_BUCKET,
+      useValue: options.warehouseExportBucket ?? null,
+    };
+
     return {
       module: OrchestrationModule,
       global: true,
@@ -75,12 +88,15 @@ export class OrchestrationModule {
         // Infrastructure bindings
         prisma,
         basisCipher,
+        warehouseExportBucket,
         // Concrete implementations (registered so useExisting can resolve them)
         DecisionPrismaRepository,
         LenderCatalogService,
         // Port→implementation aliases
         decisionRepository,
         catalogSource,
+        // DS/ML warehouse export (Wave 1) — dormant until a bucket is bound.
+        WarehouseExportJob,
         // Legacy + existing services (World B — unchanged)
         DecisionService,
         OrchestrationService,
