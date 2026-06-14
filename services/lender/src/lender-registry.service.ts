@@ -132,14 +132,14 @@ const SEEDS: Seed[] = [
   },
   {
     adapterKey: 'queen_street',
-    legalName: 'Queen Street Capital LLC',
-    lenderOfRecord: 'Queen Street Capital LLC',
+    legalName: 'Quinn Street Capital LLC',
+    lenderOfRecord: 'Quinn Street Capital LLC',
     tier: 'prime',
     priority: 220,
     products: [
       {
         productKey: 'queen_street_personal',
-        name: 'Queen Street Personal',
+        name: 'Quinn Street Personal',
         category: 'personal',
         minAmountCents: 1_000_000n,
         maxAmountCents: 25_000_000n,
