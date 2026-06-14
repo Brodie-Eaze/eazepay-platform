@@ -143,7 +143,7 @@ const BANNED_FEATURE_KEY = /ssn|dob|name|address|phone|email|account|routing/i;
  * silently entering the training set.
  */
 const PROHIBITED_BASIS_KEY =
-  /gender|sex|ethnic|race|racial|marital|religion|national_origin|nationality|disab|pregnan|children|occupation|education|age|birth|language|net_worth|home_value|business_owner|estimated_(income|current)/i;
+  /gender|sex|ethnic|race|racial|marital|religion|national_origin|nationality|disab|pregnan|children|occupation|education|\bage\b|birth|language|net_worth|home_value|business_owner|estimated_(income|current)/i;
 
 /**
  * Assert a FeatureVector carries ONLY allow-listed feature columns and no

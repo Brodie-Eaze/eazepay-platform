@@ -124,11 +124,32 @@ export class DecideController {
           newId: () => randomUUID(),
           // DS/ML capture is best-effort: a capture failure is logged here and
           // swallowed inside persistDecision — the decision still succeeds.
+          // Fair-lending violations (prohibited-basis / direct-identifier /
+          // unexpected field reaching the training substrate) are routed to
+          // logger.error with alert:true so they page on-call immediately —
+          // they must never be buried at WARN alongside routine DB blips.
           onCaptureError: (error, ctx) => {
-            this.logger.warn(
-              { err: error, decisionId: ctx.decisionId, applicationId: ctx.applicationId },
-              'decision event capture failed — decision authoritative, capture skipped',
-            );
+            const isFairLendingViolation =
+              error instanceof Error &&
+              /feature_vector_(prohibited_basis|direct_identifier|unexpected_field)/.test(
+                error.message,
+              );
+            if (isFairLendingViolation) {
+              this.logger.error(
+                {
+                  err: error,
+                  decisionId: ctx.decisionId,
+                  applicationId: ctx.applicationId,
+                  alert: true,
+                },
+                'FAIR-LENDING VIOLATION: prohibited-basis or direct-identifier reached DecisionEvent capture — investigate immediately',
+              );
+            } else {
+              this.logger.warn(
+                { err: error, decisionId: ctx.decisionId, applicationId: ctx.applicationId },
+                'decision event capture failed — decision authoritative, capture skipped',
+              );
+            }
           },
         },
       );
