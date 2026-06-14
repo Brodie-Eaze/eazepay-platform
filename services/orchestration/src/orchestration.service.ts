@@ -217,13 +217,25 @@ export class OrchestrationService {
       return;
     }
 
-    // Move to underwriting up-front so the application is auditably "in
-    // flight" while we evaluate. Failure modes still resolve to declined
-    // or back to submitted via a future retry path.
-    await this.prisma.application.update({
-      where: { id: app.id },
-      data: { status: 'underwriting' },
-    });
+    // P0-4: use status:'submitted' in the where clause so this transition
+    // is atomic. A second concurrent evaluate() (queue re-delivery, BullMQ
+    // retry) that races here sees no matching row and gets P2025 — we
+    // catch that and exit cleanly rather than double-processing.
+    try {
+      await this.prisma.application.update({
+        where: { id: app.id, status: 'submitted' },
+        data: { status: 'underwriting' },
+      });
+    } catch (err) {
+      if (isPrismaNotFound(err)) {
+        this.logger.warn(
+          { applicationId },
+          'evaluate: lost status race to underwriting; skipping (already in flight)',
+        );
+        return;
+      }
+      throw err;
+    }
 
     // Risk gate. Consultative: a `decline` recommendation short-circuits
     // here BEFORE any external lender call (saves bureau cost + lender
@@ -271,6 +283,30 @@ export class OrchestrationService {
     // annualIncomeCents uses the same assumed-income placeholder as the
     // legacy DecisionService (V1 interim — $72k/yr) so affordabilityAssessable
     // returns true and the engine produces OFFERS when lenders are eligible.
+    // P0-3: guard against null residentState BEFORE calling the engine.
+    // Injecting a synthetic state ('US') causes every lender's
+    // state_not_permitted knockout to fire → false GEOGRAPHY adverse action
+    // (ECOA §1002.9(b)(2)). The real reason is an incomplete profile, not
+    // geography. We exit as NO_OFFER (no AAN, no credit denial) and the
+    // consumer must complete their profile before resubmitting.
+    const residentState = app.user.consumerProfile?.residentState ?? null;
+    if (!residentState) {
+      this.logger.warn(
+        { applicationId: app.id },
+        'evaluate: residentState missing — completing as no_offer (not a credit denial)',
+      );
+      await this.completeAsNoOffer(app.id, app.userId, ['profile_incomplete']);
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.no_offer',
+        payload: { reasonCodes: ['profile_incomplete'] },
+        subjectType: 'Application',
+        subjectId: app.id,
+        merchantId: app.merchantId,
+      });
+      return;
+    }
+
     const ASSUMED_ANNUAL_INCOME_CENTS = 7_200_000; // $6k/mo × 12 — MVP placeholder
     const prequal: CanonicalPrequal = {
       tier: this.toEngineTier(app.riskScore),
@@ -279,7 +315,7 @@ export class OrchestrationService {
       openTradelines: null,
       annualIncomeCents: ASSUMED_ANNUAL_INCOME_CENTS,
       amountCents: Number(app.requestedAmountCents),
-      state: (app.user.consumerProfile?.residentState ?? 'US').toUpperCase(),
+      state: residentState.toUpperCase(),
       brand: this.toEngineBrand(app.category, app.channel),
     };
 
@@ -288,9 +324,14 @@ export class OrchestrationService {
     const runResult = runDecision(prequal, products, { mlaCovered: false });
     const aggregated = aggregateDecision(prequal, runResult);
 
-    // Persist the §615(a) compliance record for every evaluated application
-    // (decision_records table). Best-effort — capture failure is logged and
-    // swallowed; the orchestration continues either way.
+    // P0-2: Persist the §615(a) compliance record BEFORE any routing or
+    // decline. Failure is NOT swallowed — we write a durable audit row then
+    // rethrow so BullMQ retries and the application stays in 'underwriting'
+    // until the record lands. Silently continuing would leave us with a
+    // consumer-visible decline and no compliance record (FCRA §615(a) +
+    // SOC 2 CC7.2 violation). The `onCaptureError` callback fires for
+    // fair-lending guard violations inside persistDecision — those are
+    // errors (alert: true), not warnings, because they require human review.
     const engineRequest = { ...prequal, applicationId: app.id };
     try {
       await persistDecision(
@@ -308,14 +349,34 @@ export class OrchestrationService {
           now: () => new Date(),
           newId: () => randomUUID(),
           onCaptureError: (err, ctx) =>
-            this.logger.warn({ err, ...ctx }, 'engine event capture failed — decision continues'),
+            this.logger.error(
+              { alert: true, err, ...ctx },
+              'engine event capture failed — fair-lending guard violation requires review',
+            ),
         },
       );
     } catch (err) {
+      // Write a durable audit row so evidence survives log rollover even
+      // though we are about to rethrow. The application remains in
+      // 'underwriting' — BullMQ will retry the job.
+      await this.prisma.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'compliance.decision_record.failed',
+          targetType: 'Application',
+          targetId: app.id,
+          after: {
+            userId: app.userId,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        },
+      });
       this.logger.error(
         { err, applicationId: app.id },
-        'engine persist failed — continuing without compliance record (P0: investigate)',
+        'persistDecision failed — wrote compliance.decision_record.failed audit row; rethrowing for BullMQ retry',
       );
+      throw err;
     }
 
     // Engine knocked out the entire catalog → decline.
@@ -336,11 +397,15 @@ export class OrchestrationService {
       return;
     }
 
+    // P0-1: NO_OFFER is a marketplace routing fact (brand/MLA suppressed),
+    // NOT a creditworthiness denial. It must NEVER trigger an adverse action
+    // notice (Reg B §1002.9). Use completeAsNoOffer() + 'application.no_offer'
+    // template so fireNotify() does not route to fireAdverseActionNotice().
     if (aggregated.disposition === 'NO_OFFER') {
-      await this.completeAsDeclined(app.id, app.userId, [REASON_CODES.noEligibleLender]);
+      await this.completeAsNoOffer(app.id, app.userId, [REASON_CODES.noEligibleLender]);
       await this.fireNotify({
         userId: app.userId,
-        templateKey: 'application.declined',
+        templateKey: 'application.no_offer',
         payload: { reasonCodes: [REASON_CODES.noEligibleLender] },
         subjectType: 'Application',
         subjectId: app.id,
@@ -364,11 +429,15 @@ export class OrchestrationService {
       app.user.consumerProfile?.residentState ?? null,
     );
 
+    // P0-1: No lenders in the registry for this category/state is also a
+    // marketplace routing fact — not a creditworthiness denial. Same treatment
+    // as NO_OFFER disposition above: completeAsNoOffer + 'application.no_offer'
+    // template. Do NOT fire an adverse action notice here.
     if (allCandidates.length === 0) {
-      await this.completeAsDeclined(app.id, app.userId, [REASON_CODES.noEligibleLender]);
+      await this.completeAsNoOffer(app.id, app.userId, [REASON_CODES.noEligibleLender]);
       await this.fireNotify({
         userId: app.userId,
-        templateKey: 'application.declined',
+        templateKey: 'application.no_offer',
         payload: { reasonCodes: [REASON_CODES.noEligibleLender] },
         subjectType: 'Application',
         subjectId: app.id,
@@ -630,9 +699,16 @@ export class OrchestrationService {
 
   private async completeAsDeclined(
     applicationId: string,
-    _userId: string,
+    userId: string,
     reasonCodes: string[],
   ): Promise<void> {
+    // P0-5: write the compliance.adverse_action_notice.pending row INSIDE the
+    // same $transaction as the status update so there is never a gap window
+    // between "application is declined" and "AAN pending record exists".
+    // A non-atomic write (two separate operations) would allow a crash between
+    // the two writes to leave the application declined with no AAN evidence
+    // (FCRA §615(a) violation). The AAN generator updates this row to
+    // 'generated' or 'failed' after it completes.
     await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.application.update({
         where: { id: applicationId },
@@ -653,8 +729,65 @@ export class OrchestrationService {
           after: { reasonCodes, policyVersion: POLICY_VERSION },
         },
       });
+      // Atomic AAN pending marker — queryable even through log rollover.
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'compliance.adverse_action_notice.pending',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: { reasonCodes, userId, retentionMonths: 25, policyVersion: POLICY_VERSION },
+        },
+      });
     });
   }
+
+  // P0-1: New method for marketplace/routing facts that must never trigger an
+  // AAN. The Prisma enum has no 'no_offer' status so we still write 'declined',
+  // but the audit action ('application.no_offer') and the notification template
+  // ('application.no_offer') are distinct from the creditworthiness-denial path,
+  // ensuring fireNotify() does NOT route to fireAdverseActionNotice().
+  private async completeAsNoOffer(
+    applicationId: string,
+    userId: string,
+    reasonCodes: string[],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.application.update({
+        where: { id: applicationId },
+        data: {
+          status: 'declined',
+          decisionAt: new Date(),
+          declineReasonCodes: reasonCodes,
+          policyVersion: POLICY_VERSION,
+        },
+      });
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'application.no_offer',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: { reasonCodes, userId, policyVersion: POLICY_VERSION },
+        },
+      });
+    });
+  }
+}
+
+// P0-4 helper: detect Prisma P2025 "record not found" without importing the
+// heavyweight PrismaClientKnownRequestError class (which would change the
+// existing `type Prisma` import). Duck-typing is sufficient and doesn't
+// couple this file to Prisma's internal error hierarchy.
+function isPrismaNotFound(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code: unknown }).code === 'P2025'
+  );
 }
 
 function mapOutcome(
