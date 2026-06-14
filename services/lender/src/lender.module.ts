@@ -4,6 +4,7 @@ import type { PrismaClient } from '@prisma/client';
 import { BuzzPayAdapter } from './adapters/buzzpay.adapter.js';
 import { MockPrimeAdapter } from './adapters/mock-prime.adapter.js';
 import { UsBankLenderAdapter } from './adapters/us-bank.adapter.js';
+import { UsBankAvvanceLenderAdapter } from './adapters/us-bank-avvance.adapter.js';
 import { EngineTechLenderAdapter } from './adapters/engine-tech.adapter.js';
 import { QueenStreetLenderAdapter } from './adapters/queen-street.adapter.js';
 import { CoveredCareLenderAdapter } from './adapters/covered-care.adapter.js';
@@ -26,6 +27,7 @@ export type LenderAdapterKey =
   | 'buzzpay'
   | 'mock_prime'
   | 'us_bank'
+  | 'us_bank_avvance'
   | 'engine_tech'
   | 'queen_street'
   | 'covered_care';
@@ -53,6 +55,8 @@ export class LenderModule {
           return MockPrimeAdapter;
         case 'us_bank':
           return UsBankLenderAdapter;
+        case 'us_bank_avvance':
+          return UsBankAvvanceLenderAdapter;
         case 'engine_tech':
           return EngineTechLenderAdapter;
         case 'queen_street':
@@ -69,6 +73,7 @@ export class LenderModule {
           | BuzzPayAdapter
           | MockPrimeAdapter
           | UsBankLenderAdapter
+          | UsBankAvvanceLenderAdapter
           | EngineTechLenderAdapter
           | QueenStreetLenderAdapter
           | CoveredCareLenderAdapter

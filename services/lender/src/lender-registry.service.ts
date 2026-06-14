@@ -90,6 +90,28 @@ const SEEDS: Seed[] = [
     ],
   },
   {
+    adapterKey: 'us_bank_avvance',
+    legalName: 'U.S. Bank, National Association',
+    lenderOfRecord: 'U.S. Bank, National Association (Avvance)',
+    tier: 'prime',
+    priority: 205,
+    products: [
+      {
+        // U.S. Bank Avvance — merchant-embedded point-of-sale instalment
+        // financing for home-improvement / retail. Envelope is indicative;
+        // Avvance underwrites and returns the binding offers at quote time.
+        productKey: 'us_bank_avvance_installment',
+        name: 'U.S. Bank Avvance',
+        category: 'home_improvement',
+        minAmountCents: 30_000n, // $300
+        maxAmountCents: 5_500_000n, // $55,000
+        minTermMonths: 3,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+    ],
+  },
+  {
     adapterKey: 'engine_tech',
     legalName: 'Engine.Tech, Inc.',
     lenderOfRecord: 'Engine.Tech, Inc.',
