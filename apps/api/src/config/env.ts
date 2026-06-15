@@ -103,6 +103,27 @@ const EnvSchema = z
     IDENTITY_RISK_PROVIDER: z.enum(['mock', 'emailage', 'telesign', 'ekata']).default('mock'),
     /** Object storage backend. local-fs is dev only. */
     OBJECT_STORAGE: z.enum(['local-fs', 's3']).default('local-fs'),
+    /**
+     * S3 ObjectStorage adapter (DS/ML warehouse export, ADR — infra).
+     *
+     * WAREHOUSE_S3_BUCKET is the "use S3" switch: when present, the
+     * ObjectStorageModule selects the S3 adapter over local-fs. All
+     * three are OPTIONAL by design — object storage degrades to the
+     * local-fs adapter when unset, and the warehouse export job itself
+     * no-ops when its own bucket env (WAREHOUSE_EXPORT_BUCKET, read in
+     * services/orchestration) is absent. So there is deliberately NO
+     * hardened-env boot-block for these: absence is graceful fallback,
+     * not a misconfiguration.
+     *
+     * Credentials are resolved by the default AWS credential chain (IAM
+     * role in prod, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY in dev) —
+     * never read into this schema. Region is shared with the KMS client
+     * via the existing AWS_REGION above. WAREHOUSE_S3_KMS_KEY_ID, when
+     * set, upgrades server-side encryption from the SSE-S3 (AES256)
+     * floor to SSE-KMS with the customer-managed key.
+     */
+    WAREHOUSE_S3_BUCKET: z.string().min(1).optional(),
+    WAREHOUSE_S3_KMS_KEY_ID: z.string().min(1).optional(),
     /** Bucket id for compliance documents. */
     COMPLIANCE_DOC_BUCKET: z.string().default('eazepay-compliance-docs-dev'),
     /** Root dir when OBJECT_STORAGE=local-fs. */
