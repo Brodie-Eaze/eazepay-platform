@@ -11,6 +11,7 @@ import {
 import { WarehouseExportJob, WAREHOUSE_EXPORT_BUCKET } from './decision/warehouse-export.job.js';
 import { LenderCatalogService, CATALOG_SOURCE_PORT } from './decision/catalog.service.js';
 import { BASIS_CIPHER_PORT } from './decision/engine/persistence.port.js';
+import { CREDIT_PULL_PORT, CrsCreditPullAdapter } from './decision/engine/index.js';
 import { PRISMA } from './internal/tokens.js';
 
 /**
@@ -74,6 +75,17 @@ export class OrchestrationModule {
       useExisting: LenderCatalogService,
     };
 
+    // CRS soft-pull credit port (ADR-0030). Bound to the concrete CRS
+    // adapter; OrchestrationService injects it @Optional(), and the adapter
+    // self-gates on CRS_BASE_URL / CRS_API_KEY (and the vault subject
+    // provider) so it ships dormant — a missing pull is a graceful fallback
+    // to the riskScore path, never a boot failure. Mirrors the catalog /
+    // decision-repository / basis-cipher port aliases above.
+    const creditPull: Provider = {
+      provide: CREDIT_PULL_PORT,
+      useExisting: CrsCreditPullAdapter,
+    };
+
     // Null (the default) keeps WarehouseExportJob inert — see the option doc.
     const warehouseExportBucket: Provider = {
       provide: WAREHOUSE_EXPORT_BUCKET,
@@ -92,9 +104,11 @@ export class OrchestrationModule {
         // Concrete implementations (registered so useExisting can resolve them)
         DecisionPrismaRepository,
         LenderCatalogService,
+        CrsCreditPullAdapter,
         // Port→implementation aliases
         decisionRepository,
         catalogSource,
+        creditPull,
         // DS/ML warehouse export (Wave 1) — dormant until a bucket is bound.
         WarehouseExportJob,
         // Legacy + existing services (World B — unchanged)

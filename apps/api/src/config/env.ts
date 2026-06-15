@@ -282,6 +282,18 @@ const EnvSchema = z
      */
     SWAGGER_DOCS_USER: z.string().min(1).optional(),
     SWAGGER_DOCS_PASS: z.string().min(8).optional(),
+    /**
+     * CRS Credit (StitchCredit) soft-pull credentials (ADR-0030). Base URL
+     * (e.g. `https://api.crscredit.com`) and API key for the
+     * `POST {CRS_BASE_URL}/v2/softpull` FCRA §604(a)(3)(A) pre-qualification
+     * pull. Both OPTIONAL by design: the soft-pull is an enhancement, not a
+     * dependency. When either is absent the CRS adapter self-gates and the
+     * decision engine falls back to the riskScore-derived prequal path
+     * byte-identically — so there is deliberately NO hardened-env boot-block
+     * for these (absence is graceful fallback, not a misconfiguration).
+     */
+    CRS_BASE_URL: z.string().url().optional(),
+    CRS_API_KEY: z.string().min(1).optional(),
   })
   // ────────────────────────────────────────────────────────────────────
   // Production safety rails (SEC-031, SEC-047). Composed at the schema

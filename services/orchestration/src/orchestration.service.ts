@@ -18,11 +18,15 @@ import {
   CATALOG_SOURCE_PORT,
   DECISION_REPOSITORY_PORT,
   BASIS_CIPHER_PORT,
+  CREDIT_PULL_PORT,
   type CanonicalPrequal,
+  type ConsumerTier,
   type Brand,
   type CatalogSourcePort,
   type DecisionRepositoryPort,
   type BasisCipherPort,
+  type CrsCreditPullAdapter,
+  type CrsSoftPull,
 } from './decision/engine/index.js';
 import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
 
@@ -62,6 +66,10 @@ export class OrchestrationService {
     @Optional() @Inject(NOTIFY_PORT) private readonly notify?: NotifyPort,
     @Optional() private readonly complianceDoc?: ComplianceDocService,
     @Optional() @Inject(WEBHOOK_PUBLISHER) private readonly webhooks?: WebhookPublisher,
+    // CRS soft-pull credit port (ADR-0030). @Optional() so evaluate() runs
+    // without it — when absent, unconfigured, or failing, the orchestrator
+    // falls back to the riskScore-derived prequal byte-identically.
+    @Optional() @Inject(CREDIT_PULL_PORT) private readonly creditPull?: CrsCreditPullAdapter,
   ) {}
 
   private async fireWebhook(input: {
@@ -308,12 +316,30 @@ export class OrchestrationService {
       return;
     }
 
+    // ── CRS soft-pull (FCRA §604(a)(3)(A) pre-qualification) ─────────────
+    // Attempt a real bureau pull through the @Optional() CreditPullPort. The
+    // pull is a SOFT inquiry: no score impact, NO consumer notification. The
+    // PII needed to identify the subject is resolved behind the vault seam
+    // inside the adapter — never decrypted here. attemptPull() is throw-free:
+    // a 'not_configured' (no env / no provider) or 'error' (network / non-2xx
+    // / timeout) outcome leaves `softPull` null and the engine reads the
+    // EXISTING riskScore-derived signals, byte-identical to today.
+    const softPull = await this.tryCreditPull(app.id, app.userId);
+    const creditPullPath: 'crs-softpull' | 'riskscore-fallback' =
+      softPull !== null ? 'crs-softpull' : 'riskscore-fallback';
+
     const ASSUMED_ANNUAL_INCOME_CENTS = 7_200_000; // $6k/mo × 12 — MVP placeholder
+    // mlaCovered comes ONLY from a real pull; absent a pull it is false (the
+    // 36% MLA cap must never over-block a civilian at prequal — ADR-0030).
+    const mlaCovered = softPull?.mlaCovered ?? false;
     const prequal: CanonicalPrequal = {
-      tier: this.toEngineTier(app.riskScore),
-      ficoBand: null,
-      dti: null,
-      openTradelines: null,
+      // On a real pull, derive tier from the bureau FICO; otherwise fall back
+      // to the riskScore-derived tier (unchanged behaviour).
+      tier:
+        softPull !== null ? this.toEngineTierFromPull(softPull) : this.toEngineTier(app.riskScore),
+      ficoBand: softPull?.fico ?? null,
+      dti: softPull?.dti ?? null,
+      openTradelines: softPull?.openTradelines ?? null,
       annualIncomeCents: ASSUMED_ANNUAL_INCOME_CENTS,
       amountCents: Number(app.requestedAmountCents),
       state: residentState.toUpperCase(),
@@ -322,7 +348,7 @@ export class OrchestrationService {
 
     const catalogSignal = AbortSignal.timeout(8_000);
     const products = await this.catalog.listEnabled({ signal: catalogSignal });
-    const runResult = runDecision(prequal, products, { mlaCovered: false });
+    const runResult = runDecision(prequal, products, { mlaCovered });
     const aggregated = aggregateDecision(prequal, runResult);
 
     // P0-2: Persist the §615(a) compliance record BEFORE any routing or
@@ -341,7 +367,9 @@ export class OrchestrationService {
           runResult,
           aggregated,
           merchantId: app.merchantId,
-          mlaCovered: false,
+          // Must match the mlaCovered passed to runDecision so the decision
+          // replays byte-identically (ADR-0030/0033).
+          mlaCovered,
           highsaleSnapshotId: null,
         },
         {
@@ -378,6 +406,36 @@ export class OrchestrationService {
         'persistDecision failed — wrote compliance.decision_record.failed audit row; rethrowing for BullMQ retry',
       );
       throw err;
+    }
+
+    // Record which credit-data path produced this decision for replay +
+    // governance: 'crs-softpull' (real bureau signals) vs
+    // 'riskscore-fallback' (CRS unconfigured / failed → existing path). The
+    // `after` payload is de-identified (path + MLA flag + permissible
+    // purpose only — NEVER the FICO/DTI/PII). Best-effort: a write failure
+    // here must not derail an already-persisted decision.
+    try {
+      await this.prisma.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'decision.credit_pull_path',
+          targetType: 'Application',
+          targetId: app.id,
+          after: {
+            creditPullPath,
+            provider: softPull !== null ? 'crs' : null,
+            mlaCovered,
+            permissiblePurpose: softPull?.permissiblePurpose ?? null,
+            policyVersion: POLICY_VERSION,
+          },
+        },
+      });
+    } catch (auditErr) {
+      this.logger.error(
+        { err: auditErr, applicationId: app.id, creditPullPath },
+        'failed to write decision.credit_pull_path audit row (non-fatal)',
+      );
     }
 
     // Engine knocked out the entire catalog → decline.
@@ -767,6 +825,58 @@ export class OrchestrationService {
     if (riskScore < 50) return 'C';
     if (riskScore < 75) return 'B';
     return 'A';
+  }
+
+  /**
+   * Attempt a CRS soft-pull through the @Optional() credit-pull port. ALWAYS
+   * throw-free: returns the normalised bureau signals on a real pull, or null
+   * when the port is unwired / unconfigured / failed. A null result is the
+   * trigger for the byte-identical riskScore fallback in evaluate(). The
+   * permissible purpose asserted is consumer-initiated (FCRA §604(a)(3)(A))
+   * — the consumer initiated this financing application. Soft inquiry: NO
+   * consumer notification is fired here.
+   */
+  private async tryCreditPull(applicationId: string, userId: string): Promise<CrsSoftPull | null> {
+    if (!this.creditPull) return null;
+    // ~5s hard timeout — same discipline as the lender-quote calls.
+    const signal = AbortSignal.timeout(QUOTE_TIMEOUT_MS);
+    try {
+      const attempt = await this.creditPull.attemptPull(
+        {
+          applicationId,
+          userId,
+          permissiblePurpose: 'consumer_initiated_credit_transaction',
+          // Opaque vault reference; the adapter's subject provider resolves
+          // the decrypted identifiers behind the vault audit boundary.
+          subjectRef: userId,
+        },
+        { signal },
+      );
+      return attempt.status === 'ok' ? attempt.pull : null;
+    } catch (err) {
+      // Defensive: attemptPull() is contractually throw-free, but never let
+      // an unexpected throw abort evaluate() — fall back to riskScore.
+      this.logger.error(
+        { err, applicationId },
+        'credit-pull attempt threw unexpectedly — falling back to riskScore path',
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Derive the engine tier (A–D, best→worst) from a real bureau FICO. Bands
+   * mirror the tier APR bands in ENGINE_CONFIG_V1: A ≥740, B ≥670, C ≥580,
+   * D below. A null FICO (thin file) maps to D — NOT a decline; the engine's
+   * thin-file routing still applies.
+   */
+  private toEngineTierFromPull(pull: CrsSoftPull): ConsumerTier {
+    const fico = pull.fico;
+    if (fico === null) return 'D';
+    if (fico >= 740) return 'A';
+    if (fico >= 670) return 'B';
+    if (fico >= 580) return 'C';
+    return 'D';
   }
 
   private async completeAsDeclined(
