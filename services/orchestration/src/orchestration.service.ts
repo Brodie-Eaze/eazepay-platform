@@ -36,6 +36,71 @@ import {
   type CrsSoftPull,
 } from './decision/engine/index.js';
 import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
+import { translateAdapterCodesToRegB } from './decision/engine/reason-code-translator.js';
+
+// L1 — USPS state/territory code guard.
+// A non-null but invalid state (e.g. 'US', 'XX') passes the null check but
+// causes every lender's state_not_permitted knockout to fire, producing a
+// false GEOGRAPHY adverse action (ECOA §1002.9(b)(2)). Guard both here and
+// at the guard-point below in evaluate().
+const USPS_STATE_CODES = new Set([
+  'AL',
+  'AK',
+  'AZ',
+  'AR',
+  'CA',
+  'CO',
+  'CT',
+  'DE',
+  'FL',
+  'GA',
+  'HI',
+  'ID',
+  'IL',
+  'IN',
+  'IA',
+  'KS',
+  'KY',
+  'LA',
+  'ME',
+  'MD',
+  'MA',
+  'MI',
+  'MN',
+  'MS',
+  'MO',
+  'MT',
+  'NE',
+  'NV',
+  'NH',
+  'NJ',
+  'NM',
+  'NY',
+  'NC',
+  'ND',
+  'OH',
+  'OK',
+  'OR',
+  'PA',
+  'RI',
+  'SC',
+  'SD',
+  'TN',
+  'TX',
+  'UT',
+  'VT',
+  'VA',
+  'WA',
+  'WV',
+  'WI',
+  'WY',
+  'DC',
+  'AS',
+  'GU',
+  'MP',
+  'PR',
+  'VI',
+]);
 
 const QUOTE_TIMEOUT_MS = 5_000;
 const MAX_OFFERS = 5;
@@ -180,9 +245,21 @@ export class OrchestrationService {
     }
   }
 
+  // L4 — Typed notification discriminant for AAN routing.
+  // Previously the AAN path was gated on a raw string comparison
+  // (`templateKey === 'application.declined'`). A typo in any future caller
+  // could silently suppress a statutory notice (FCRA §615(a) / Reg B) or fire
+  // one incorrectly. The explicit `firesAan: true` field makes the AAN-firing
+  // intent compiler-visible and grep-able — auditors can search for
+  // `firesAan: true` to enumerate every AAN trigger in the codebase.
   private async fireNotify(input: {
     userId: string;
     templateKey: string;
+    /** When true, this notification triggers the §615(a)/Reg B adverse-action
+     *  notice pipeline. Must only be set on genuine credit-denial paths
+     *  (completeAsDeclined / completeAsDeclinedAfterHardPull). Must NOT be set
+     *  on NO_OFFER or operational-error paths. ECOA-02 / FCRA §615(a). */
+    firesAan?: boolean;
     payload?: Record<string, unknown>;
     subjectType?: string;
     subjectId?: string;
@@ -190,11 +267,10 @@ export class OrchestrationService {
      *  the same event name is fanned out to subscribed endpoints. */
     merchantId?: string | null;
   }): Promise<void> {
-    if (
-      input.templateKey === 'application.declined' &&
-      input.subjectType === 'Application' &&
-      input.subjectId
-    ) {
+    // L4: check the explicit firesAan flag rather than the template key string.
+    // This is intentionally strict: firesAan must be explicitly true, not just
+    // truthy, to prevent accidental broadening through refactors.
+    if (input.firesAan === true && input.subjectType === 'Application' && input.subjectId) {
       await this.fireAdverseActionNotice(input.subjectId);
     }
 
@@ -282,6 +358,7 @@ export class OrchestrationService {
           await this.fireNotify({
             userId: app.userId,
             templateKey: 'application.declined',
+            firesAan: true, // L4: risk-gate decline is a credit denial — AAN required (FCRA §615(a))
             payload: { reasonCodes: assessment.reasonCodes },
             subjectType: 'Application',
             subjectId: app.id,
@@ -320,6 +397,30 @@ export class OrchestrationService {
         userId: app.userId,
         templateKey: 'application.no_offer',
         payload: { reasonCodes: ['profile_incomplete'] },
+        subjectType: 'Application',
+        subjectId: app.id,
+        merchantId: app.merchantId,
+      });
+      return;
+    }
+
+    // L1 — USPS state-code guard (ECOA §1002.9(b)(2) false-GEOGRAPHY prevention).
+    // A synthetic or malformed state such as 'US' or 'XX' passes the null check
+    // above but is not a real jurisdiction. Every lender's state_not_permitted
+    // knockout fires against it, generating a GEOGRAPHY adverse action whose
+    // stated reason is factually wrong — the real cause is an incomplete/invalid
+    // profile, not geography. Treat as NO_OFFER (no credit denial, no AAN) and
+    // require the consumer to correct their profile before resubmitting.
+    if (!USPS_STATE_CODES.has(residentState.toUpperCase())) {
+      this.logger.warn(
+        { applicationId: app.id, residentState },
+        'evaluate: non-USPS state code — treating as incomplete (not a credit denial)',
+      );
+      await this.completeAsNoOffer(app.id, app.userId, ['residentState_invalid']);
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.no_offer',
+        payload: { reasonCodes: ['residentState_invalid'] },
         subjectType: 'Application',
         subjectId: app.id,
         merchantId: app.merchantId,
@@ -459,6 +560,7 @@ export class OrchestrationService {
       await this.fireNotify({
         userId: app.userId,
         templateKey: 'application.declined',
+        firesAan: true, // L4: engine knockout is a credit denial — AAN required (FCRA §615(a))
         payload: { reasonCodes },
         subjectType: 'Application',
         subjectId: app.id,
@@ -640,7 +742,11 @@ export class OrchestrationService {
 
     const results = allResults;
 
-    const persistOutcome = await this.persistResults(app.id, app.userId, results);
+    // R3: pass mlaCovered so persistResults can filter out MAPR-exceeding offers
+    // before they are written to the DB. mlaCovered is false when no real bureau
+    // pull was performed (the 36% cap must never over-block a civilian at prequal
+    // — ADR-0030).
+    const persistOutcome = await this.persistResults(app.id, app.userId, results, { mlaCovered });
 
     // Fire notifications post-commit; failures are logged but not raised.
     if (persistOutcome.outcome === 'offers_presented') {
@@ -652,10 +758,25 @@ export class OrchestrationService {
         subjectId: app.id,
         merchantId: app.merchantId,
       });
+    } else if (persistOutcome.outcome === 'no_offer_mla') {
+      // R3 — 10 U.S.C. §987: all offers exceeded the 36% MAPR cap for this
+      // MLA-covered borrower. This is a marketplace/regulatory routing fact, NOT
+      // a creditworthiness denial — do not fire an AAN (no firesAan, no
+      // 'application.declined' template). completeAsNoOffer writes the DB record.
+      await this.completeAsNoOffer(app.id, app.userId, ['mla_mapr_cap_exceeded']);
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.no_offer',
+        payload: { reasonCodes: ['mla_mapr_cap_exceeded'] },
+        subjectType: 'Application',
+        subjectId: app.id,
+        merchantId: app.merchantId,
+      });
     } else {
       await this.fireNotify({
         userId: app.userId,
         templateKey: 'application.declined',
+        firesAan: true, // L4: all-lender waterfall decline is a credit denial — AAN required (FCRA §615(a))
         payload: { reasonCodes: persistOutcome.reasonCodes },
         subjectType: 'Application',
         subjectId: app.id,
@@ -692,7 +813,7 @@ export class OrchestrationService {
 
   private async persistResults(
     applicationId: string,
-    _userId: string,
+    userId: string,
     results: Array<{
       candidate: {
         adapter: { adapterKey: string };
@@ -704,11 +825,18 @@ export class OrchestrationService {
       latencyMs: number;
       order: number;
     }>,
+    options: { mlaCovered: boolean } = { mlaCovered: false },
   ): Promise<
     | { outcome: 'offers_presented'; offerCount: number }
     | { outcome: 'declined'; reasonCodes: string[] }
+    | { outcome: 'no_offer_mla' }
   > {
-    const approvals = results
+    // R3 — 10 U.S.C. §987 + 32 CFR 232.4(c): MAPR cap 36% (3600 bps) for MLA-covered borrowers.
+    // Filter approved quotes BEFORE persisting: offers above the cap must never
+    // be presented to a covered borrower. This is the definitive gate; the
+    // program-level Tier D pre-filter (maxBps: 3599) is structurally inert and
+    // cannot be relied upon as the sole enforcement point.
+    let approvals = results
       .filter(
         (r): r is typeof r & { result: Extract<LenderQuoteResult, { outcome: 'approved' }> } =>
           r.result.outcome === 'approved',
@@ -719,46 +847,68 @@ export class OrchestrationService {
       )
       .slice(0, MAX_OFFERS);
 
-    return this.prisma.$transaction(async (tx) => {
-      // LenderRoute rows: every evaluation outcome is recorded for audit.
-      for (const r of results) {
-        const outcome = mapOutcome(r.result.outcome);
-        const reasonCodes =
-          r.result.outcome === 'approved'
-            ? []
-            : r.result.outcome === 'declined' ||
-                r.result.outcome === 'error' ||
-                r.result.outcome === 'timeout'
-              ? r.result.reasonCodes
-              : [];
-        await tx.lenderRoute.create({
-          data: {
-            applicationId,
-            lenderId: r.candidate.lenderId,
-            lenderProductId: r.candidate.lenderProductId,
-            evaluationOrder: r.order,
-            evaluationLatencyMs: r.latencyMs,
-            outcome,
-            reasonCodes,
-          },
-        });
+    if (options.mlaCovered) {
+      // 10 U.S.C. §987 + 32 CFR 232.4(c): MAPR cap 36% (3600 bps) for MLA-covered borrowers.
+      approvals = approvals.filter((a) => a.result.quote.aprBps <= 3600);
+      if (approvals.length === 0) {
+        // All offers exceed the MLA MAPR cap. This is NOT an adverse action —
+        // it is a marketplace/regulatory routing fact (the consumer cannot be
+        // served by these products). Use completeAsNoOffer (no AAN) and signal
+        // no_offer_mla so the caller skips the AAN fireNotify path.
+        // NOTE: the caller (evaluate()) handles the DB write via completeAsNoOffer
+        // directly; we return early here so the transaction below is skipped.
+        return { outcome: 'no_offer_mla' as const };
       }
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // P2 — createMany: replace N individual lenderRoute.create() calls with a
+      // single round-trip. Reduces lock-holding time proportional to lender count
+      // (typically 3–8 adapters). skipDuplicates: false — a duplicate here is a
+      // bug (double-processing) and should surface as a constraint error, not be
+      // silently swallowed.
+      await tx.lenderRoute.createMany({
+        data: results.map((r) => ({
+          applicationId,
+          lenderId: r.candidate.lenderId,
+          lenderProductId: r.candidate.lenderProductId,
+          evaluationOrder: r.order,
+          evaluationLatencyMs: r.latencyMs,
+          outcome: mapOutcome(r.result.outcome),
+          // R2 — Reg B §1002.9(b)(2): raw adapter codes are translated to
+          // canonical Reg B codes before storage. Operational codes (timeout,
+          // circuit_open, etc.) are suppressed. The route row carries translated
+          // codes (for AAN source), not raw strings. Approved routes have no
+          // reason codes.
+          reasonCodes:
+            r.result.outcome === 'approved'
+              ? []
+              : translateAdapterCodesToRegB('reasonCodes' in r.result ? r.result.reasonCodes : []),
+        })),
+      });
 
       if (approvals.length === 0) {
-        // Aggregate decline reasons across lenders for the Adverse Action notice.
-        const aggregate = Array.from(
+        // All lenders declined / errored / timed out → adverse action.
+        // R2: aggregate Reg B codes across non-approved routes (already
+        // translated above via translateAdapterCodesToRegB; re-translate the
+        // raw codes here so the aggregate is also Reg B-clean). Limit to 4
+        // principal reasons (Reg B §1002.9(b)(2) maximum).
+        const rawAggregate = Array.from(
           new Set(
             results
               .filter((r) => r.result.outcome !== 'approved')
               .flatMap((r) => ('reasonCodes' in r.result ? r.result.reasonCodes : [])),
           ),
         );
+        const regBCodes = translateAdapterCodesToRegB(rawAggregate).slice(0, 4);
+        const declineCodes = regBCodes.length > 0 ? regBCodes : [REASON_CODES.noEligibleLender];
+
         await tx.application.update({
           where: { id: applicationId },
           data: {
             status: 'declined',
             decisionAt: new Date(),
-            declineReasonCodes: aggregate.length > 0 ? aggregate : [REASON_CODES.noEligibleLender],
+            declineReasonCodes: declineCodes,
             policyVersion: POLICY_VERSION,
           },
         });
@@ -769,34 +919,51 @@ export class OrchestrationService {
             action: 'application.declined',
             targetType: 'Application',
             targetId: applicationId,
-            after: { reasonCodes: aggregate, policyVersion: POLICY_VERSION },
+            after: { reasonCodes: declineCodes, policyVersion: POLICY_VERSION },
           },
         });
-        return {
-          outcome: 'declined' as const,
-          reasonCodes: aggregate.length > 0 ? aggregate : [REASON_CODES.noEligibleLender],
-        };
+        // R1 — FCRA §615(a): atomic AAN pending marker in the SAME transaction
+        // as the status update. Mirrors the pattern in completeAsDeclined() for
+        // the engine-knockout path. If the process crashes between this DB commit
+        // and the fireNotify() call, the pending marker survives and a recovery
+        // job can identify the missed notice — there is never a gap window where
+        // the application is declined with no AAN evidence row.
+        await tx.auditOutbox.create({
+          data: {
+            actorType: 'system',
+            actorId: null,
+            action: 'compliance.adverse_action_notice.pending',
+            targetType: 'Application',
+            targetId: applicationId,
+            after: {
+              reasonCodes: declineCodes,
+              userId,
+              retentionMonths: 25,
+              policyVersion: POLICY_VERSION,
+            },
+          },
+        });
+        return { outcome: 'declined' as const, reasonCodes: declineCodes };
       }
 
-      // Persist offers, ranked by lowest total repayable to the consumer.
-      let rank = 1;
-      for (const a of approvals) {
-        await tx.offer.create({
-          data: {
-            applicationId,
-            lenderProductId: a.candidate.lenderProductId,
-            lenderOfRecord: a.result.quote.lenderOfRecord,
-            amountCents: a.result.quote.amountCents,
-            termMonths: a.result.quote.termMonths,
-            aprBps: a.result.quote.aprBps,
-            comparisonRateBps: a.result.quote.comparisonRateBps,
-            feesCents: a.result.quote.feesCents,
-            totalRepayableCents: a.result.quote.totalRepayableCents,
-            rank: rank++,
-            expiresAt: a.result.quote.expiresAt,
-          },
-        });
-      }
+      // P2 — createMany: replace N individual offer.create() calls with a single
+      // round-trip. Rank is the 1-based position in the consumer-visible list
+      // (lowest totalRepayableCents = rank 1).
+      await tx.offer.createMany({
+        data: approvals.map((a, idx) => ({
+          applicationId,
+          lenderProductId: a.candidate.lenderProductId,
+          lenderOfRecord: a.result.quote.lenderOfRecord,
+          amountCents: a.result.quote.amountCents,
+          termMonths: a.result.quote.termMonths,
+          aprBps: a.result.quote.aprBps,
+          comparisonRateBps: a.result.quote.comparisonRateBps,
+          feesCents: a.result.quote.feesCents,
+          totalRepayableCents: a.result.quote.totalRepayableCents,
+          rank: idx + 1,
+          expiresAt: a.result.quote.expiresAt,
+        })),
+      });
       await tx.application.update({
         where: { id: applicationId },
         data: {
@@ -1177,6 +1344,7 @@ export class OrchestrationService {
       await this.fireNotify({
         userId: app.userId,
         templateKey: 'application.declined',
+        firesAan: true, // L4: hard-pull decline is a credit denial — AAN required (FCRA §615(a))
         payload: { reasonCodes, stage: 'hard_pull' },
         subjectType: 'Application',
         subjectId: applicationId,
