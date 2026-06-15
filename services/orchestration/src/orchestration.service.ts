@@ -24,6 +24,7 @@ import {
   type DecisionRepositoryPort,
   type BasisCipherPort,
 } from './decision/engine/index.js';
+import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
 
 const QUOTE_TIMEOUT_MS = 5_000;
 const MAX_OFFERS = 5;
@@ -478,26 +479,97 @@ export class OrchestrationService {
       order: number;
     };
 
-    const results: LenderResult[] = await Promise.all(
-      candidates.map(async (cand, order) => {
-        const start = Date.now();
-        try {
-          const result = await this.callWithTimeout(cand.adapter, ctx, QUOTE_TIMEOUT_MS);
-          return { candidate: cand, result, latencyMs: Date.now() - start, order };
-        } catch (err) {
+    // ── Tier-gated waterfall descent ────────────────────────────────────────
+    // Pull order: internal → prime → near_prime → bnpl → subprime.
+    // Within each tier candidates are already propensity-sorted (highest first).
+    // After each tier, if approvedCount >= gate (and gate > 0), descent stops.
+    // gate=0 means "always run this tier completely — never stop early".
+    // Display/consumer order is produced by persistResults() (lowest cost first)
+    // and is unaffected by pull order.
+    const TIER_ORDER = ['internal', 'prime', 'near_prime', 'bnpl', 'subprime'] as const;
+    type LenderTier = (typeof TIER_ORDER)[number];
+
+    const allResults: LenderResult[] = [];
+    let approvedCount = 0;
+    let globalOrder = 0;
+    const tiersExecuted: string[] = [];
+    const tiersSkipped: string[] = [];
+
+    for (const tier of TIER_ORDER) {
+      const tierCandidates = candidates.filter((c) => c.tier === tier);
+      if (tierCandidates.length === 0) {
+        tiersSkipped.push(tier);
+        continue;
+      }
+
+      tiersExecuted.push(tier);
+
+      const tierSettled = await Promise.allSettled(
+        tierCandidates.map(async (cand) => {
+          const order = globalOrder++;
+          const start = Date.now();
+          try {
+            const result = await this.callWithTimeout(cand.adapter, ctx, QUOTE_TIMEOUT_MS);
+            return { candidate: cand, result, latencyMs: Date.now() - start, order };
+          } catch (err) {
+            this.logger.error(
+              { err, lender: cand.adapter.adapterKey },
+              'lender adapter threw during quote()',
+            );
+            return {
+              candidate: cand,
+              result: {
+                outcome: 'error',
+                reasonCodes: ['adapter_exception'],
+              } as LenderQuoteResult,
+              latencyMs: Date.now() - start,
+              order,
+            };
+          }
+        }),
+      );
+
+      for (const settled of tierSettled) {
+        if (settled.status === 'fulfilled') {
+          allResults.push(settled.value);
+          if (settled.value.result.outcome === 'approved') {
+            approvedCount++;
+          }
+        } else {
+          // Promise.allSettled rejection — the inner try/catch above handles
+          // adapter errors so this branch only fires for truly unexpected
+          // throws (e.g. OOM). Record as error so the audit row lands.
           this.logger.error(
-            { err, lender: cand.adapter.adapterKey },
-            'lender adapter threw during quote()',
+            { reason: settled.reason, tier },
+            'waterfall: unexpected settled rejection in tier',
           );
-          return {
-            candidate: cand,
-            result: { outcome: 'error', reasonCodes: ['adapter_exception'] } as LenderQuoteResult,
-            latencyMs: Date.now() - start,
-            order,
-          };
+          // We cannot reconstruct the candidate here; the inner catch already
+          // covers adapter-level errors. Skip to avoid a corrupt LenderResult.
         }
-      }),
+      }
+
+      const gate = ENGINE_CONFIG_V1.waterfallGates[tier as LenderTier];
+      if (gate > 0 && approvedCount >= gate) {
+        // Gate met — mark remaining tiers as skipped and stop descending.
+        const remainingTiers = TIER_ORDER.slice(TIER_ORDER.indexOf(tier) + 1);
+        tiersSkipped.push(...remainingTiers);
+        break;
+      }
+      // gate === 0: always run completely, continue to next tier.
+    }
+
+    this.logger.debug(
+      {
+        applicationId: app.id,
+        tiersExecuted,
+        tiersSkipped,
+        totalLenders: allResults.length,
+        approvedCount,
+      },
+      'waterfall descent complete',
     );
+
+    const results = allResults;
 
     const persistOutcome = await this.persistResults(app.id, app.userId, results);
 

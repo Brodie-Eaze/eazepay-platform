@@ -75,6 +75,19 @@ export interface EngineConfig {
   mlaMaprCapBps: number;
   tiers: Record<ConsumerTier, TierConfig>;
   weights: ScorerWeights;
+  /**
+   * Minimum approved-offer count that stops descent at each tier.
+   * The waterfall runs tiers in order: internal → prime → near_prime → bnpl → subprime.
+   * After each tier completes, if approvedCount >= gate (and gate > 0), descent stops.
+   * A gate of 0 means "always run this tier completely — never stop early".
+   */
+  waterfallGates: {
+    internal: number;
+    prime: number;
+    near_prime: number;
+    bnpl: number;
+    subprime: number;
+  };
 }
 
 function deepFreeze<T>(o: T): T {
@@ -116,6 +129,13 @@ export const ENGINE_CONFIG_V1: EngineConfig = deepFreeze({
     pointsPerOpenTradeline: 100,
     maxTradelineCredit: 1000,
     penaltyPerPctAmountOver: 200,
+  },
+  waterfallGates: {
+    internal: 1, // 1 internal/white-label offer stops descent
+    prime: 2, // stop after 2 prime offers secured
+    near_prime: 1, // 1 near-prime offer is enough
+    bnpl: 1,
+    subprime: 0, // gate=0: always run subprime completely if reached
   },
 });
 

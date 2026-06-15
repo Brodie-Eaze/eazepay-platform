@@ -1,4 +1,17 @@
 /**
+ * CRS Credit (StitchCredit) soft-pull port — NOT YET WIRED.
+ *
+ * When wired, this port will:
+ *   POST https://api.crscredit.com/v2/softpull
+ *   Returns: { fico: number, vantage: number, dti: number, openTradelines: number, mlaCovered: boolean }
+ *   Used in: orchestration.service.ts evaluate() before engine evaluation
+ *   FCRA permissible purpose: pre-qualification (no consumer notification required)
+ *
+ * Until wired, the orchestrator reads FICO/DTI from the application's existing
+ * riskScore field (already on the Application model).
+ */
+
+/**
  * CreditPullPort — the seam between the decision engine and a credit-data
  * provider (ADR-0030: HighSale primary, CRS alternate). Mirrors the
  * LenderAdapter port shape (a keyed provider + an abortable async call).
