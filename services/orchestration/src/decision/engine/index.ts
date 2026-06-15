@@ -25,3 +25,4 @@ export * from './routing-plan.js';
 export * from './disparate-impact.js';
 export * from './fairness-gate.js';
 export * from './model-registry.js';
+export * from './propensity-scorer.js';

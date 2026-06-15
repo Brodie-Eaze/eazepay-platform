@@ -2,6 +2,7 @@ import {
   HEURISTIC_PER_LENDER_PROPENSITY,
   HEURISTIC_PROPENSITY_VERSION,
   type PerLenderPropensity,
+  type PropensityFeatures,
 } from './lender-propensity.port.js';
 import type { DisparateImpactResult } from './disparate-impact.js';
 
@@ -161,3 +162,136 @@ export class PropensityModelRegistry {
  * `engine/`.
  */
 export const propensityModelRegistry = new PropensityModelRegistry();
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PER-LENDER TRAINED-MODEL REGISTRY (the lenderId axis)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// `PropensityModelRegistry` above keys by `version` and answers "which ONE
+// scoring impl is ACTIVE across all lenders" (the env-flip activation axis).
+// This second, COMPLEMENTARY registry keys by `lenderId` and answers a
+// different question: "is there a TRAINED model for THIS lender, or do we fall
+// back to the linear scorer?" The two axes are independent — the version axis
+// chooses the global scoring mechanism; this lender axis lets a per-lender
+// trained model supplant the linear path for the lenders that have one, while
+// every lender without one stays on the byte-identical linear fallback.
+//
+// THE BYTE-IDENTICAL INVARIANT (ADR-0028) is the whole point of this seam: an
+// empty registry MUST leave every decision identical to today's linear scorer,
+// so a v1 decision replays exactly. The fallback path is literally a call to
+// `scorePropensity(...).propensityScore` with NO transformation — see
+// `ModelBackedPropensityScorer` (propensity-scorer.ts). Registering a model for
+// lender A cannot perturb lender B's score, because B never enters the model
+// branch.
+
+/**
+ * The version id recorded on a decision when NO trained model was used and the
+ * linear scorer produced the score. Persisted into the decision event so an
+ * examiner can see at a glance that a row replays via the linear path
+ * (scorer.ts), not a trained artefact. Distinct from
+ * `HEURISTIC_PROPENSITY_VERSION` (which names the port's default impl) — this
+ * names the FALLBACK DISPOSITION recorded per lender.
+ */
+export const LINEAR_FALLBACK_MODEL_VERSION = 'linear-fallback';
+
+/**
+ * A per-lender TRAINED model: a PURE function from the allow-listed feature bag
+ * to a propensity score 0..100, pinned to an immutable `modelVersion`.
+ *
+ * `score` is the loaded artefact's scoring function. The trained weights live
+ * INSIDE the closure the caller registers (loaded from the model store at
+ * wire-time) — they are NEVER hardcoded in engine code. The registry only holds
+ * the function; it does not know or care how the weights were produced.
+ *
+ * Contract (mirrors `PerLenderPropensity`, lender-propensity.port.ts):
+ *   - PURE + DETERMINISTIC — no clock, network, or randomness. Identical
+ *     `features` → identical score, so a decision replays byte-identically.
+ *   - Reads ONLY `PropensityFeatures` (the allow-listed bag). The prohibited-
+ *     basis demographic block is structurally absent from that type, so a
+ *     trained model literally cannot consume a protected class (ECOA / Reg B,
+ *     12 CFR 1002.6).
+ *   - SHOULD return an integer 0..100; the registry clamps defensively anyway
+ *     (an out-of-range artefact must never corrupt the wire score).
+ */
+export interface LenderModel {
+  /** The lender this trained model scores for. */
+  readonly lenderId: string;
+  /** Immutable, content-addressed artefact id — pins the weights for replay. */
+  readonly modelVersion: string;
+  /** Pure scoring fn: allow-listed features → propensity 0..100. */
+  score(features: PropensityFeatures): number;
+}
+
+/**
+ * The per-lender trained-model registry. In-memory, mirroring the in-memory
+ * persistence doubles (persistence.in-memory.ts) and the version registry
+ * above: a `Map<lenderId, LenderModel>`, populated at wire-time, queried on the
+ * hot path.
+ *
+ * It is deliberately MINIMAL and FAIL-LOUD on programmer error (duplicate
+ * registration), but FAIL-SAFE on the absence path: an unregistered lender is
+ * NOT an error — it is the normal byte-identical linear fallback. That
+ * asymmetry is intentional. A duplicate `lenderId` registration would silently
+ * shadow a pinned model and break replay, so it throws; a MISSING model is the
+ * expected steady state for every lender that has not yet trained one.
+ */
+export class LenderModelRegistry {
+  private readonly models = new Map<string, LenderModel>();
+
+  /**
+   * Register a trained model for a lender. Throws on a duplicate `lenderId`
+   * (a lender has at most one active trained model; replacing it is an explicit
+   * `unregister` + `register`, never a silent overwrite — overwriting would
+   * change which artefact a replay resolves to).
+   */
+  register(model: LenderModel): void {
+    if (this.models.has(model.lenderId)) {
+      throw new Error(
+        `lender_model_duplicate: a model is already registered for lender '${model.lenderId}'; ` +
+          `unregister it before registering '${model.modelVersion}' (a lender has one pinned model)`,
+      );
+    }
+    this.models.set(model.lenderId, model);
+  }
+
+  /** Remove a lender's model (e.g. rollback to the linear fallback). */
+  unregister(lenderId: string): void {
+    this.models.delete(lenderId);
+  }
+
+  /** True iff a trained model is registered for `lenderId`. */
+  has(lenderId: string): boolean {
+    return this.models.has(lenderId);
+  }
+
+  /**
+   * The trained model for `lenderId`, or `undefined` when none is registered.
+   * `undefined` is NOT an error — it is the signal to use the linear fallback.
+   */
+  getModel(lenderId: string): LenderModel | undefined {
+    return this.models.get(lenderId);
+  }
+
+  /**
+   * The model version that WILL be recorded for a decision on `lenderId`:
+   * the registered model's `modelVersion`, or `LINEAR_FALLBACK_MODEL_VERSION`
+   * when none is registered. The decision event records this so replay knows
+   * which path produced the score (governance §5 reproducibility).
+   */
+  getModelVersion(lenderId: string): string {
+    return this.models.get(lenderId)?.modelVersion ?? LINEAR_FALLBACK_MODEL_VERSION;
+  }
+
+  /** Lenders with a registered trained model, sorted — operator inventory. */
+  registeredLenders(): string[] {
+    return [...this.models.keys()].sort();
+  }
+}
+
+/**
+ * Process-wide per-lender trained-model registry singleton. Empty by default,
+ * so an unconfigured deploy serves the byte-identical linear scorer for EVERY
+ * lender. Models are added at wire-time (never hardcoded here). Module
+ * singleton for the same standalone-pure reason as `propensityModelRegistry`.
+ */
+export const lenderModelRegistry = new LenderModelRegistry();
