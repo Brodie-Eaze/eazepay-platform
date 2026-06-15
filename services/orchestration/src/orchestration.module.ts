@@ -4,6 +4,7 @@ import type { PrismaClient } from '@prisma/client';
 import { OrchestrationService } from './orchestration.service.js';
 import { DecisionService } from './decision/decision.service.js';
 import { DecideController } from './decide.controller.js';
+import { BookingController } from './booking.controller.js';
 import {
   DecisionPrismaRepository,
   DECISION_REPOSITORY_PORT,
@@ -95,7 +96,7 @@ export class OrchestrationModule {
     return {
       module: OrchestrationModule,
       global: true,
-      controllers: [DecideController],
+      controllers: [DecideController, BookingController],
       providers: [
         // Infrastructure bindings
         prisma,

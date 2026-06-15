@@ -3,7 +3,14 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { PrismaClient } from '@prisma/client';
 import { type Prisma } from '@prisma/client';
 import type { LenderRegistry } from '@eazepay/service-lender';
-import type { LenderEvaluationContext, LenderQuoteResult } from '@eazepay/service-lender';
+import type {
+  LenderAdapter,
+  LenderBookingContext,
+  LenderBookingResult,
+  LenderEvaluationContext,
+  LenderQuoteResult,
+} from '@eazepay/service-lender';
+import { resolveBook } from '@eazepay/service-lender';
 import { NOTIFY_PORT, type NotifyPort } from '@eazepay/service-notification';
 import type { RiskService } from '@eazepay/service-risk';
 import type { ComplianceDocService } from '@eazepay/service-compliance-doc';
@@ -32,6 +39,10 @@ import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
 
 const QUOTE_TIMEOUT_MS = 5_000;
 const MAX_OFFERS = 5;
+// Hard timeout for the booking call — same discipline as quotes. A hard pull +
+// book round-trip is heavier than a soft quote, so it gets a wider ceiling, but
+// it is still bounded so a hung lender cannot wedge an application in 'booking'.
+const BOOK_TIMEOUT_MS = 15_000;
 
 /**
  * Orchestrator: turns a `submitted` Application into either offers
@@ -957,7 +968,496 @@ export class OrchestrationService {
       });
     });
   }
+
+  // ───────────────────────────────────────────────────────────────────────
+  // Offer selection → hard pull → booking loop (ADR-0034).
+  // ───────────────────────────────────────────────────────────────────────
+  /**
+   * Books the offer a consumer affirmatively selected: fires a HARD credit
+   * pull with the chosen lender (only after explicit per-lender authorization),
+   * the lender books the loan, and the application transitions
+   * offers_presented → funded.
+   *
+   * Disciplines (mirrors evaluate()):
+   *  • TOCTOU guard (P0-4): the offers_presented → booking transition uses
+   *    `where: { id, status: 'offers_presented' }`. A second concurrent call
+   *    (double-submit) sees no matching row, gets P2025, and exits gracefully
+   *    — it can NEVER double-book.
+   *  • The selected offer must belong to this application and not be expired;
+   *    otherwise restore offers_presented and return a clean error (no pull).
+   *  • consumerAuthorization MUST be true — the hard pull never fires without
+   *    explicit per-lender authorization. consumerAuthorizationAt is recorded.
+   *  • Atomic booking (P0-5): the OfferSelection booked-status write + the
+   *    application → funded write happen in ONE $transaction — no gap window.
+   *  • A `declined_on_hard_pull` IS an adverse action → routes through the real
+   *    AAN path (completeAsDeclined + 'application.declined') with Reg B codes.
+   *  • An `error` / `timeout` / `not_supported` is NOT an adverse action →
+   *    record the failure, restore offers_presented, NO AAN.
+   *  • The consumer's CHOICE is honoured — the booking uses the selected offer's
+   *    terms; EazePay economics never override it (UDAAP).
+   */
+  async bookSelectedOffer(input: {
+    applicationId: string;
+    offerId: string;
+    consumerAuthorization: boolean;
+  }): Promise<BookingOutcome> {
+    const { applicationId, offerId } = input;
+
+    // ── Explicit hard-pull authorization gate (FCRA) ────────────────────────
+    // Reject BEFORE any status mutation or pull. A hard inquiry without
+    // explicit per-lender consumer authorization is impermissible.
+    if (input.consumerAuthorization !== true) {
+      this.logger.warn(
+        { applicationId, offerId },
+        'bookSelectedOffer: missing consumer hard-pull authorization — rejecting without pulling',
+      );
+      return { outcome: 'authorization_required' };
+    }
+
+    // ── Load + validate the application and the selected offer ──────────────
+    const app = await this.prisma.application.findUnique({
+      where: { id: applicationId },
+      include: { offers: { where: { id: offerId } } },
+    });
+    if (!app) {
+      this.logger.warn({ applicationId }, 'bookSelectedOffer: no application');
+      return { outcome: 'not_found' };
+    }
+    if (app.status !== 'offers_presented') {
+      this.logger.warn(
+        { applicationId, status: app.status },
+        "bookSelectedOffer: application not in 'offers_presented'; skipping",
+      );
+      return { outcome: 'invalid_state', status: app.status };
+    }
+
+    // The selected offer must belong to THIS application and be live (not
+    // expired, not withdrawn/superseded). If not, this is a clean
+    // client/integration error — no pull, status untouched (still
+    // offers_presented).
+    const offer = app.offers[0] ?? null;
+    if (offer === null) {
+      this.logger.warn(
+        { applicationId, offerId },
+        'bookSelectedOffer: offer does not belong to this application',
+      );
+      return { outcome: 'offer_invalid', reason: 'offer_not_found' };
+    }
+    if (offer.status !== 'presented') {
+      this.logger.warn(
+        { applicationId, offerId, offerStatus: offer.status },
+        'bookSelectedOffer: offer not in a selectable state',
+      );
+      return { outcome: 'offer_invalid', reason: 'offer_not_selectable' };
+    }
+    if (offer.expiresAt.getTime() <= Date.now()) {
+      this.logger.warn({ applicationId, offerId }, 'bookSelectedOffer: selected offer expired');
+      return { outcome: 'offer_invalid', reason: 'offer_expired' };
+    }
+
+    // ── TOCTOU-safe transition offers_presented → booking (P0-4) ────────────
+    // A double-submit racing here matches at most once; the loser gets P2025
+    // and we exit idempotently. This is the gate that makes double-booking
+    // structurally impossible.
+    try {
+      await this.prisma.application.update({
+        where: { id: applicationId, status: 'offers_presented' },
+        data: { status: 'booking' },
+      });
+    } catch (err) {
+      if (isPrismaNotFound(err)) {
+        this.logger.warn(
+          { applicationId, offerId },
+          'bookSelectedOffer: lost status race to booking; skipping (already in flight)',
+        );
+        return { outcome: 'in_flight' };
+      }
+      throw err;
+    }
+
+    const authorizationAt = new Date();
+
+    // Resolve the chosen lender's adapter from the registry. The offer carries
+    // the lenderProductId; map it back to the registry candidate for THIS
+    // application's category/state so we call the right adapter.
+    const residentState = await this.residentStateFor(app.userId);
+    const candidates = await this.registry.listEnabled(app.category, residentState);
+    const candidate = candidates.find((c) => c.lenderProductId === offer.lenderProductId) ?? null;
+
+    if (candidate === null) {
+      // The lender that produced this offer is no longer routable (disabled,
+      // de-listed). A system/config fact, NOT an adverse action — restore
+      // offers_presented so the consumer can pick another offer.
+      this.logger.error(
+        { applicationId, offerId, lenderProductId: offer.lenderProductId },
+        'bookSelectedOffer: selected offer’s lender not resolvable — restoring offers_presented',
+      );
+      await this.recordBookingFailureAndRestore(
+        applicationId,
+        offerId,
+        app.merchantId,
+        authorizationAt,
+        'lender_not_resolvable',
+      );
+      return { outcome: 'error', retryable: true, reason: 'lender_not_resolvable' };
+    }
+
+    const bookingCtx: LenderBookingContext = {
+      applicationId,
+      userId: app.userId,
+      offerId,
+      category: app.category,
+      residentState,
+      amountCents: offer.amountCents,
+      termMonths: offer.termMonths,
+      aprBps: offer.aprBps,
+      lenderOfRecord: offer.lenderOfRecord,
+      // Opaque vault reference — the adapter's PII provider resolves the
+      // decrypted applicant for the hard pull behind the vault boundary.
+      subjectRef: app.userId,
+      consumerAuthorizationAt: authorizationAt,
+    };
+
+    let result: LenderBookingResult;
+    try {
+      result = await this.bookWithTimeout(candidate.adapter, bookingCtx, BOOK_TIMEOUT_MS);
+    } catch (err) {
+      // Defensive: resolveBook() should be throw-free, but never let an
+      // unexpected throw wedge the application in 'booking'.
+      this.logger.error(
+        { err, applicationId, offerId, lender: candidate.adapter.adapterKey },
+        'bookSelectedOffer: adapter book() threw — restoring offers_presented',
+      );
+      await this.recordBookingFailureAndRestore(
+        applicationId,
+        offerId,
+        app.merchantId,
+        authorizationAt,
+        'adapter_exception',
+      );
+      return { outcome: 'error', retryable: true, reason: 'adapter_exception' };
+    }
+
+    // ── Map the booking result ──────────────────────────────────────────────
+    if (result.outcome === 'booked') {
+      await this.completeAsFunded(
+        applicationId,
+        app.userId,
+        offerId,
+        app.merchantId,
+        authorizationAt,
+        result.lenderReference,
+      );
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.funded',
+        payload: { offerId, lenderReference: result.lenderReference },
+        subjectType: 'Application',
+        subjectId: applicationId,
+        merchantId: app.merchantId,
+      });
+      return { outcome: 'booked', lenderReference: result.lenderReference };
+    }
+
+    if (result.outcome === 'declined_on_hard_pull') {
+      // A HARD-pull credit denial IS an adverse action (Reg B). Route through
+      // the SAME atomic AAN path the decision-engine declines use — real AAN,
+      // Reg B reason codes. Do NOT conflate with NO_OFFER. Record the booking
+      // failure on the OfferSelection in the SAME transaction.
+      const reasonCodes =
+        result.reasonCodes.length > 0 ? result.reasonCodes : [REASON_CODES.noEligibleLender];
+      await this.completeAsDeclinedAfterHardPull(
+        applicationId,
+        app.userId,
+        offerId,
+        app.merchantId,
+        authorizationAt,
+        reasonCodes,
+      );
+      await this.fireNotify({
+        userId: app.userId,
+        templateKey: 'application.declined',
+        payload: { reasonCodes, stage: 'hard_pull' },
+        subjectType: 'Application',
+        subjectId: applicationId,
+        merchantId: app.merchantId,
+      });
+      return { outcome: 'declined_on_hard_pull', reasonCodes };
+    }
+
+    // error / timeout / not_supported → NOT an adverse action. Record the
+    // failure and restore offers_presented so the consumer can pick another
+    // offer. No AAN (a system error / unsupported lender is not a credit
+    // denial).
+    const failureClass =
+      result.outcome === 'not_supported'
+        ? 'not_supported'
+        : (result.reasonCodes[0] ?? 'adapter_exception');
+    this.logger.warn(
+      { applicationId, offerId, lender: candidate.adapter.adapterKey, outcome: result.outcome },
+      'bookSelectedOffer: non-booking, non-decline outcome — restoring offers_presented (no AAN)',
+    );
+    await this.recordBookingFailureAndRestore(
+      applicationId,
+      offerId,
+      app.merchantId,
+      authorizationAt,
+      failureClass,
+    );
+    return {
+      outcome: 'error',
+      retryable: result.outcome !== 'not_supported',
+      reason: failureClass,
+    };
+  }
+
+  /** Resolve the consumer's resident state for registry routing. */
+  private async residentStateFor(userId: string): Promise<string | null> {
+    const profile = await this.prisma.consumerProfile.findUnique({
+      where: { userId },
+      select: { residentState: true },
+    });
+    return profile?.residentState ?? null;
+  }
+
+  /** Book with the same hard-timeout discipline as quotes. resolveBook() honours
+   *  the optional adapter.book() contract → 'not_supported' when unimplemented. */
+  private async bookWithTimeout(
+    adapter: LenderAdapter,
+    ctx: LenderBookingContext,
+    timeoutMs: number,
+  ): Promise<LenderBookingResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const result = await Promise.race([
+        resolveBook(adapter, ctx, { signal: controller.signal }),
+        new Promise<LenderBookingResult>((resolve) => {
+          controller.signal.addEventListener('abort', () =>
+            resolve({ outcome: 'error', reasonCodes: ['adapter_timeout'] }),
+          );
+        }),
+      ]);
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * ATOMIC booking success (P0-5). The OfferSelection booked-status write, the
+   * Offer accepted-status write, and the Application → funded write all happen
+   * in ONE $transaction so there is never a gap window where the application is
+   * funded but the booking record is missing (or vice versa).
+   */
+  private async completeAsFunded(
+    applicationId: string,
+    userId: string,
+    offerId: string,
+    merchantId: string | null,
+    authorizationAt: Date,
+    lenderReference: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // Upsert keeps a prior restored-error selection row reusable; on the
+      // happy path it inserts.
+      await tx.offerSelection.upsert({
+        where: { applicationId },
+        create: {
+          applicationId,
+          offerId,
+          merchantId,
+          selectedAt: authorizationAt,
+          consumerAuthorizationAt: authorizationAt,
+          hardPullStatus: 'passed',
+          bookingStatus: 'booked',
+          lenderReference,
+          failureReason: null,
+        },
+        update: {
+          offerId,
+          merchantId,
+          consumerAuthorizationAt: authorizationAt,
+          hardPullStatus: 'passed',
+          bookingStatus: 'booked',
+          lenderReference,
+          failureReason: null,
+        },
+      });
+      await tx.offer.update({
+        where: { id: offerId },
+        data: { status: 'accepted' },
+      });
+      await tx.application.update({
+        where: { id: applicationId },
+        data: {
+          status: 'funded',
+          decisionAt: new Date(),
+          policyVersion: POLICY_VERSION,
+        },
+      });
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'application.funded',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: { offerId, lenderReference, userId, policyVersion: POLICY_VERSION },
+        },
+      });
+    });
+  }
+
+  /**
+   * ATOMIC hard-pull decline (P0-5). A hard-pull credit denial is an adverse
+   * action: the OfferSelection failure-status write, the Application → declined
+   * write, the audit row, AND the same-txn AAN-pending marker all land in one
+   * $transaction — mirroring completeAsDeclined() so the §615(a)/Reg B notice
+   * evidence can never be missing for a hard-pull denial.
+   */
+  private async completeAsDeclinedAfterHardPull(
+    applicationId: string,
+    userId: string,
+    offerId: string,
+    merchantId: string | null,
+    authorizationAt: Date,
+    reasonCodes: string[],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.offerSelection.upsert({
+        where: { applicationId },
+        create: {
+          applicationId,
+          offerId,
+          merchantId,
+          selectedAt: authorizationAt,
+          consumerAuthorizationAt: authorizationAt,
+          hardPullStatus: 'failed',
+          bookingStatus: 'failed',
+          lenderReference: null,
+          failureReason: 'declined_on_hard_pull',
+        },
+        update: {
+          offerId,
+          merchantId,
+          consumerAuthorizationAt: authorizationAt,
+          hardPullStatus: 'failed',
+          bookingStatus: 'failed',
+          lenderReference: null,
+          failureReason: 'declined_on_hard_pull',
+        },
+      });
+      await tx.application.update({
+        where: { id: applicationId },
+        data: {
+          status: 'declined',
+          decisionAt: new Date(),
+          declineReasonCodes: reasonCodes,
+          policyVersion: POLICY_VERSION,
+        },
+      });
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'application.declined',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: { reasonCodes, stage: 'hard_pull', policyVersion: POLICY_VERSION },
+        },
+      });
+      // Atomic AAN-pending marker — queryable even through log rollover. The
+      // AAN generator (fired by fireNotify→fireAdverseActionNotice) updates it.
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'compliance.adverse_action_notice.pending',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: {
+            reasonCodes,
+            userId,
+            stage: 'hard_pull',
+            retentionMonths: 25,
+            policyVersion: POLICY_VERSION,
+          },
+        },
+      });
+    });
+  }
+
+  /**
+   * ATOMIC error restore. A booking error/timeout/unsupported is NOT an adverse
+   * action: record the failure on the OfferSelection and restore the
+   * application to offers_presented in ONE $transaction, so the consumer can
+   * pick a different offer. NO AAN — a system error is not a credit denial.
+   *
+   * The restore update is itself TOCTOU-guarded on status='booking' so it only
+   * un-winds an application THIS call moved into booking.
+   */
+  private async recordBookingFailureAndRestore(
+    applicationId: string,
+    offerId: string,
+    merchantId: string | null,
+    authorizationAt: Date,
+    failureClass: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.offerSelection.upsert({
+        where: { applicationId },
+        create: {
+          applicationId,
+          offerId,
+          merchantId,
+          selectedAt: authorizationAt,
+          consumerAuthorizationAt: authorizationAt,
+          hardPullStatus: 'pending',
+          bookingStatus: 'failed',
+          lenderReference: null,
+          failureReason: failureClass,
+        },
+        update: {
+          offerId,
+          merchantId,
+          consumerAuthorizationAt: authorizationAt,
+          bookingStatus: 'failed',
+          lenderReference: null,
+          failureReason: failureClass,
+        },
+      });
+      await tx.application.update({
+        where: { id: applicationId, status: 'booking' },
+        data: { status: 'offers_presented' },
+      });
+      await tx.auditOutbox.create({
+        data: {
+          actorType: 'system',
+          actorId: null,
+          action: 'application.booking_failed',
+          targetType: 'Application',
+          targetId: applicationId,
+          after: { offerId, failureReason: failureClass, policyVersion: POLICY_VERSION },
+        },
+      });
+    });
+  }
 }
+
+/**
+ * Outcome of bookSelectedOffer(). De-identified — carries ids + reason codes,
+ * never PII.
+ */
+export type BookingOutcome =
+  | { outcome: 'booked'; lenderReference: string }
+  | { outcome: 'declined_on_hard_pull'; reasonCodes: string[] }
+  | { outcome: 'error'; retryable: boolean; reason: string }
+  | { outcome: 'offer_invalid'; reason: string }
+  | { outcome: 'authorization_required' }
+  | { outcome: 'invalid_state'; status: string }
+  | { outcome: 'in_flight' }
+  | { outcome: 'not_found' };
 
 // P0-4 helper: detect Prisma P2025 "record not found" without importing the
 // heavyweight PrismaClientKnownRequestError class (which would change the

@@ -85,6 +85,14 @@ enum ApplicationStatus {
   submitted
   underwriting
   offers_presented
+  // Offer-selection → hard-pull → booking loop (ADR-0034). `booking` is the
+  // in-flight state held for the duration of the hard pull + lender book()
+  // call; `funded` is the terminal success state after the lender books the
+  // loan. The TOCTOU guard transitions offers_presented → booking so a
+  // double-submit cannot double-book; an error/timeout restores
+  // offers_presented; a hard-pull decline routes to the declined AAN path.
+  booking
+  funded
   accepted
   contracted
   funding
@@ -92,6 +100,27 @@ enum ApplicationStatus {
   declined
   cancelled
   expired
+}
+
+/// Hard-pull status for an OfferSelection (ADR-0034). The hard inquiry fires
+/// ONLY after explicit per-lender consumer authorization. `pending` until the
+/// lender's book() returns; `passed` when the lender books; `failed` on a
+/// hard-pull credit decline (→ adverse action) OR a system error (→ no AAN,
+/// retry a different offer). The distinction is carried by bookingStatus +
+/// failureReason, not by hardPullStatus alone.
+enum HardPullStatus {
+  pending
+  passed
+  failed
+}
+
+/// Booking status for an OfferSelection (ADR-0034). `pending` until book()
+/// resolves; `booked` on a confirmed loan booking (carries lenderReference);
+/// `failed` on decline / error / timeout / unsupported.
+enum BookingStatus {
+  pending
+  booked
+  failed
 }
 
 enum OfferStatus {
@@ -455,11 +484,11 @@ model ConsumerProfile {
   piiSchemaVersion  Int    @default(1) @map("pii_schema_version")
 
   // Compliance lifecycle (queryable, not PII)
-  kycStatus          KycStatus @default(not_started) @map("kyc_status")
-  kycProviderRef     String?   @map("kyc_provider_ref")
-  kycLastCheckedAt   DateTime? @map("kyc_last_checked_at") @db.Timestamptz(6)
-  kycCompletedAt     DateTime? @map("kyc_completed_at") @db.Timestamptz(6)
-  pepStatus          PepStatus @default(unknown) @map("pep_status")
+  kycStatus          KycStatus       @default(not_started) @map("kyc_status")
+  kycProviderRef     String?         @map("kyc_provider_ref")
+  kycLastCheckedAt   DateTime?       @map("kyc_last_checked_at") @db.Timestamptz(6)
+  kycCompletedAt     DateTime?       @map("kyc_completed_at") @db.Timestamptz(6)
+  pepStatus          PepStatus       @default(unknown) @map("pep_status")
   // AML-03 — the ACTUAL OFAC verdict, persisted as its own column. The
   // legacy `sanctionsCheckedAt` timestamp was set for BOTH cleared and
   // match, so a real "match" was being read back as "cleared". This
@@ -550,6 +579,7 @@ model Application {
   contracts        Contract[]
   loans            Loan[]
   lenderRoutes     LenderRoute[]
+  offerSelections  OfferSelection[]
   highsaleSnapshot HighsaleSnapshot?
 
   @@index([userId, createdAt])
@@ -591,12 +621,66 @@ model Offer {
   createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  contract Contract?
-  loan     Loan?
+  contract       Contract?
+  loan           Loan?
+  offerSelection OfferSelection?
 
   @@index([applicationId, rank])
   @@index([applicationId, status])
   @@map("offers")
+}
+
+// Offer-selection → hard-pull → booking record (ADR-0034). Written when a
+// consumer affirmatively SELECTS one presented Offer and authorizes a HARD
+// credit pull with the chosen lender. The hard inquiry (FCRA hard pull) fires
+// only after `consumerAuthorizationAt` is captured — never on prequal.
+//
+// PII posture: this row holds NO raw PII. No SSN, no applicant identity, no
+// full offer terms — only references (applicationId, offerId), the explicit
+// authorization timestamp, the hard-pull + booking statuses, the lender's
+// opaque booking reference, and a bounded failure CLASS string. The PII the
+// hard pull needs is resolved behind the vault provider inside the lender
+// adapter at book() time, never stored here.
+//
+// One row per application is enforced by the unique applicationId: a
+// successful TOCTOU transition (offers_presented → booking) is the gate, so a
+// double-submit can produce at most one selection. (A retried booking after a
+// restored error reuses the same row via upsert on applicationId.)
+model OfferSelection {
+  id            String      @id @default(uuid()) @db.Uuid
+  applicationId String      @unique @map("application_id") @db.Uuid
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  /// The Offer the consumer chose. UNIQUE — an Offer is selected at most once.
+  offerId       String      @unique @map("offer_id") @db.Uuid
+  offer         Offer       @relation(fields: [offerId], references: [id], onDelete: Restrict)
+
+  /// Denormalised tenant/merchant scope for RLS + dashboards, resolved from
+  /// the application at selection time. NULL for consumer-direct applications.
+  merchantId String? @map("merchant_id") @db.Uuid
+
+  /// When the consumer affirmatively selected this offer.
+  selectedAt              DateTime  @default(now()) @map("selected_at") @db.Timestamptz(6)
+  /// Explicit per-lender HARD-PULL authorization timestamp (FCRA). The hard
+  /// inquiry MUST NOT fire unless this is set. NULL means no authorization was
+  /// captured (the booking is rejected before any pull).
+  consumerAuthorizationAt DateTime? @map("consumer_authorization_at") @db.Timestamptz(6)
+
+  hardPullStatus HardPullStatus @default(pending) @map("hard_pull_status")
+  bookingStatus  BookingStatus  @default(pending) @map("booking_status")
+
+  /// The lender's booking id (loan/booking reference). NULL until booked.
+  lenderReference String? @map("lender_reference")
+  /// Bounded failure CLASS (decline reason group, 'adapter_error',
+  /// 'adapter_timeout', 'not_supported', 'offer_expired', etc.) — never a raw
+  /// error string, never PII. NULL on success.
+  failureReason   String? @map("failure_reason")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([merchantId, createdAt])
+  @@index([bookingStatus, createdAt])
+  @@map("offer_selections")
 }
 
 // Loan agreement record. Created when an offer is accepted; bound to
@@ -856,7 +940,7 @@ model Merchant {
   // AML-02 — entity-level OFAC verdict from KYB, persisted independently
   // of `kybStatus`. A vendor may report outcome=approved while ofac=match;
   // activation MUST key off this column, never just the outcome.
-  sanctionsStatus  SanctionsStatus @default(unknown) @map("sanctions_status")
+  sanctionsStatus SanctionsStatus @default(unknown) @map("sanctions_status")
 
   /// MDR (merchant discount rate) in basis points — fee EazePay collects on each transaction
   mdrBps               Int     @default(0) @map("mdr_bps")
@@ -910,12 +994,12 @@ model BeneficialOwner {
   piiSchemaVersion  Int    @default(1) @map("pii_schema_version")
 
   /// Ownership percentage (0-100). Owners ≥25% are reportable per FinCEN BOI.
-  ownershipPct  Int       @map("ownership_pct")
+  ownershipPct    Int             @map("ownership_pct")
   /// True if this person controls the entity regardless of ownership
   /// (officer, board, etc) — FinCEN's "control person" prong.
-  isControlling Boolean   @default(false) @map("is_controlling")
-  kycStatus     KycStatus @default(not_started) @map("kyc_status")
-  pepStatus     PepStatus @default(unknown) @map("pep_status")
+  isControlling   Boolean         @default(false) @map("is_controlling")
+  kycStatus       KycStatus       @default(not_started) @map("kyc_status")
+  pepStatus       PepStatus       @default(unknown) @map("pep_status")
   // AML-02/AML-04 — per-BO OFAC verdict. Every BO ≥25% / control person
   // is screened; a match on ANY of them blocks merchant activation and
   // any downstream disbursement to that merchant.
@@ -1663,55 +1747,55 @@ model DecisionDlq {
 /// Append-only: no update path for captured columns; only the outcome block is
 /// later-mutable, written by the labelling job keyed on decisionId.
 model DecisionEvent {
-  id                  String          @id @default(uuid()) @db.Uuid
+  id                 String            @id @default(uuid()) @db.Uuid
   /// FK → DecisionRecord.id — the join key from the compliance spine.
-  decisionId          String          @unique @map("decision_id") @db.Uuid
-  decision            DecisionRecord  @relation(fields: [decisionId], references: [id], onDelete: Cascade)
-  applicationId       String          @map("application_id") @db.Uuid
+  decisionId         String            @unique @map("decision_id") @db.Uuid
+  decision           DecisionRecord    @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  applicationId      String            @map("application_id") @db.Uuid
   /// Denormalised tenant for RLS + DS partitioning; null when none applies.
-  merchantId          String?         @map("merchant_id") @db.Uuid
+  merchantId         String?           @map("merchant_id") @db.Uuid
   /// FK → the EXISTING encrypted HighsaleSnapshot. Raw bureau PII stays sealed
   /// there; this only references it. Null on a portal-signal run (no soft-pull).
-  highsaleSnapshotId  String?           @map("highsale_snapshot_id") @db.Uuid
-  highsaleSnapshot    HighsaleSnapshot? @relation(fields: [highsaleSnapshotId], references: [id], onDelete: SetNull)
+  highsaleSnapshotId String?           @map("highsale_snapshot_id") @db.Uuid
+  highsaleSnapshot   HighsaleSnapshot? @relation(fields: [highsaleSnapshotId], references: [id], onDelete: SetNull)
 
   /// Allow-listed, fair-lending-asserted FEATURE VECTOR (the column DS trains
   /// on). PII-key-free + prohibited-basis-free by construction (12 CFR 1002.6).
-  featureVectorJson    Json    @map("feature_vector_json")
+  featureVectorJson    Json @map("feature_vector_json")
   /// FeatureVector schema version — DS keys pipelines off this (column drift).
-  featureSchemaVersion Int     @map("feature_schema_version")
+  featureSchemaVersion Int  @map("feature_schema_version")
 
   /// configDigest the decision ran under (config-as-data version, ADR-0028).
-  configVersion        String  @map("config_version")
+  configVersion String @map("config_version")
   /// Pinned engine versions (policy/rule/scorer/catalog snapshot, SR 11-7).
-  engineVersion        Json    @map("engine_version")
+  engineVersion Json   @map("engine_version")
 
   /// Per-lender eligibility results (included flag + honest internal/Reg B code).
-  eligibilityResultsJson Json  @map("eligibility_results_json")
+  eligibilityResultsJson Json @map("eligibility_results_json")
 
   /// Propensity (0..100) + the signed per-factor breakdown (explainable).
-  propensityScore        Int   @map("propensity_score")
-  scoreContributionsJson Json  @map("score_contributions_json")
+  propensityScore        Int  @map("propensity_score")
+  scoreContributionsJson Json @map("score_contributions_json")
 
   /// The aggregated consumer disposition (ADR-0032).
-  disposition         DecisionDisposition
+  disposition          DecisionDisposition
   /// Included-offer summary (lenderId + rank + estimate); no consumer data.
-  offersJson          Json     @map("offers_json")
+  offersJson           Json                @map("offers_json")
   /// Ordered Reg B principal-reason codes; empty unless ADVERSE_ACTION.
-  reasonCodesJson     Json     @map("reason_codes_json")
+  reasonCodesJson      Json                @map("reason_codes_json")
   /// Missing-yet-required fields; non-empty only on INCOMPLETE.
-  incompleteFieldsJson Json    @map("incomplete_fields_json")
+  incompleteFieldsJson Json                @map("incomplete_fields_json")
 
   // ── Outcome label (NULL at decide time; filled by the labelling job) ──────
   /// e.g. 'funded' | 'declined_post_offer' | 'abandoned' | 'charged_off' | 'repaid'.
-  outcomeStatus       String?    @map("outcome_status")
-  outcomeAt           DateTime?  @map("outcome_at") @db.Timestamptz(6)
+  outcomeStatus     String?   @map("outcome_status")
+  outcomeAt         DateTime? @map("outcome_at") @db.Timestamptz(6)
   /// Funded principal in cents (denormalised training label); null until funded.
-  fundedAmountCents   BigInt?    @map("funded_amount_cents")
+  fundedAmountCents BigInt?   @map("funded_amount_cents")
 
   /// This capture row's own schema version (self-describing once exported).
-  eventSchemaVersion  Int        @map("event_schema_version")
-  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  eventSchemaVersion Int      @map("event_schema_version")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   // DS query patterns: time-window training pulls, per-config cohorts,
   // disposition cohorts, label-join (where outcome filled), per-application.
@@ -2139,32 +2223,32 @@ model OutboxEvent {
 // This makes the table a natural audit trail of every batch the job
 // processed, including ones that failed mid-way.
 model DekRewrapProgress {
-  id                String    @id @default(uuid()) @db.Uuid
+  id               String   @id @default(uuid()) @db.Uuid
   /// Job discriminator — see the naming convention in the model comment.
-  job               String
+  job              String
   /// Source KEK id (e.g. `local-dev`) — pinned at script start so a
   /// re-run cannot accidentally mix runs with different KEK origins.
-  sourceKekId       String    @map("source_kek_id")
+  sourceKekId      String   @map("source_kek_id")
   /// Destination KEK id (e.g. `mock-kms`, or the real KMS key ARN).
-  destinationKekId  String    @map("destination_kek_id")
+  destinationKekId String   @map("destination_kek_id")
   /// Last row id (uuid) processed in this batch. The next batch starts
   /// strictly AFTER this id, ordered by id ascending. NULL on the first
   /// progress row when no rows were eligible for processing.
-  lastProcessedId   String?   @map("last_processed_id") @db.Uuid
+  lastProcessedId  String?  @map("last_processed_id") @db.Uuid
   /// Cumulative counts across the whole run, NOT just this batch.
-  countDone         Int       @default(0) @map("count_done")
-  countSkipped      Int       @default(0) @map("count_skipped")
-  countFailed       Int       @default(0) @map("count_failed")
+  countDone        Int      @default(0) @map("count_done")
+  countSkipped     Int      @default(0) @map("count_skipped")
+  countFailed      Int      @default(0) @map("count_failed")
   /// Wall-clock window the BATCH (not the run) covered.
-  batchStartedAt    DateTime  @map("batch_started_at") @db.Timestamptz(6)
-  batchFinishedAt   DateTime  @map("batch_finished_at") @db.Timestamptz(6)
+  batchStartedAt   DateTime @map("batch_started_at") @db.Timestamptz(6)
+  batchFinishedAt  DateTime @map("batch_finished_at") @db.Timestamptz(6)
   /// Process-wide run id (uuid) so an operator can group all batch
   /// rows belonging to one invocation of the script.
-  runId             String    @map("run_id") @db.Uuid
+  runId            String   @map("run_id") @db.Uuid
   /// True ONLY on the final row of a fully-completed run. Resume picks
   /// the most-recent row WHERE finishedRun = false to continue from.
-  finishedRun       Boolean   @default(false) @map("finished_run")
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  finishedRun      Boolean  @default(false) @map("finished_run")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([job, createdAt(sort: Desc)])
   @@index([job, finishedRun, createdAt(sort: Desc)])

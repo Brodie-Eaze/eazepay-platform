@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { LenderAdapter } from '../ports/lender-adapter.port.js';
 import type {
+  LenderBookingContext,
+  LenderBookingResult,
   LenderEligibility,
   LenderEvaluationContext,
   LenderQuote,
@@ -228,6 +230,288 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
     }
 
     return this.mapResult(ctx, parsed);
+  }
+
+  /**
+   * HARD-pull-and-book step (ADR-0034). Fires the hard credit inquiry with
+   * Covered Care and books the loan for the consumer-selected offer. This is
+   * the consumer-facing hard pull — the orchestrator guarantees it is only
+   * called AFTER the consumer affirmatively selected this offer and authorized
+   * the hard pull for this lender (ctx.consumerAuthorizationAt).
+   *
+   * Same disciplines as quote(): env-gated (no hardcoded key), AbortSignal
+   * honoured, PII resolved ONLY behind the vault-backed lead provider (never
+   * decrypted here, never logged), clean per-lender result on every failure so
+   * the orchestrator can restore offers_presented rather than crash. We never
+   * log the request body, the lead, or any applicant field — only de-identified
+   * identifiers (applicationId, offerId, adapterKey, lender reference, error
+   * numbers).
+   *
+   * Result mapping mirrors the FCRA distinction the orchestrator relies on:
+   *   - a synchronous credit decline (errornum set) → `declined_on_hard_pull`
+   *     with in-taxonomy Reg B reason codes (→ real AAN),
+   *   - a network/parse/non-2xx failure → `error` (operational, NOT an adverse
+   *     action → restore status, no AAN).
+   */
+  async book(
+    ctx: LenderBookingContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderBookingResult> {
+    const baseUrl = process.env.COVERED_CARE_BASE_URL;
+    const subscriptionKey = process.env.COVERED_CARE_SUBSCRIPTION_KEY;
+    if (!baseUrl || !subscriptionKey) {
+      // Per-lender failure rather than a process-wide crash, and never a
+      // hardcoded key. Orchestrator records the failure + restores status.
+      this.logger.warn(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() invoked but subscription key / base URL missing — returning error',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_pending_api_credentials'] };
+    }
+
+    if (!this.leadProvider) {
+      // The applicant PII the hard pull needs is not reachable at the adapter
+      // boundary by design. Until the PII layer wires the provider, fail
+      // per-lender rather than decrypt PII here or send a placeholder applicant.
+      this.logger.warn(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() lead provider not wired — returning error',
+      );
+      return { outcome: 'error', reasonCodes: ['lead_provider_not_wired'] };
+    }
+
+    // Resolve the decrypted lead behind the vault boundary. The booking ctx is
+    // de-identified, so the provider reads the EvaluationContext shape — we
+    // adapt the booking ctx to it without ever holding PII here.
+    const lead = await this.leadProvider.resolveLead(this.toEvaluationContext(ctx));
+    if (lead === null) {
+      this.logger.warn(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() lead unavailable for application — returning error',
+      );
+      return { outcome: 'error', reasonCodes: ['lead_unavailable'] };
+    }
+
+    // FCRA: the hard pull requires the consumer's explicit credit-check
+    // authorization. The orchestrator only calls book() once that is captured;
+    // we assert the consent boolean is set on the resolved lead so we never
+    // send a hard-pull request without it.
+    if (!lead.consents.agreeToCreditCheckAuthorization) {
+      this.logger.warn(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() missing credit-check authorization on lead — refusing hard pull',
+      );
+      return { outcome: 'error', reasonCodes: ['hard_pull_authorization_missing'] };
+    }
+
+    const body = this.buildBookingRequest(ctx, lead);
+
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl.replace(/\/+$/, '')}/Aggregator/book-loan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Ocp-Apim-Subscription-Key': subscriptionKey,
+        },
+        body: JSON.stringify(body),
+        signal: opts.signal,
+      });
+    } catch (err) {
+      // Network/abort/timeout. Operational, not a credit judgment → the
+      // orchestrator restores offers_presented, no AAN.
+      this.logger.error(
+        {
+          applicationId: ctx.applicationId,
+          offerId: ctx.offerId,
+          adapterKey: this.adapterKey,
+          err,
+        },
+        'covered_care book() request failed (network/abort)',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_exception'] };
+    }
+
+    if (!response.ok) {
+      this.logger.error(
+        {
+          applicationId: ctx.applicationId,
+          offerId: ctx.offerId,
+          adapterKey: this.adapterKey,
+          status: response.status,
+        },
+        'covered_care book() returned non-2xx',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_exception'] };
+    }
+
+    let parsed: CoveredCareResult;
+    try {
+      parsed = (await response.json()) as CoveredCareResult;
+    } catch (err) {
+      this.logger.error(
+        {
+          applicationId: ctx.applicationId,
+          offerId: ctx.offerId,
+          adapterKey: this.adapterKey,
+          err,
+        },
+        'covered_care book() response was not valid JSON',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_exception'] };
+    }
+
+    return this.mapBookingResult(ctx, parsed);
+  }
+
+  /** Map a parsed CoakResult into the booking result (ADR-0034). */
+  private mapBookingResult(
+    ctx: LenderBookingContext,
+    parsed: CoveredCareResult,
+  ): LenderBookingResult {
+    const errstatus = parsed.coack?.errstatus ?? null;
+    if (errstatus === null) {
+      // No envelope — operational failure, NOT a credit decline.
+      this.logger.error(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() response missing coack.errstatus',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_exception'] };
+    }
+
+    // An error number set on the hard pull is a synchronous CREDIT DECLINE on
+    // the merits → adverse action. Reuse the locked AAN taxonomy mapper so the
+    // statutory notice never sees an unmapped code.
+    if (errstatus.errornum != null && errstatus.errornum.trim() !== '') {
+      const reasonCodes = this.mapDeclineReasonCodes(errstatus);
+      this.logger.warn(
+        {
+          applicationId: ctx.applicationId,
+          offerId: ctx.offerId,
+          adapterKey: this.adapterKey,
+          errornum: errstatus.errornum,
+          reasonCodes,
+        },
+        'covered_care book() declined on hard pull (errornum set)',
+      );
+      return { outcome: 'declined_on_hard_pull', reasonCodes };
+    }
+
+    // Booked: the lender's booking id is loanAppNumber (fallback to the
+    // starturl-derived ref). Absent any booking reference, treat as an
+    // operational error rather than fabricate a reference.
+    const lenderReference = parsed.coack?.loanAppNumber ?? null;
+    if (lenderReference == null || lenderReference.trim() === '') {
+      this.logger.error(
+        { applicationId: ctx.applicationId, offerId: ctx.offerId, adapterKey: this.adapterKey },
+        'covered_care book() succeeded without a loanAppNumber — treating as error',
+      );
+      return { outcome: 'error', reasonCodes: ['adapter_exception'] };
+    }
+
+    this.logger.log(
+      {
+        applicationId: ctx.applicationId,
+        offerId: ctx.offerId,
+        adapterKey: this.adapterKey,
+        lenderReference,
+      },
+      'covered_care book() booked',
+    );
+    return {
+      outcome: 'booked',
+      lenderReference,
+      bookedAmountCents: ctx.amountCents,
+      bookedTermMonths: ctx.termMonths,
+    };
+  }
+
+  /**
+   * Adapt the de-identified booking ctx to the EvaluationContext shape the
+   * lead provider's resolveLead() expects. PII-free — only ids + economics.
+   */
+  private toEvaluationContext(ctx: LenderBookingContext): LenderEvaluationContext {
+    return {
+      applicationId: ctx.applicationId,
+      userId: ctx.userId,
+      category: ctx.category,
+      requestedAmountCents: ctx.amountCents,
+      termMonths: ctx.termMonths,
+      residentState: ctx.residentState,
+      affordabilityPasses: true,
+      riskScore: null,
+    };
+  }
+
+  /**
+   * Build the book-loan request body from the selected-offer ctx + resolved
+   * lead. The chosen amount/term/apr come from the consumer's SELECTED offer
+   * (ctx) — never re-derived by EazePay economics — and the consent block
+   * carries the explicit hard-pull authorization.
+   */
+  private buildBookingRequest(
+    ctx: LenderBookingContext,
+    lead: CoveredCareLead,
+  ): Record<string, unknown> {
+    const chosenAmountDollars = Number(ctx.amountCents) / 100;
+    return {
+      bookingInformation: {
+        partnerGUID: lead.partnerGuid,
+        branchLocationGUID: lead.branchLocationGuid,
+        // trackingGUID ties Covered Care's record back to our application and
+        // is the idempotency anchor for retried book() calls.
+        trackingGUID: ctx.applicationId,
+        leadPatientID: ctx.applicationId,
+        // The consumer's affirmatively selected offer — passed through, never
+        // re-ranked.
+        selectedOfferRef: ctx.offerId,
+        requestDate: new Date().toISOString(),
+        // Hard pull authorized: pass the explicit per-lender consent + its
+        // capture time through as the credit-check authorization.
+        agreeToCreditCheckAuthorization: lead.consents.agreeToCreditCheckAuthorization,
+        creditCheckAuthorizedAt: ctx.consumerAuthorizationAt.toISOString(),
+        agreeToEsignConsent: lead.consents.agreeToEsignConsent,
+        agreeToPrivacyPolicy: lead.consents.agreeToPrivacyPolicy,
+        agreeToServicingComms: lead.consents.agreeToServicingComms,
+        agreeToBankPrivacyPolicy: lead.consents.agreeToBankPrivacyPolicy,
+        agreeToPatriotAct: lead.consents.agreeToPatriotAct,
+        agreeDateTime: lead.consents.agreeDateTime,
+        leadContactInfo: {
+          leadFirstName: lead.leadFirstName,
+          leadLastName: lead.leadLastName,
+          leadDateOfBirth: lead.leadDateOfBirth,
+          leadAddress: lead.leadAddress,
+          leadCity: lead.leadCity,
+          leadState: lead.leadState,
+          leadZip: lead.leadZip,
+          leadEmailAddress: lead.leadEmail,
+          leadPhone: lead.leadPhone,
+          leadSSN: lead.leadSsn,
+          salaryAnnual: lead.salaryAnnual,
+        },
+        loanRequest: {
+          loanType: LOAN_TYPE,
+          // The CHOSEN offer amount/term/apr (consumer's selection).
+          requestedAmount: chosenAmountDollars,
+          termMonths: ctx.termMonths,
+          aprBps: ctx.aprBps,
+          Procedures: {
+            ProcedureService: lead.procedures.map((p) => ({
+              procedureName: p.procedureName,
+              procedureAmount: p.procedureAmount,
+              procedureDate: p.procedureDate,
+            })),
+          },
+        },
+        patientInformation: {
+          patientFirstName: lead.leadFirstName,
+          patientLastName: lead.leadLastName,
+          patientDateOfBirth: lead.leadDateOfBirth,
+          patientState: lead.leadState,
+          isPatientSameAsLead: true,
+        },
+      },
+    };
   }
 
   /** Build the LeadOfferRequestModel body from context + resolved lead. */
