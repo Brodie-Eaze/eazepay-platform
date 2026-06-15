@@ -3,18 +3,28 @@ import {
   Body,
   ConflictException,
   Controller,
+  Headers,
   HttpCode,
+  Inject,
   Logger,
   NotFoundException,
   Post,
+  Req,
   UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { z } from 'zod';
+import type { PrismaClient } from '@prisma/client';
 import { JwtAuthGuard } from '@eazepay/service-auth';
+import type { SessionContext } from '@eazepay/service-auth';
 import type { OrchestrationService } from './orchestration.service.js';
 import type { BookingOutcome } from './orchestration.service.js';
+import { PRISMA } from './internal/tokens.js';
+
+// Production: replace module-level Map with Redis (BullMQ Redis connection is available at REDIS_URL)
+const idempotencyStore = new Map<string, { result: unknown; expiresAt: number }>();
 
 /**
  * POST /offers/select — the offer-selection → hard-pull → booking endpoint
@@ -48,11 +58,18 @@ const selectOfferSchema = z
 export class BookingController {
   private readonly logger = new Logger(BookingController.name);
 
-  constructor(private readonly orchestration: OrchestrationService) {}
+  constructor(
+    private readonly orchestration: OrchestrationService,
+    @Inject(PRISMA) private readonly prisma: PrismaClient,
+  ) {}
 
   @Post('offers/select')
   @HttpCode(200)
-  async select(@Body() body: unknown): Promise<SelectOfferHttpResponse> {
+  async select(
+    @Body() body: unknown,
+    @Req() request: Request & { user?: SessionContext },
+    @Headers('idempotency-key') idemKey: string | undefined,
+  ): Promise<SelectOfferHttpResponse> {
     const parsed = selectOfferSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -60,15 +77,51 @@ export class BookingController {
         errors: parsed.error.flatten().fieldErrors,
       });
     }
-    const { applicationId, offerId, consumerAuthorization } = parsed.data;
+    const dto = parsed.data;
+
+    // ── C7: Idempotency-Key early-return ─────────────────────────────────────
+    if (idemKey) {
+      const cached = idempotencyStore.get(idemKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.result as SelectOfferHttpResponse;
+      }
+    } else {
+      this.logger.warn(
+        { applicationId: dto.applicationId },
+        'POST /v1/offers/select called without Idempotency-Key header',
+      );
+    }
+
+    // ── C6: IDOR ownership check ──────────────────────────────────────────────
+    // Never trust applicationId from the body alone — verify it belongs to the
+    // authenticated user before allowing the hard-pull booking to proceed.
+    const app = await this.prisma.application.findUnique({
+      where: { id: dto.applicationId },
+      select: { userId: true, merchantId: true, status: true },
+    });
+    // Return 404 for both "not found" and "found but not yours" — no existence leak.
+    if (!app) {
+      throw new NotFoundException({ code: 'not_found', message: 'Application not found' });
+    }
+    const authenticatedUserId = request.user?.userId;
+    if (!authenticatedUserId || app.userId !== authenticatedUserId) {
+      throw new NotFoundException({ code: 'not_found', message: 'Application not found' });
+    }
 
     const outcome = await this.orchestration.bookSelectedOffer({
-      applicationId,
-      offerId,
-      consumerAuthorization,
+      applicationId: dto.applicationId,
+      offerId: dto.offerId,
+      consumerAuthorization: dto.consumerAuthorization,
     });
 
-    return this.toHttp(outcome);
+    const result = this.toHttp(outcome);
+
+    // ── C7: Store result for replay on duplicate keys ─────────────────────────
+    if (idemKey) {
+      idempotencyStore.set(idemKey, { result, expiresAt: Date.now() + 86_400_000 });
+    }
+
+    return result;
   }
 
   /**
