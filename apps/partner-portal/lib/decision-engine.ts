@@ -366,7 +366,7 @@ function excludedLender(
   return {
     included: false,
     lenderId: lender.id,
-    displayName: lender.id,
+    displayName: lender.display_name,
     reasonCode,
     regBReasonCode: regB.regBReasonCode,
     principalReasonText: regB.principalReasonText,
@@ -434,7 +434,7 @@ function scoreLender(lender: (typeof SAMPLE_LENDERS)[number], inputs: PrequalInp
   return {
     included: true,
     lenderId: lender.id,
-    displayName: lender.id,
+    displayName: lender.display_name,
     propensityScore: Math.round(score),
     rank: 0, // assigned after sorting
     estimatedAprBps: APR_BY_TIER_BPS[inputs.tier],

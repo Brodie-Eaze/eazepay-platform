@@ -36,7 +36,7 @@ interface Offer {
   estimatedMaxCents: number;
 }
 
-type View = 'form' | 'loading' | 'offers' | 'no_offers' | 'error';
+type View = 'form' | 'loading' | 'offers' | 'no_offers' | 'error' | 'service_unavailable';
 
 const VERTICALS = ['medpay', 'tradepay', 'coachpay', 'direct'] as const;
 type Vertical = (typeof VERTICALS)[number];
@@ -126,6 +126,14 @@ export default function EmbedPrequalPage() {
       });
 
       if (!res.ok) {
+        // 502/503 are infrastructure errors — transient and unrelated to the
+        // consumer's credit profile. Show a distinct "temporarily unavailable"
+        // state rather than a generic error so the consumer isn't confused.
+        if (res.status === 502 || res.status === 503) {
+          setView('service_unavailable');
+          postToParent({ type: 'error', code: 'service_unavailable' });
+          return;
+        }
         const code = await res
           .json()
           .then((b: { code?: string }) => b.code ?? 'embed_error')
@@ -202,6 +210,10 @@ export default function EmbedPrequalPage() {
         )}
 
         {view === 'no_offers' && <NoOffersState onClose={() => postToParent({ type: 'close' })} />}
+
+        {view === 'service_unavailable' && (
+          <ServiceUnavailableState onRetry={() => setView('form')} />
+        )}
 
         {view === 'error' && <ErrorState message={errorMsg} onRetry={() => setView('form')} />}
 
@@ -422,9 +434,11 @@ function OffersList({ offers, onClose }: { offers: Offer[]; onClose: () => void 
           </li>
         ))}
       </ul>
-      <p style={{ fontSize: 11.5, color: MUTED, margin: '14px 0 0' }}>
-        Estimates only, based on a soft inquiry. Final terms are subject to a full application and
-        identity verification.
+      {/* U3 — non-personalisation disclaimer required below the offer list.
+          Placed once here, not inside each card, to avoid repetition. */}
+      <p style={{ fontSize: 11, color: MUTED, margin: '14px 0 0' }}>
+        Rates shown are representative estimates based on typical approval criteria. Your actual
+        rate will be determined during a full credit application.
       </p>
       <button
         type="button"
@@ -452,29 +466,93 @@ function NoOffersState({ onClose }: { onClose: () => void }) {
   return (
     <div aria-live="polite">
       <div style={{ fontSize: 15, fontWeight: 600, color: NAVY, marginBottom: 8 }}>
-        We need a bit more to find your options
+        No pre-qualified options found
       </div>
       <p style={{ fontSize: 13, color: MUTED, margin: 0 }}>
-        We couldn&apos;t pre-qualify any options from this quick check. You can continue with a full
-        application, where we collect a few more details to give you an accurate decision.
+        We weren&apos;t able to find pre-qualified options at this time.
       </p>
+      {/* Primary CTA: a full application collects additional detail and may
+          still result in an approval. The parent SDK reacts to this message
+          by routing the consumer to the merchant's full-application flow. */}
       <button
         type="button"
-        onClick={onClose}
+        onClick={() =>
+          window.parent.postMessage(
+            { source: 'eazepay-embed', type: 'full_application_requested' },
+            '*',
+          )
+        }
         style={{
           marginTop: 16,
           width: '100%',
           padding: '11px 16px',
           fontSize: 14,
           fontWeight: 600,
-          color: NAVY,
-          background: PAPER,
-          border: `1px solid ${BORDER}`,
+          fontFamily: FONT,
+          color: PAPER,
+          background: BLUE,
+          border: 'none',
           borderRadius: 10,
           cursor: 'pointer',
         }}
       >
+        Continue with full application
+      </button>
+      <button
+        type="button"
+        onClick={onClose}
+        style={{
+          marginTop: 8,
+          width: '100%',
+          padding: '9px 16px',
+          fontSize: 13,
+          fontWeight: 500,
+          fontFamily: FONT,
+          color: MUTED,
+          background: 'transparent',
+          border: 'none',
+          borderRadius: 10,
+          cursor: 'pointer',
+          textDecoration: 'underline',
+          textUnderlineOffset: 2,
+        }}
+      >
         Close
+      </button>
+    </div>
+  );
+}
+
+/** U5 — distinct state for 502/503 responses. These are infrastructure
+ * failures, not credit decisions. Messaging avoids implying anything about
+ * the consumer's creditworthiness. */
+function ServiceUnavailableState({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="alert">
+      <div style={{ fontSize: 15, fontWeight: 600, color: NAVY, marginBottom: 8 }}>
+        Temporarily unavailable
+      </div>
+      <p style={{ fontSize: 13, color: MUTED, margin: 0 }}>
+        Financing pre-qualification is temporarily unavailable. Please try again in a few minutes.
+      </p>
+      <button
+        type="button"
+        onClick={onRetry}
+        style={{
+          marginTop: 16,
+          width: '100%',
+          padding: '11px 16px',
+          fontSize: 14,
+          fontWeight: 600,
+          fontFamily: FONT,
+          color: PAPER,
+          background: BLUE,
+          border: 'none',
+          borderRadius: 10,
+          cursor: 'pointer',
+        }}
+      >
+        Try again
       </button>
     </div>
   );
@@ -529,7 +607,8 @@ function Footer() {
 function messageForCode(code: string): string {
   switch (code) {
     case 'rate_limited':
-      return 'Too many checks right now. Please try again in a moment.';
+      // The actual window is 1 hour — "in a moment" was misleading.
+      return 'Too many requests from this site. Please try again later or contact the business.';
     case 'merchant_key_missing':
     case 'merchant_key_malformed':
     case 'merchant_key_unknown':

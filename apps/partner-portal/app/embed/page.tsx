@@ -30,7 +30,7 @@ const DEMO_KEY = 'pk_demo000000000000000000000000';
 const SNIPPET = `<script
   src="https://YOUR_PORTAL_HOST/embed/eazepay.js"
   data-merchant="YOUR_PUBLIC_KEY"
-  data-amount="500000"
+  data-amount="500000"<!-- amount in cents, e.g. 500000 = $5,000 -->
   data-vertical="medpay"></script>`;
 
 const CALLBACK_DOCS = `<script>
@@ -140,13 +140,34 @@ export default function EmbedDocsPage() {
               {copied ? 'Copied' : 'Copy'}
             </button>
           </div>
+          {/* U6 — production-readiness gate. Without EMBED_KEY_STORE_READY=true
+              the widget silently errors in production; surface this prominently
+              so merchants don't go live on a broken integration. */}
+          <div
+            style={{
+              marginTop: 12,
+              padding: '12px 14px',
+              borderLeft: '4px solid #F59E0B',
+              background: '#FFFBEB',
+              borderRadius: '0 8px 8px 0',
+              fontSize: 13,
+              color: NAVY,
+              lineHeight: 1.5,
+            }}
+          >
+            <strong>Before going live:</strong> Set{' '}
+            <code style={{ fontFamily: MONO }}>EMBED_KEY_STORE_READY=true</code> in your environment
+            variables. The preview above only works in development. Without this setting, the widget
+            returns errors in production.
+          </div>
           <ul style={{ fontSize: 13, color: MUTED, paddingLeft: 18, margin: '10px 0 0' }}>
             <li>
               <code style={{ fontFamily: MONO }}>data-merchant</code> — your public key (
               <code style={{ fontFamily: MONO }}>pk_…</code>). Safe to expose in page source.
             </li>
             <li>
-              <code style={{ fontFamily: MONO }}>data-amount</code> — default amount, in cents.
+              <code style={{ fontFamily: MONO }}>data-amount</code> — Amount in cents (e.g.{' '}
+              <code style={{ fontFamily: MONO }}>500000</code> = $5,000).
             </li>
             <li>
               <code style={{ fontFamily: MONO }}>data-vertical</code> —{' '}
