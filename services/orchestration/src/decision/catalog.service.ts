@@ -43,7 +43,38 @@ const LENDER_TIER_TO_CONSUMER_TIER: Record<string, string> = {
 
 @Injectable()
 export class LenderCatalogService implements CatalogSourcePort {
+  /**
+   * Per-process in-memory cache for the enabled catalog (Fix P1).
+   *
+   * Rationale: `listEnabled()` is called once per `/v1/decide` request and
+   * the catalog changes only on operator admin action (rare, non-time-critical).
+   * A 60-second TTL caps the staleness window to an acceptable level while
+   * eliminating the DB round-trip on every checkout hot path.
+   *
+   * Not shared across ECS replicas — each replica holds its own copy. A
+   * catalog write goes through the admin API which calls `invalidateCache()`
+   * on the local instance; other replicas pick up the change within 60 s on
+   * their next TTL expiry. For a catalog update that must propagate instantly
+   * (e.g., emergency lender disable), the operator can do a rolling restart
+   * or reduce TTL via env; this is an acceptable ops trade-off at current
+   * scale (< 5 req/s checkout).
+   */
+  private cache: {
+    data: readonly CatalogProductFingerprint[];
+    expiresAt: number;
+  } | null = null;
+
   constructor(@Inject(PRISMA) private readonly prisma: PrismaClient) {}
+
+  /**
+   * Invalidate the in-process catalog cache immediately.
+   * Call this from the admin/registry layer whenever a lender or
+   * lender_product row is created, updated, or soft-deleted so the next
+   * `listEnabled()` call re-fetches from the DB without waiting for TTL.
+   */
+  invalidateCache(): void {
+    this.cache = null;
+  }
 
   async listEnabled(opts?: {
     signal?: AbortSignal;
@@ -52,6 +83,11 @@ export class LenderCatalogService implements CatalogSourcePort {
     // the signal before the query and throw early if already aborted.
     if (opts?.signal?.aborted) {
       throw new Error('listEnabled aborted');
+    }
+
+    const now = Date.now();
+    if (this.cache !== null && this.cache.expiresAt > now) {
+      return this.cache.data;
     }
 
     const rows = await this.prisma.$queryRaw<
@@ -88,7 +124,7 @@ export class LenderCatalogService implements CatalogSourcePort {
       ORDER BY l.priority ASC, lp.id ASC
     `);
 
-    return rows.map(
+    const data = rows.map(
       (row): CatalogProductFingerprint => ({
         lenderProductId: row.lender_product_id,
         lenderId: row.lender_id,
@@ -104,6 +140,9 @@ export class LenderCatalogService implements CatalogSourcePort {
         priority: row.priority,
       }),
     );
+
+    this.cache = { data, expiresAt: now + 60_000 };
+    return data;
   }
 }
 

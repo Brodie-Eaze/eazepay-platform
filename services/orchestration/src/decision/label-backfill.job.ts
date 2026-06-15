@@ -166,6 +166,9 @@ export class LabelBackfillJob {
    * The UPDATE is keyed on (decision_id of the event) and guarded by
    * `outcome_status IS NULL` so it is idempotent and touches ONLY the 3 label
    * columns. Feature columns are never referenced.
+   *
+   * Fix P3: collapses up to BATCH_SIZE individual UPDATEs into a single
+   * VALUES-based bulk UPDATE, eliminating N DB round-trips per pass.
    */
   private async labelFunded(): Promise<number> {
     const rows = await this.prisma.$queryRaw<
@@ -192,16 +195,37 @@ export class LabelBackfillJob {
       LIMIT ${BATCH_SIZE}
     `);
 
-    let n = 0;
-    for (const r of rows) {
-      n += await this.writeLabel(r.event_id, 'funded', r.outcome_at, r.funded_amount_cents);
-    }
-    return n;
+    if (rows.length === 0) return 0;
+
+    // Build a single VALUES-based bulk UPDATE: 3 parameters per row
+    // (id::uuid, outcome_at::timestamptz, funded_amount_cents::bigint).
+    // Prisma.join + Prisma.sql compose parameterised fragments safely — no
+    // string interpolation of user/DB data touches the query text.
+    const valueFragments = rows.map(
+      (r) =>
+        Prisma.sql`(${r.event_id}::uuid, ${r.outcome_at}::timestamptz, ${r.funded_amount_cents}::bigint)`,
+    );
+
+    const updated = await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE decision_events AS de
+         SET outcome_status      = 'funded',
+             outcome_at          = v.outcome_at,
+             funded_amount_cents = v.funded_amount_cents
+        FROM (VALUES ${Prisma.join(valueFragments)})
+               AS v(id, outcome_at, funded_amount_cents)
+       WHERE de.id = v.id
+         AND de.outcome_status IS NULL
+    `);
+
+    return Number(updated);
   }
 
   /**
    * Label decision_events for DECLINED applications.
    * funded_amount_cents is always NULL for a decline.
+   *
+   * Fix P3: collapses up to BATCH_SIZE individual UPDATEs into a single
+   * VALUES-based bulk UPDATE.
    */
   private async labelDeclined(): Promise<number> {
     const rows = await this.prisma.$queryRaw<
@@ -219,11 +243,25 @@ export class LabelBackfillJob {
       LIMIT ${BATCH_SIZE}
     `);
 
-    let n = 0;
-    for (const r of rows) {
-      n += await this.writeLabel(r.event_id, 'declined', r.outcome_at, null);
-    }
-    return n;
+    if (rows.length === 0) return 0;
+
+    // 2-column VALUES join: (id::uuid, outcome_at::timestamptz).
+    const valueFragments = rows.map(
+      (r) => Prisma.sql`(${r.event_id}::uuid, ${r.outcome_at}::timestamptz)`,
+    );
+
+    const updated = await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE decision_events AS de
+         SET outcome_status      = 'declined',
+             outcome_at          = v.outcome_at,
+             funded_amount_cents = NULL
+        FROM (VALUES ${Prisma.join(valueFragments)})
+               AS v(id, outcome_at)
+       WHERE de.id = v.id
+         AND de.outcome_status IS NULL
+    `);
+
+    return Number(updated);
   }
 
   /**
@@ -271,32 +309,5 @@ export class LabelBackfillJob {
       n += await this.writeLabel(r.event_id, 'abandoned', r.outcome_at, null);
     }
     return n;
-  }
-
-  /**
-   * Write ONE label, idempotently. The `outcome_status IS NULL` guard is the
-   * watermark: a row already labelled by a prior run (or a racing pass) matches
-   * zero rows and is left untouched. Touches ONLY the 3 label columns — never a
-   * feature column, never the ledger. Returns 1 if it labelled the row, 0 if
-   * the row was already labelled (lost the idempotency race).
-   *
-   * The payload is status + timestamp + amount ONLY — no consumer identifier,
-   * no prohibited-basis field (fair-lending).
-   */
-  private async writeLabel(
-    eventId: string,
-    status: string,
-    outcomeAt: Date,
-    fundedAmountCents: bigint | null,
-  ): Promise<number> {
-    const updated = await this.prisma.$executeRaw`
-      UPDATE decision_events
-         SET outcome_status      = ${status},
-             outcome_at          = ${outcomeAt},
-             funded_amount_cents = ${fundedAmountCents}
-       WHERE id = ${eventId}::uuid
-         AND outcome_status IS NULL
-    `;
-    return updated; // 1 when labelled, 0 when already labelled (idempotent).
   }
 }

@@ -116,6 +116,39 @@ interface SoFiQuoteResponse {
   offers?: SoFiOffer[] | null;
 }
 
+/**
+ * Per-instance circuit breaker for the SoFi adapter (Fix P5).
+ *
+ * Identical policy to LightStreamLenderAdapter: opens after 5 consecutive
+ * failures, half-opens after 30 s. See lightstream.adapter.ts for full
+ * rationale. Defined locally so each adapter carries its own independent
+ * breaker state — a SoFi outage does not trip the LightStream breaker.
+ */
+class AdapterCircuitBreaker {
+  private failures = 0;
+  private lastFailureAt = 0;
+  private readonly threshold = 5;
+  private readonly resetAfterMs = 30_000;
+
+  isOpen(): boolean {
+    if (this.failures < this.threshold) return false;
+    if (Date.now() - this.lastFailureAt > this.resetAfterMs) {
+      this.failures = 0;
+      return false;
+    }
+    return true;
+  }
+
+  onSuccess(): void {
+    this.failures = 0;
+  }
+
+  onFailure(): void {
+    this.failures++;
+    this.lastFailureAt = Date.now();
+  }
+}
+
 const LENDER_PRODUCT_ID = 'sofi_personal';
 const LENDER_OF_RECORD = 'SoFi Bank, N.A.';
 /** Indicative envelope; the LenderProduct row is the authoritative gate. */
@@ -129,6 +162,7 @@ const OFFER_TTL_MINUTES = 30;
 export class SoFiLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(SoFiLenderAdapter.name);
   readonly adapterKey = 'sofi';
+  private readonly circuit = new AdapterCircuitBreaker();
 
   constructor(
     @Optional()
@@ -156,6 +190,16 @@ export class SoFiLenderAdapter implements LenderAdapter {
     ctx: LenderEvaluationContext,
     opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
+    // Circuit breaker: skip the network call entirely when the lender API
+    // has failed consecutively above threshold. Resets after resetAfterMs.
+    if (this.circuit.isOpen()) {
+      this.logger.warn(
+        { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+        'sofi circuit open — skipping request',
+      );
+      return { outcome: 'error', reasonCodes: ['circuit_open'] };
+    }
+
     const baseUrl = process.env.SOFI_BASE_URL;
     const apiKey = process.env.SOFI_API_KEY;
     if (!baseUrl || !apiKey) {
@@ -203,6 +247,7 @@ export class SoFiLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'sofi request failed (network/abort)',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -211,6 +256,7 @@ export class SoFiLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, status: response.status },
         'sofi returned non-2xx',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -222,10 +268,13 @@ export class SoFiLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'sofi response was not valid JSON',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
-    return this.mapResult(ctx, parsed);
+    const result = this.mapResult(ctx, parsed);
+    this.circuit.onSuccess();
+    return result;
   }
 
   /** Build the prequalify body from context + resolved lead.

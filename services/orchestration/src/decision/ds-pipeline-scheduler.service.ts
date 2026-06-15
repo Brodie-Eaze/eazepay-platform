@@ -2,6 +2,24 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { CronLeaderService } from '@eazepay/service-audit';
 import { LOCK_ID_LABEL_BACKFILL } from './label-backfill.job.js';
+
+/**
+ * Separate advisory-lock ID for the warehouse export cron (Fix P4).
+ *
+ * Previously both the label-backfill (every 15 min) and the warehouse export
+ * (hourly) shared LOCK_ID_LABEL_BACKFILL (41014). That meant the hourly export
+ * could block a 15-min backfill tick — or vice versa — for the full duration
+ * of whichever job ran first that minute.
+ *
+ * Using a distinct ID (41015) lets both jobs acquire their own leader-lock
+ * independently so they can overlap safely. The warehouse export already runs
+ * a label pass internally before exporting, so there is no ordering dependency
+ * that requires the shared lock.
+ *
+ * Registry: 41011 webhook dispatcher · 41012 audit drain · 41013 collection ·
+ *           41014 decision-event label backfill · 41015 warehouse export (NEW).
+ */
+const LOCK_ID_WAREHOUSE_EXPORT = 41015;
 import type { LabelBackfillJob } from './label-backfill.job.js';
 import type { WarehouseExportJob } from './warehouse-export.job.js';
 
@@ -97,7 +115,7 @@ export class DsPipelineScheduler {
    */
   @Cron(CronExpression.EVERY_HOUR)
   async runWarehouseExport(): Promise<void> {
-    const lock = await this.cronLeader.tryAcquireLock(LOCK_ID_LABEL_BACKFILL);
+    const lock = await this.cronLeader.tryAcquireLock(LOCK_ID_WAREHOUSE_EXPORT);
     if (!lock.held) return;
     try {
       // Label first so any rows that became terminal since the last pass carry
