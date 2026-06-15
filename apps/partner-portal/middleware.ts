@@ -41,6 +41,7 @@ const PUBLIC_PATHS: ReadonlyArray<string> = [
   '/create-account',
   '/help',
   '/apply', // consumer apply landing — external customers
+  '/embed', // merchant embed: /embed docs page + /embed/prequal iframe page (no session; iframe is the PII boundary)
   '/lenders', // public lender developer hub — prospective lenders preview the marketplace + endpoints
   '/docs', // public lender integration docs
   '/landing', // public per-vertical marketing landing pages (MedPay / TradePay / CoachPay)
@@ -91,6 +92,11 @@ const API_PUBLIC_PREFIXES: ReadonlyArray<string> = [
   '/api/applications/consent',
   '/api/onboarding/invite/',
   '/api/onboarding/submit',
+  // Merchant embed soft-pull prequal. Authenticated by a merchant PUBLIC
+  // key (pk_*) on the body + per-key rate limit, NOT a session cookie —
+  // the consumer driving the embed iframe is not signed in. CORS is
+  // handled in the route handler.
+  '/api/embed/prequal',
 ];
 
 function isPublicApi(pathname: string): boolean {
