@@ -272,7 +272,138 @@ registry fails closed if the env names an unregistered version (model-registry.t
 | The reproducibility posture | ADR-0028 (`docs/adr/0028-decision-semantics.md`)                             |
 | What's stub vs real today   | `docs/DECISION-ENGINE-GAP-AUDIT.md`                                          |
 | The HighSale data contract  | `docs/integrations/highsale-data-v2.md`                                      |
+| The warehouse DDL + queries | [`warehouse/`](../../warehouse/README.md) (§7 below)                         |
+
+---
+
+## 7. Connecting to the decision-events warehouse
+
+§1.3 said "point your external table at the `decision-events/v1/` prefix and
+load." This section is the **how** — the data flow, how the labels arrive, the
+day-one connection checklist, and the ML engineer's model-registry integration
+point. The DDL and query files referenced here live in
+[`warehouse/`](../../warehouse/README.md).
+
+### 7.1 The data flow (capture → S3 → external table → your queries)
 
 ```
+/v1/decide
+   │  one immutable, append-only row per call (best-effort capture; a capture
+   │  failure never fails the decision — decision-event.ts header)
+   ▼
+decision_events  (Postgres, append-only; outcome label NULL at this point)
+   │  WarehouseExportJob — hourly, watermark-based (export_cursors table):
+   │  reads rows with created_at > cursor, ordered by (created_at, id),
+   │  serialises to JSONL, advances the cursor AFTER the object write lands.
+   │  Idempotent: a retried batch overwrites the same content-hashed key —
+   │  never double-counts, never skips (warehouse-export.ts header).
+   ▼
+s3://<WAREHOUSE_S3_BUCKET>/decision-events/v1/<firstCreatedAt>_<batchHash>.jsonl
+   │  JSONL (application/x-ndjson), NOT Parquet. Shape = DecisionEventExportRow.
+   ▼
+External table  (Athena ▸ recommended | Snowflake | BigQuery)
+   │  warehouse/ddl/*.sql — matches DecisionEventExportRow field-for-field.
+   ▼
+Your queries   (warehouse/queries/01..06)
+```
+
+**Recommended engine: Athena.** The platform runs on AWS S3, so Athena reads the
+JSONL in place with zero data movement. Snowflake (external stage over S3) is a
+clean alternative if that is already your warehouse. **BigQuery reads GCS, not
+S3** — that variant needs the JSONL mirrored to GCS or read via BigQuery Omni
+(cross-cloud caveat documented in `warehouse/ddl/bigquery_decision_events.sql`).
+
+**Honest caveats** (all documented in the DDL, repeated so you plan around them):
+
+- **JSONL, not Parquet** — the export avoids a heavy native Parquet dependency;
+  loaders ingest NDJSON natively.
+- **Keys are not date-partitioned by folder** — the capture date is in the file
+  _name_, not a `dt=YYYY-MM-DD/` _path_. The tables are unpartitioned today; a
+  query scans the whole `v1/` prefix. The DDL documents the future key change
+  (owned by the export job) that enables partition pruning.
+
+### 7.2 How labels arrive (and why they lag)
+
+The outcome label is **NULL at `/v1/decide` time** — capture happens before any
+funding decision exists. Two jobs fill it asynchronously, keyed on `decisionId`,
+**never** by the decide path (the captured feature columns are immutable):
+
+1. **`LabelBackfillJob` (~every 15 min)** fills `outcome_status` / `outcome_at` /
+   `funded_amount_cents` from funding/decline events — the early labels
+   (`funded`, `declined_post_offer`, `abandoned`).
+2. **Servicing (later)** supplies the repayment-performance labels
+   (`repaid` / `delinquent` / `charged_off`) — these arrive weeks-to-months after
+   capture, from the servicing pipeline.
+
+**Consequence: labels lag capture.** A row captured minutes ago is legitimately
+unlabelled — it is not missing, it just hasn't been labelled yet. So:
+
+- **Do the label-join on the warehouse side**, filtering
+  `outcome.outcomestatus IS NOT NULL` — that is exactly what
+  `warehouse/queries/04_labelled_training_set.sql` does.
+- **End your training window comfortably before "now"** (≥ the median label lag —
+  `01_data_health.sql` §1.6 measures it) so the labelled fraction is high and you
+  are not biasing toward fast-to-label outcomes (survivorship).
+- **Pin one `config_version` + `feature_schema_version`** per pull; a window
+  spanning a config or schema change is two cohorts, not one.
+
+### 7.3 Day-one connection checklist
 
 ```
+[ ] Get S3 READ access to s3://<WAREHOUSE_S3_BUCKET>/decision-events/v1/ (IAM:
+    s3:GetObject + s3:ListBucket on that prefix). Read-only — you never write here.
+[ ] Run the DDL for your engine (recommended: warehouse/ddl/athena_decision_events.sql).
+    Confirm the external table resolves the prefix and a `SELECT * ... LIMIT 5` returns rows.
+[ ] Run warehouse/queries/01_data_health.sql. Confirm: daily volume is sane,
+    decisionId is unique (append-only), required columns ~0% null, ONE schema
+    version in your window, and check the label-fill lag (§1.6).
+[ ] Run warehouse/queries/04_labelled_training_set.sql with a CLOSED window that
+    ends before now() and one pinned config_version. That is your first X⋈y pull.
+[ ] Confirm your X uses ONLY the §2 decision-input columns (FEATURE-DICTIONARY.md).
+    propensity_score is NOT a feature (leakage — query 06 uses it only as a baseline).
+[ ] Confirm merchant_id scoping for any per-tenant work (§1.2).
+```
+
+### 7.4 The ML engineer's integration point — registering a trained model
+
+When calibration evidence (`06_propensity_calibration.sql`) shows the linear
+scorer has headroom, the ML engineer swaps it via the **model registry** — no
+hot-path edit. The seam:
+
+- The served scorer is `ModelBackedPropensityScorer` (`propensity-scorer.ts`). It
+  **prefers a registered per-lender trained model** and falls back to the linear
+  coefficient scorer (`scorer.ts`) **byte-identically** when none is registered.
+  An empty registry ⇒ every lender takes the fallback ⇒ an unconfigured deploy is
+  identical to today (`propensity-scorer.ts` header — the load-bearing ADR-0028
+  invariant). Registering a model for lender A cannot perturb lender B's score.
+- A trained per-lender model implements the `LenderModel` contract
+  (`model-registry.ts`): a pure, deterministic `score(features) → integer 0..100`
+  over the allow-listed `PropensityFeatures` bag, pinned to an immutable
+  content-addressed `modelVersion`. The registry **fails closed** on a duplicate
+  version. Activation is a single env flip (`PROPENSITY_MODEL_VERSION`);
+  **rollback is the flip back to `linear-fallback`** (the byte-identical default).
+- §4–§5 above describe the applicant-level `PerLenderPropensity` seam; this
+  per-lender `LenderModel` seam is its production sibling. Both record the
+  producing `modelVersion` on every `DecisionEvent` so an examiner sees which
+  path ran.
+
+> **Validate before you activate.** A trained model does **not** go live on
+> calibration evidence alone. It must clear the SR 11-7 ladder in
+> [MODEL-GOVERNANCE.md](./MODEL-GOVERNANCE.md): `publish → shadow → fairness →
+activate`, with the **four-fifths fairness gate** (`05_fairness_monitor.sql`
+> mirrors it continuously) returning `passes: true` and the shadow comparison
+> proving the served offer set is unchanged. No rung may be skipped.
+
+### 7.5 The honest boundaries (do not cross them)
+
+- **Raw bureau PII is sealed in the vault, never in the warehouse.** The only
+  reference is `highsaleSnapshotId`; you cannot and must not decrypt it for
+  training. The allow-listed feature columns **are** the trainable projection.
+- **The feature surface is allow-listed and prohibited-basis-free** (12 CFR
+  1002.6). There is no `gender`/`race`/`marital`/`age`/`national_origin`/… column
+  to drop — it never existed. Do not re-derive one, and watch the live proxy
+  risks (`state` → geography, `brand` → vertical demographics; FEATURE-DICTIONARY
+  §4).
+- **Any new model must pass the four-fifths fairness gate + model validation
+  before production** (§7.4, MODEL-GOVERNANCE §3–§4). Fairness is a launch gate,
+  not a backlog item.
