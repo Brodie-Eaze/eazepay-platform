@@ -1,36 +1,48 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { offerFor, SAMPLE_LENDERS, withMeta } from '../../../../../../lib/api-v1/shared';
+import {
+  assertResourceOwnership,
+  requirePartnerSession,
+} from '../../../../../../lib/server-guards';
 
 /**
  * List offers for an application — `GET /api/v1/applications/[id]/offers`.
  *
- * Returns the offers aggregated from orchestration across every
- * eligible lender adapter that responded inside the SLA window.
- * Ranking is consumer-best by default (lowest total cost).
+ * SEC-C6: previously no auth whatsoever — served mock lender data
+ * (real product IDs, APR bands, SLA timings from SAMPLE_LENDERS) from
+ * a production-path route to any unauthenticated caller.
+ *
+ * Fixed:
+ *   1. `requirePartnerSession` — 401 on no session.
+ *   2. `assertResourceOwnership` — 404 on mismatch / not-found.
+ *   3. Mock data removed entirely. The real DB query is not yet
+ *      implemented; return 501 rather than serving fixture lender data
+ *      from a guarded production route.
+ *
+ * When the orchestration results table is wired, replace the 501 with
+ * a SELECT on `offers WHERE application_id = $1 AND partner_id = $auth`
+ * using the ownership-verified application record.
  */
 export async function GET(req: NextRequest, ctx: { params: { id: string } }) {
-  const url = new URL(req.url);
-  const amount = Number.parseInt(url.searchParams.get('amount_cents') ?? '1850000', 10);
-  const brand = url.searchParams.get('brand') ?? 'tradepay';
+  // SEC-C6-1: session gate — 401 if not authenticated.
+  const guard = await requirePartnerSession(req);
+  if (guard instanceof NextResponse) return guard;
 
-  const eligible = SAMPLE_LENDERS.filter((l) =>
-    l.brands.includes(brand as (typeof l.brands)[number]),
-  );
-  const offers = eligible.map((l) => offerFor(l, amount));
+  // SEC-C6-2: ownership — application must belong to this partner.
+  // 404 on mismatch to avoid confirming existence of foreign resources.
+  const ownership = await assertResourceOwnership(guard, ctx.params.id, 'application');
+  if (ownership) return ownership;
 
+  // Real offers query not yet implemented. Return 501 rather than
+  // serving mock lender data from a production route.
   return NextResponse.json(
-    withMeta(
-      {
-        application_id: ctx.params.id,
-        status: 'offers_ready',
-        ranking: 'consumer_best_total_cost',
-        offers,
-      },
-      {
-        endpoint: `GET /api/v1/applications/${ctx.params.id}/offers`,
-        brand,
-        amount_cents: amount,
-      },
-    ),
+    {
+      type: 'about:blank',
+      title: 'Not Implemented',
+      status: 501,
+      code: 'not_implemented',
+      detail: 'Offer retrieval from the orchestration results store is not yet implemented.',
+      instance: `/api/v1/applications/${ctx.params.id}/offers`,
+    },
+    { status: 501 },
   );
 }

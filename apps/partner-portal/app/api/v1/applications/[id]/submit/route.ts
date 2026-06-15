@@ -2,6 +2,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { idFor, problem, withMeta } from '../../../../../../lib/api-v1/shared';
 import { enforceCsrf } from '../../../../../../lib/csrf';
+import {
+  assertResourceOwnership,
+  requirePartnerSession,
+} from '../../../../../../lib/server-guards';
 
 /**
  * Submit application — `POST /api/v1/applications/[id]/submit`.
@@ -20,6 +24,16 @@ const BodySchema = z.object({
 });
 
 export async function POST(req: NextRequest, ctx: { params: { id: string } }) {
+  // SEC-C4: session gate — 401 if not authenticated. Must precede CSRF
+  // so unauthenticated callers get 401, not 403 (correct HTTP semantics).
+  const guard = await requirePartnerSession(req);
+  if (guard instanceof NextResponse) return guard;
+
+  // SEC-C4: ownership — application must belong to this partner.
+  // 404 on mismatch to avoid confirming existence of foreign resources.
+  const ownership = await assertResourceOwnership(guard, ctx.params.id, 'application');
+  if (ownership) return ownership;
+
   // SEC-205: explicit-consent submission must be CSRF-protected. A
   // cross-site forged POST could trigger orchestration (and downstream
   // soft-pull bureau hits) under a victim's account.

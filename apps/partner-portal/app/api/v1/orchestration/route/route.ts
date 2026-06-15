@@ -7,9 +7,15 @@ import {
   SAMPLE_LENDERS,
   withMeta,
 } from '../../../../../lib/api-v1/shared';
+import { requirePartnerSession } from '../../../../../lib/server-guards';
 
 /**
  * Orchestration route — `POST /api/v1/orchestration/route`.
+ *
+ * SEC-C3: previously fully open — returned the full lender waterfall
+ * (product IDs, APR bands, tier eligibility, SLA timings) to any
+ * unauthenticated caller. Fixed: `requirePartnerSession` as the first
+ * check; 401 on no session.
  *
  * Runs the tiered hybrid waterfall against the eligible lender set:
  * parallel within tier (5s soft / 8s hard timeout), waterfall across
@@ -28,6 +34,10 @@ const BodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  // SEC-C3: session gate — 401 if not authenticated.
+  const guard = await requirePartnerSession(req);
+  if (guard instanceof NextResponse) return guard;
+
   const raw = await req.json().catch(() => null);
   const parsed = BodySchema.safeParse(raw);
   if (!parsed.success) {

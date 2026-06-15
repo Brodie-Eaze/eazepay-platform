@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { idFor, problem, SAMPLE_LENDERS, withMeta } from '../../../../../lib/api-v1/shared';
 import { enforceCsrf } from '../../../../../lib/csrf';
+import { requirePartnerSession } from '../../../../../lib/server-guards';
 
 /**
  * Orchestration eligibility — `POST /api/v1/orchestration/evaluate`.
@@ -22,6 +23,12 @@ const BodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  // SEC-C5: session gate — 401 if not authenticated. Must precede CSRF
+  // so unauthenticated callers get 401, not 403 (correct HTTP semantics
+  // and avoids fingerprinting whether CSRF is enforced on open routes).
+  const guard = await requirePartnerSession(req);
+  if (guard instanceof NextResponse) return guard;
+
   // SEC-205: state-changing evaluation must be CSRF-protected. A
   // cross-site form-POST that triggers eligibility against a
   // victim-supplied application_id could probe lender match shape
