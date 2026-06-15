@@ -120,6 +120,10 @@ export const ENGINE_CONFIG_V1: EngineConfig = deepFreeze({
     A: { baseScore: 9000, aprBandBps: { minBps: 599, maxBps: 1499 } },
     B: { baseScore: 7500, aprBandBps: { minBps: 1499, maxBps: 2299 } },
     C: { baseScore: 6000, aprBandBps: { minBps: 2299, maxBps: 2999 } },
+    // maxBps 3599 = 35.99% — intentionally below MLA 36% cap (3600 bps) but the
+    // program-level MLA gate uses this tier ceiling as a coarse pre-filter only.
+    // The definitive MLA compliance gate is the post-quote MAPR filter in
+    // orchestration.service.ts that fires for mlaCovered=true borrowers.
     D: { baseScore: 4500, aprBandBps: { minBps: 2999, maxBps: 3599 } },
   },
   weights: {

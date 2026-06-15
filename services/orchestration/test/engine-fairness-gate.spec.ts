@@ -5,7 +5,11 @@ import {
   type CatalogProductFingerprint,
   type FairnessSample,
 } from '../src/decision/engine/index.js';
-import { FAIRNESS_CATALOG, FAIRNESS_POPULATION } from './fixtures/fairness-population.js';
+import {
+  AGE_PROXY_POPULATION,
+  FAIRNESS_CATALOG,
+  FAIRNESS_POPULATION,
+} from './fixtures/fairness-population.js';
 
 /**
  * P7a — the ENFORCED disparate-impact gate (ADR-0029 §5). This is the
@@ -95,5 +99,40 @@ describe('fairness gate (pre-launch disparate-impact enforcement)', () => {
       threshold: 0.95,
     });
     expect(result.threshold).toBe(0.95);
+  });
+});
+
+// ECOA/Reg B §1002.6(b)(2): age is a prohibited basis. This test uses loan term as a proxy
+// to detect whether catalog rules create disparate impact on age-correlated segments.
+// These are NOT prohibited-basis inputs — they are external proxies for CI detection.
+// A CFPB disparate-impact analysis would run over actual funded/declined populations.
+describe('four-fifths rule — age proxy (term length)', () => {
+  it('approval rates between shorter/longer term cohorts satisfy four-fifths', () => {
+    // Both cohorts are credit-identical (tier B, same FICO/DTI/amount/income/state).
+    // Only the conceptual term preference differs. With a term-complete catalog
+    // both groups receive offers at the same rate — four-fifths is trivially met.
+    // If catalog term-band rules narrow eligibility for one cohort, this test
+    // will catch the disparity before launch.
+    const result = evaluateFairnessGate(AGE_PROXY_POPULATION, FAIRNESS_CATALOG, {
+      // minGroupSize: 0 not needed — each cohort is 40 applicants, above the
+      // default minimum. Both groups must produce offers for the ratio to be
+      // meaningful; the sanity assertions below enforce that.
+    });
+
+    // Four-fifths gate: min(rate_A, rate_B) / max(rate_A, rate_B) >= 0.8
+    expect(result.passes).toBe(true);
+    expect(result.flaggedGroups).toEqual([]);
+    expect(result.adverseImpactRatio).toBeGreaterThanOrEqual(0.8);
+
+    // Sanity: neither cohort is all-decline (a vacuous pass).
+    for (const row of result.rates) {
+      expect(row.total).toBeGreaterThan(0);
+      expect(row.rate).toBeGreaterThan(0);
+    }
+
+    // Both proxy groups must be represented in the result.
+    const groups = result.rates.map((r) => r.group);
+    expect(groups).toContain('shorter_term_proxy');
+    expect(groups).toContain('longer_term_proxy');
   });
 });

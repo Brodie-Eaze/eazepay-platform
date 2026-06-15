@@ -100,6 +100,8 @@ enum ApplicationStatus {
   declined
   cancelled
   expired
+  no_offer           // marketplace routing fact — no lender matched; NOT a credit denial; no AAN required (CFPB exam: distinct from `declined`)
+  compliance_hold    // decision persisted but compliance record pending manual review
 }
 
 /// Hard-pull status for an OfferSelection (ADR-0034). The hard inquiry fires
@@ -569,11 +571,12 @@ model Application {
   /// on dashboards. Authoritative value lives on the snapshot row.
   creditTier          CreditTier? @map("credit_tier")
 
-  submittedAt DateTime? @map("submitted_at") @db.Timestamptz(6)
-  decisionAt  DateTime? @map("decision_at") @db.Timestamptz(6)
-  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(6)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  submittedAt    DateTime? @map("submitted_at") @db.Timestamptz(6)
+  decisionAt     DateTime? @map("decision_at") @db.Timestamptz(6)
+  expiresAt      DateTime? @map("expires_at") @db.Timestamptz(6)
+  aanDeadlineAt  DateTime? @map("aan_deadline_at") @db.Timestamptz(6) // ECOA §1002.9(a)(1): notice deadline = submittedAt + 30 days
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   offers           Offer[]
   contracts        Contract[]

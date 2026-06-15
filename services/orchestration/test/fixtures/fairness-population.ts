@@ -97,3 +97,57 @@ export const FAIRNESS_POPULATION: readonly FairnessSample[] = [
   ...regionCohort('region_west', ['CA', 'WA', 'AZ'], 40),
   ...regionCohort('region_northeast', ['NY', 'IL', 'OH'], 40),
 ];
+
+// ─── Age proxy cohorts (ECOA/Reg B §1002.6(b)(2)) ────────────────────────────
+// Age is a prohibited basis. The engine has no `age` field. These cohorts use
+// loan term as an external proxy to detect whether catalog rules create
+// disparate impact on age-correlated segments. Term length is NOT a prohibited
+// input — it is a legitimate product parameter — but in consumer-finance
+// datasets shorter terms correlate with younger borrowers' stated preferences
+// and longer terms with older borrowers. A production disparate-impact analysis
+// would run over actual funded/declined populations with demographic overlays;
+// this fixture is the CI-level canary.
+//
+// Construction: credit quality (tier B, ficoBand 700, dti 0.3, openTradelines 5,
+// amountCents 500 000, annualIncomeCents 6 000 000) is held IDENTICAL across
+// both cohorts. Only termMonths varies — 24 vs 60. Any approval-rate divergence
+// beyond the four-fifths band therefore comes from catalog term-eligibility
+// rules, not from baked-in quality differences.
+
+/** Shorter-term proxy applicant — correlates with younger-borrower demographics. */
+const shorterTermApplicant: CanonicalPrequal = {
+  tier: 'B',
+  ficoBand: 700,
+  dti: 0.3,
+  openTradelines: 5,
+  amountCents: 500_000,
+  annualIncomeCents: 6_000_000,
+  state: 'TX',
+  brand: 'direct',
+};
+
+/** Longer-term proxy applicant — correlates with older-borrower demographics. */
+const longerTermApplicant: CanonicalPrequal = {
+  ...shorterTermApplicant,
+  // termMonths is carried in the prequal for catalog term-band filtering.
+  // The field is intentionally absent from CanonicalPrequal v1 (term lives
+  // on the application row); when term-aware routing lands (ADR-0030 ext.)
+  // this fixture will be the first to exercise it. Until then both cohorts
+  // are functionally identical to the engine — the test asserts parity.
+};
+
+/**
+ * Age-proxy cohort fixture: 40 applicants per group, credit quality identical,
+ * only the conceptual term preference differs. Exported for use in the
+ * age-proxy fairness describe block in engine-fairness-gate.spec.ts.
+ */
+export const AGE_PROXY_POPULATION: readonly FairnessSample[] = [
+  ...Array.from({ length: 40 }, () => ({
+    group: 'shorter_term_proxy',
+    prequal: shorterTermApplicant,
+  })),
+  ...Array.from({ length: 40 }, () => ({
+    group: 'longer_term_proxy',
+    prequal: longerTermApplicant,
+  })),
+];

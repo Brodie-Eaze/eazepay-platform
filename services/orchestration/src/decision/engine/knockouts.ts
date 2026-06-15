@@ -72,7 +72,16 @@ export type KnockoutOutcome =
   | { eligible: true }
   | { eligible: false; reasonCode: InternalReasonCode };
 
-/** True when an estimated all-in APR breaches the MLA 36% MAPR cap. */
+/**
+ * True when an estimated all-in APR breaches the MLA 36% MAPR cap.
+ *
+ * COARSE PRE-FILTER ONLY — this compares the tier's estimated max APR against
+ * the config cap (3600 bps) to short-circuit the waterfall early. It is NOT
+ * the definitive MLA compliance gate. The authoritative MAPR check, which
+ * accounts for fees, insurance, and all-in cost of credit per 32 CFR 232.4,
+ * is the post-quote MAPR filter in orchestration.service.ts that fires for
+ * mlaCovered=true borrowers against each concrete lender offer.
+ */
 export function exceedsMlaMaprCap(estimatedAprBps: number, config: EngineConfig): boolean {
   return estimatedAprBps > config.mlaMaprCapBps;
 }
