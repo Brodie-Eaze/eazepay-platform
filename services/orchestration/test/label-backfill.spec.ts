@@ -124,24 +124,38 @@ function makePrisma(store: Store) {
     throw new Error(`unexpected queryRaw: ${text}`);
   };
 
-  // $executeRaw is the guarded UPDATE. The job calls it as a raw tagged
-  // template: $executeRaw`UPDATE ... SET outcome_status=${status} ... WHERE
-  // id=${eventId}::uuid AND outcome_status IS NULL`. Values arrive positionally:
-  // [status, outcomeAt, fundedAmountCents, eventId].
-  const executeRaw = async (strings: TemplateStringsArray, ...values: unknown[]) => {
-    const [status, outcomeAt, fundedAmountCents, eventId] = values as [
-      string,
-      Date,
-      bigint | null,
-      string,
-    ];
-    const row = store.events.find((e) => e.id === eventId);
-    if (!row) return 0;
-    if (row.outcome_status !== null) return 0; // idempotency guard — already labelled
-    row.outcome_status = status;
-    row.outcome_at = outcomeAt;
-    row.funded_amount_cents = fundedAmountCents;
-    return 1;
+  // $executeRaw receives a Prisma.Sql object (bulk VALUES UPDATE pattern).
+  // Sniff the sql text to determine which status is being written, then
+  // parse the values array in strides matching the VALUES column count.
+  const executeRaw = async (sqlObj: unknown) => {
+    const { sql, values } = sqlObj as { sql: string; values: readonly unknown[] };
+    let status: string;
+    let stride: number;
+    if (sql.includes("= 'funded'")) {
+      status = 'funded';
+      stride = 3; // (id::uuid, outcome_at::timestamptz, funded_amount_cents::bigint)
+    } else if (sql.includes("= 'declined'")) {
+      status = 'declined';
+      stride = 2; // (id::uuid, outcome_at::timestamptz)
+    } else if (sql.includes("= 'abandoned'")) {
+      status = 'abandoned';
+      stride = 2;
+    } else {
+      throw new Error(`unexpected executeRaw SQL: ${sql}`);
+    }
+    let count = 0;
+    for (let i = 0; i < values.length; i += stride) {
+      const eventId = values[i] as string;
+      const outcomeAt = values[i + 1] as Date;
+      const fundedAmountCents = stride === 3 ? (values[i + 2] as bigint | null) : null;
+      const row = store.events.find((e) => e.id === eventId);
+      if (!row || row.outcome_status !== null) continue;
+      row.outcome_status = status;
+      row.outcome_at = outcomeAt;
+      row.funded_amount_cents = fundedAmountCents;
+      count++;
+    }
+    return count;
   };
 
   return { $queryRaw: queryRaw, $executeRaw: executeRaw } as never;
@@ -284,24 +298,26 @@ describe('LabelBackfillJob', () => {
 
     const prisma = makePrisma(store) as {
       $queryRaw: (...a: unknown[]) => Promise<unknown>;
-      $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+      $executeRaw: (sqlObj: unknown) => Promise<number>;
     };
     const realExec = prisma.$executeRaw;
-    prisma.$executeRaw = async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      captured.push(values);
-      return realExec(strings, ...values);
+    // Bulk UPDATE: $executeRaw receives a Prisma.Sql object; bound values are
+    // in .values — no status string (it's hardcoded in the SQL text).
+    prisma.$executeRaw = async (sqlObj: unknown) => {
+      const { values } = sqlObj as { values: readonly unknown[] };
+      captured.push([...values]);
+      return realExec(sqlObj);
     };
     const job = new LabelBackfillJob(prisma as never, null);
 
     await job.run();
 
-    // Exactly one write; its bound values are [status, outcomeAt, amount, id].
+    // Exactly one batch write; bound values are [eventId, outcomeAt, fundedAmountCents].
     expect(captured).toHaveLength(1);
-    const [status, outcomeAt, amount, eventId] = captured[0];
-    expect(status).toBe('funded');
+    const [eventId, outcomeAt, amount] = captured[0];
+    expect(eventId).toBe('evt_f');
     expect(outcomeAt).toEqual(fundedAt);
     expect(amount).toBe(700_000n);
-    expect(eventId).toBe('evt_f');
     // No consumer identifier / prohibited-basis field anywhere in the payload.
     const serialized = JSON.stringify(captured[0], (_k, v) =>
       typeof v === 'bigint' ? v.toString() : v,

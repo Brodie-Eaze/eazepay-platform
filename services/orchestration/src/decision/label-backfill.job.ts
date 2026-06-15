@@ -304,10 +304,23 @@ export class LabelBackfillJob {
       LIMIT ${BATCH_SIZE}
     `);
 
-    let n = 0;
-    for (const r of rows) {
-      n += await this.writeLabel(r.event_id, 'abandoned', r.outcome_at, null);
-    }
-    return n;
+    if (rows.length === 0) return 0;
+
+    const valueFragments = rows.map(
+      (r) => Prisma.sql`(${r.event_id}::uuid, ${r.outcome_at}::timestamptz)`,
+    );
+
+    const updated = await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE decision_events AS de
+         SET outcome_status      = 'abandoned',
+             outcome_at          = v.outcome_at,
+             funded_amount_cents = NULL
+        FROM (VALUES ${Prisma.join(valueFragments)})
+               AS v(id, outcome_at)
+       WHERE de.id = v.id
+         AND de.outcome_status IS NULL
+    `);
+
+    return Number(updated);
   }
 }
