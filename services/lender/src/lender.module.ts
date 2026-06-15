@@ -8,6 +8,12 @@ import { UsBankAvvanceLenderAdapter } from './adapters/us-bank-avvance.adapter.j
 import { EngineTechLenderAdapter } from './adapters/engine-tech.adapter.js';
 import { QueenStreetLenderAdapter } from './adapters/queen-street.adapter.js';
 import { CoveredCareLenderAdapter } from './adapters/covered-care.adapter.js';
+import { LightStreamLenderAdapter } from './adapters/lightstream.adapter.js';
+import { SoFiLenderAdapter } from './adapters/sofi.adapter.js';
+import { UpgradeLenderAdapter } from './adapters/upgrade.adapter.js';
+import { LendingClubLenderAdapter } from './adapters/lendingclub.adapter.js';
+import { AvantLenderAdapter } from './adapters/avant.adapter.js';
+import { PrismCashflowLenderAdapter } from './adapters/prism-cashflow.adapter.js';
 import { LenderRegistry } from './lender-registry.service.js';
 import { LENDER_ADAPTERS } from './ports/lender-adapter.port.js';
 import { PRISMA } from './internal/tokens.js';
@@ -30,7 +36,13 @@ export type LenderAdapterKey =
   | 'us_bank_avvance'
   | 'engine_tech'
   | 'queen_street'
-  | 'covered_care';
+  | 'covered_care'
+  | 'lightstream'
+  | 'sofi'
+  | 'upgrade'
+  | 'lendingclub'
+  | 'avant'
+  | 'prism_cashflow';
 
 export interface LenderModuleOptions {
   prismaToken: symbol | string | (abstract new (...args: never[]) => PrismaClient);
@@ -63,6 +75,18 @@ export class LenderModule {
           return QueenStreetLenderAdapter;
         case 'covered_care':
           return CoveredCareLenderAdapter;
+        case 'lightstream':
+          return LightStreamLenderAdapter;
+        case 'sofi':
+          return SoFiLenderAdapter;
+        case 'upgrade':
+          return UpgradeLenderAdapter;
+        case 'lendingclub':
+          return LendingClubLenderAdapter;
+        case 'avant':
+          return AvantLenderAdapter;
+        case 'prism_cashflow':
+          return PrismCashflowLenderAdapter;
       }
     });
 
@@ -77,6 +101,12 @@ export class LenderModule {
           | EngineTechLenderAdapter
           | QueenStreetLenderAdapter
           | CoveredCareLenderAdapter
+          | LightStreamLenderAdapter
+          | SoFiLenderAdapter
+          | UpgradeLenderAdapter
+          | LendingClubLenderAdapter
+          | AvantLenderAdapter
+          | PrismCashflowLenderAdapter
         >
       ) => instances,
       inject: adapterClasses,

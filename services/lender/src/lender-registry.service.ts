@@ -170,6 +170,223 @@ const SEEDS: Seed[] = [
       },
     ],
   },
+  // ── Production-shaped prime-tier personal-loan lenders ──────────────────
+  // All env-gated: adapters throw `<key>_pending_api_credentials` until base
+  // URL + key land, and `<key>_lead_provider_not_wired` until the vault-backed
+  // PII provider is wired. Seeded so orchestration can resolve the adapterKey
+  // and the operator can flip `enabled` once credentials + provider land.
+  // Prime envelope: $5,000–$100,000, 24–84 months, all-states (permittedStates
+  // empty = no state restriction; see listEnabled()).
+  {
+    adapterKey: 'lightstream',
+    legalName: 'Truist Bank',
+    lenderOfRecord: 'Truist Bank (LightStream)',
+    tier: 'prime',
+    priority: 150,
+    products: [
+      {
+        productKey: 'lightstream_personal',
+        name: 'LightStream Personal',
+        category: 'personal',
+        minAmountCents: 500_000n, // $5,000
+        maxAmountCents: 10_000_000n, // $100,000
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+      {
+        productKey: 'lightstream_home_improvement',
+        name: 'LightStream Home Improvement',
+        category: 'home_improvement',
+        minAmountCents: 500_000n,
+        maxAmountCents: 10_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+      {
+        productKey: 'lightstream_auto',
+        name: 'LightStream Auto',
+        category: 'auto',
+        minAmountCents: 500_000n,
+        maxAmountCents: 10_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+    ],
+  },
+  {
+    adapterKey: 'sofi',
+    legalName: 'SoFi Bank, N.A.',
+    lenderOfRecord: 'SoFi Bank, N.A.',
+    tier: 'prime',
+    priority: 155,
+    products: [
+      {
+        productKey: 'sofi_personal',
+        name: 'SoFi Personal',
+        category: 'personal',
+        minAmountCents: 500_000n, // $5,000
+        maxAmountCents: 10_000_000n, // $100,000
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+      {
+        productKey: 'sofi_consolidation',
+        name: 'SoFi Debt Consolidation',
+        category: 'consolidation',
+        minAmountCents: 500_000n,
+        maxAmountCents: 10_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+    ],
+  },
+  {
+    adapterKey: 'upgrade',
+    legalName: 'Upgrade, Inc.',
+    lenderOfRecord: 'Upgrade, Inc. (loans by partner banks)',
+    tier: 'prime',
+    priority: 160,
+    products: [
+      {
+        productKey: 'upgrade_personal',
+        name: 'Upgrade Personal',
+        category: 'personal',
+        minAmountCents: 500_000n, // $5,000
+        maxAmountCents: 10_000_000n, // $100,000
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+      {
+        productKey: 'upgrade_home_improvement',
+        name: 'Upgrade Home Improvement',
+        category: 'home_improvement',
+        minAmountCents: 500_000n,
+        maxAmountCents: 10_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+      {
+        productKey: 'upgrade_consolidation',
+        name: 'Upgrade Debt Consolidation',
+        category: 'consolidation',
+        minAmountCents: 500_000n,
+        maxAmountCents: 10_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 84,
+        permittedStates: [],
+      },
+    ],
+  },
+  // ── Production-shaped near-prime-tier personal-loan lenders ─────────────
+  // Near-prime envelope: $2,000–$50,000, 24–60 months, all-states.
+  {
+    adapterKey: 'lendingclub',
+    legalName: 'LendingClub Bank, N.A.',
+    lenderOfRecord: 'LendingClub Bank, N.A.',
+    tier: 'near_prime',
+    priority: 240,
+    products: [
+      {
+        productKey: 'lendingclub_personal',
+        name: 'LendingClub Personal',
+        category: 'personal',
+        minAmountCents: 200_000n, // $2,000
+        maxAmountCents: 5_000_000n, // $50,000
+        minTermMonths: 24,
+        maxTermMonths: 60,
+        permittedStates: [],
+      },
+      {
+        productKey: 'lendingclub_consolidation',
+        name: 'LendingClub Debt Consolidation',
+        category: 'consolidation',
+        minAmountCents: 200_000n,
+        maxAmountCents: 5_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 60,
+        permittedStates: [],
+      },
+      {
+        productKey: 'lendingclub_medical',
+        name: 'LendingClub Medical',
+        category: 'medical',
+        minAmountCents: 200_000n,
+        maxAmountCents: 5_000_000n,
+        minTermMonths: 24,
+        maxTermMonths: 60,
+        permittedStates: [],
+      },
+    ],
+  },
+  {
+    adapterKey: 'avant',
+    legalName: 'WebBank',
+    lenderOfRecord: 'WebBank (Avant)',
+    tier: 'near_prime',
+    priority: 245,
+    products: [
+      {
+        productKey: 'avant_personal',
+        name: 'Avant Personal',
+        category: 'personal',
+        minAmountCents: 200_000n, // $2,000
+        maxAmountCents: 5_000_000n, // $50,000
+        minTermMonths: 24,
+        maxTermMonths: 60,
+        permittedStates: [],
+      },
+    ],
+  },
+  // ── Specialty / last-resort: cash-flow underwriting (subprime tier) ─────
+  // Prism underwrites thin-file / credit-invisible applicants on bank-
+  // transaction cash-flow data (NOT a bureau score), so it sits LAST in the
+  // waterfall. Envelope: $500–$25,000, 6–48 months, all-states.
+  {
+    adapterKey: 'prism_cashflow',
+    legalName: 'Prism Data, Inc.',
+    lenderOfRecord: 'Prism Data (cash-flow underwriting)',
+    tier: 'subprime',
+    priority: 300,
+    products: [
+      {
+        productKey: 'prism_cashflow_personal',
+        name: 'Prism Cash-Flow Personal',
+        category: 'personal',
+        minAmountCents: 50_000n, // $500
+        maxAmountCents: 2_500_000n, // $25,000
+        minTermMonths: 6,
+        maxTermMonths: 48,
+        permittedStates: [],
+      },
+      {
+        productKey: 'prism_cashflow_medical',
+        name: 'Prism Cash-Flow Medical',
+        category: 'medical',
+        minAmountCents: 50_000n,
+        maxAmountCents: 2_500_000n,
+        minTermMonths: 6,
+        maxTermMonths: 48,
+        permittedStates: [],
+      },
+      {
+        productKey: 'prism_cashflow_retail',
+        name: 'Prism Cash-Flow Retail',
+        category: 'retail',
+        minAmountCents: 50_000n,
+        maxAmountCents: 2_500_000n,
+        minTermMonths: 6,
+        maxTermMonths: 48,
+        permittedStates: [],
+      },
+    ],
+  },
 ];
 
 @Injectable()
