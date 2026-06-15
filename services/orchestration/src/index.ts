@@ -4,3 +4,9 @@ export * from './booking.controller.js';
 export * from './decision/decision.service.js';
 export * from './decision/policy.js';
 export * from './decision/engine/index.js';
+// DS/ML warehouse pipeline (Wave 1) — label backfill + warehouse export + the
+// timed scheduler. Exported so the outer app can bind LabelBackfillOptions and
+// the dsPipelineCron gate, and so tests can import the job directly.
+export * from './decision/warehouse-export.job.js';
+export * from './decision/label-backfill.job.js';
+export * from './decision/ds-pipeline-scheduler.service.js';

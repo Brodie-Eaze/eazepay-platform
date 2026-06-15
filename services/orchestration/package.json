@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@eazepay/service-audit": "workspace:*",
     "@eazepay/service-auth": "workspace:*",
     "@eazepay/service-compliance-doc": "workspace:*",
     "@eazepay/service-lender": "workspace:*",
@@ -19,6 +20,7 @@
     "@eazepay/shared-utils": "workspace:*",
     "@nestjs/common": "^10.4.0",
     "@nestjs/core": "^10.4.0",
+    "@nestjs/schedule": "^4.1.0",
     "@nestjs/swagger": "^7.4.0",
     "@prisma/client": "^5.22.0",
     "reflect-metadata": "^0.2.2",
