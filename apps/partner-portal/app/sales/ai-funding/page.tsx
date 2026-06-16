@@ -1039,14 +1039,15 @@ const SLIDES_RAW: Slide[] = [
         </Reveal>
         <Reveal delay={240}>
           <div className="sld-cover-wordmark">
-            <span className="grad-blue-deep">Med</span>
-            <span className="grad-blue">Pay</span>
+            <span className="grad-blue-deep">AI&nbsp;</span>
+            <span className="grad-blue">Funding</span>
           </div>
         </Reveal>
         <Reveal delay={360}>
-          <div className="sld-cover-tagline">Outcomes when it matters most.</div>
+          <div className="sld-cover-tagline">Approve more buyers at the consult.</div>
           <div className="sld-cover-subtagline">
-            A lender you can depend on. A platform you can depend on as a business owner.
+            Soft-pull pre-qual, a real-time lender marketplace, and merchant-direct funding — one
+            platform built for elective care.
           </div>
         </Reveal>
         <Reveal delay={480}>
@@ -1191,6 +1192,18 @@ function Reveal({
     const el = ref.current;
     if (!el) return;
     const stackRoot = document.querySelector('.sld-stack-root');
+
+    // Reveal immediately if the element is already within the viewport on
+    // mount. The IntersectionObserver can fail to fire for the first slide
+    // (already in view at scroll 0) on some browsers / scroll-snap roots —
+    // that left the landing/cover slide blank. This guarantees it never does.
+    const rect = el.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    if (rect.top < vh && rect.bottom > 0) {
+      setVisible(true);
+      return;
+    }
+
     const obs = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
