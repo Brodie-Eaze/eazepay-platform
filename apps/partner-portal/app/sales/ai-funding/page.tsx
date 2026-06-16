@@ -1065,7 +1065,7 @@ const SLIDES_RAW: Slide[] = [
         <Reveal delay={600}>
           <div className="sld-cover-hint">
             <span className="sld-cover-hint-arrow">↓</span>
-            <span>Scroll to begin · 30 slides · ~15 min</span>
+            <span>Scroll to begin · ~12 min</span>
           </div>
         </Reveal>
       </div>
@@ -1153,10 +1153,8 @@ const NARRATIVE_ORDER = [
   11, // 19 · Economics calc (interactive)
   29, // 20 · The compound effect (NEW · 12-month projection)
 
-  // ACT 4 — Verticals
-  20, // 21 · Vertical: Dental clinics
-  21, // 22 · Vertical: Med spas
-  22, // 23 · Vertical: Derm · Vet · Vision
+  // ACT 4 — Verticals (elective care only — no trades/coaching)
+  20, // · Vertical: Healthcare + elective care
 
   // ACT 5 — Trust + decide
   13, // 25 · Vs competitors
@@ -2010,8 +2008,8 @@ function MoneyBreakdown(): JSX.Element {
       pct: '15.5%',
     },
     {
-      k: 'Truck-roll + estimator costs',
-      sub: 'fuel + opportunity cost on no-fund visits',
+      k: 'Front-desk chase + re-consults',
+      sub: 'staff time chasing unfunded treatment plans',
       v: '$96,000',
       pct: '6.8%',
     },
@@ -2446,33 +2444,33 @@ function WhoIsItFor(): JSX.Element {
   const verticals = [
     {
       code: 'V01',
-      name: 'Healthcare + elective',
+      name: 'Dental + orthodontics',
       ticket: '$2k – $50k',
-      who: 'Dental, med spa, derm, vet, vision, surgical',
+      who: 'Implants, full-arch, ortho, clear aligners, cosmetic, perio',
     },
     {
       code: 'V02',
-      name: 'Home services',
-      ticket: '$3k – $30k',
-      who: 'HVAC, roofing, restoration, pool, landscaping, plumbing',
+      name: 'Med spa + aesthetics',
+      ticket: '$2k – $30k',
+      who: 'Injectables, laser, body contouring, skin, hair, memberships',
     },
     {
       code: 'V03',
-      name: 'Solar + clean energy',
-      ticket: '$10k – $80k',
-      who: 'Residential solar, batteries, EV chargers, home electrification',
+      name: 'Dermatology + plastic surgery',
+      ticket: '$3k – $50k',
+      who: 'Cosmetic derm, Mohs, breast + body, rhinoplasty, reconstruction',
     },
     {
       code: 'V04',
-      name: 'Construction + remodel',
-      ticket: '$5k – $100k',
-      who: 'Kitchen + bath, additions, ADUs, custom builds, contractors',
+      name: 'Veterinary',
+      ticket: '$2k – $25k',
+      who: 'Surgery, oncology, emergency + specialty, dental, end-of-life care',
     },
     {
       code: 'V05',
-      name: 'Coaching + pro services',
-      ticket: '$2k – $40k',
-      who: 'Coaches, masterminds, trade schools, legal + immigration, consultants',
+      name: 'Vision + hearing',
+      ticket: '$3k – $40k',
+      who: 'LASIK, cataract, premium lenses, oculoplastics, hearing aids',
     },
   ];
   return (
@@ -2485,8 +2483,8 @@ function WhoIsItFor(): JSX.Element {
       </Reveal>
       <Reveal delay={120}>
         <h2 className="sld-h2">
-          <span className="grad-blue-deep">Built for high-ticket,</span>{' '}
-          <span className="grad-blue">advisory-sale businesses.</span>
+          <span className="grad-blue-deep">Built for high-ticket</span>{' '}
+          <span className="grad-blue">elective-care practices.</span>
         </h2>
       </Reveal>
       <Reveal delay={240}>
