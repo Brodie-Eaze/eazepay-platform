@@ -60,6 +60,27 @@ export function buildAdverseActionNotice(input: {
   bureau?: BureauContributor;
   policyVersion: string;
 }): AdverseActionNoticeContent {
+  // FCRA §615(a)(1)/§1100F mandatory-disclosure check (ADR-0035). When the
+  // bureau block asserts a numerical score was USED in the decision, the score
+  // AND its range MUST be present — a notice that claims a score drove the
+  // action but omits the score/range is a statutory defect. Fail LOUD (same
+  // discipline as the ECOA-02 reason-code mapper) rather than ship a defective
+  // notice. The key-factors list (§609(f)) is best-effort: a bureau may return
+  // none, and an empty factor list is not itself a §615(a)(1) violation.
+  if (input.bureau?.scoreWasUsed) {
+    const b = input.bureau;
+    const missing: string[] = [];
+    if (typeof b.score !== 'number' || !Number.isFinite(b.score)) missing.push('score');
+    if (!b.scoreRangeDisplay) missing.push('scoreRangeDisplay');
+    if (missing.length > 0) {
+      throw new Error(
+        `adverse_action_builder: FCRA §615(a)(1) requires the credit score and its range when a score was used in the decision, but [${missing.join(
+          ', ',
+        )}] ${missing.length === 1 ? 'is' : 'are'} missing — refusing to render a notice that asserts a score was used but does not disclose it`,
+      );
+    }
+  }
+
   // Map raw → Reg B taxonomy (dedup + ≤4). Throws on unmappable codes.
   const taxonomyCodes = normalizeDeclineCodes(input.reasonCodes);
   const reasons: string[] = [];

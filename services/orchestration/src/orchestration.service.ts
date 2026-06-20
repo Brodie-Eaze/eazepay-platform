@@ -13,7 +13,7 @@ import type {
 import { resolveBook } from '@eazepay/service-lender';
 import { NOTIFY_PORT, type NotifyPort } from '@eazepay/service-notification';
 import type { RiskService } from '@eazepay/service-risk';
-import type { ComplianceDocService } from '@eazepay/service-compliance-doc';
+import type { ComplianceDocService, AanBureauDisclosure } from '@eazepay/service-compliance-doc';
 import { WEBHOOK_PUBLISHER, type WebhookPublisher } from '@eazepay/service-webhook';
 import { PRISMA } from './internal/tokens.js';
 import type { DecisionService } from './decision/decision.service.js';
@@ -178,7 +178,17 @@ export class OrchestrationService {
    * the application is already correctly `declined`; what failed is the
    * notice artifact, which the audit row now flags for remediation).
    */
-  private async fireAdverseActionNotice(applicationId: string): Promise<void> {
+  private async fireAdverseActionNotice(
+    applicationId: string,
+    // G1 / ADR-0035: when a numerical credit score drove the decline, the AAN
+    // must carry the FCRA §615(a)(1)/§1100F score disclosure (bureau identity +
+    // contact, the score, its range, and the §609(f) key factors). The
+    // disclosure is a typed, de-identified projection built at decline time
+    // from the live soft-pull — it is consumer credit data, so it rides ONLY on
+    // this notice path and is NEVER logged. Absent (e.g. riskScore-fallback
+    // decline, no score used), the notice renders without the score block.
+    disclosure?: AanBureauDisclosure,
+  ): Promise<void> {
     if (!this.complianceDoc) {
       // No compliance-doc service wired is itself a misconfiguration for a
       // regulated decline path — record it loudly rather than no-op.
@@ -191,7 +201,13 @@ export class OrchestrationService {
     }
 
     const attempt = async (): Promise<void> => {
-      await this.complianceDoc!.generateAdverseActionNoticeForApplication(applicationId);
+      await this.complianceDoc!.generateAdverseActionNoticeForApplication(
+        applicationId,
+        // PII-first: pass the §615(a)(1) disclosure ONLY when present; the
+        // generate call resolves the CRA contact from its registry and renders
+        // the score block mandatorily when scoreWasUsed is true.
+        disclosure ? { disclosure } : undefined,
+      );
     };
 
     try {
@@ -260,6 +276,11 @@ export class OrchestrationService {
      *  (completeAsDeclined / completeAsDeclinedAfterHardPull). Must NOT be set
      *  on NO_OFFER or operational-error paths. ECOA-02 / FCRA §615(a). */
     firesAan?: boolean;
+    /** G1 / ADR-0035: the FCRA §615(a)(1) credit-score disclosure to thread into
+     *  the AAN. Only set on score-driven credit-denial paths (a real soft-pull
+     *  drove the decision). De-identified credit data — forwarded straight to
+     *  the notice generator, never logged. Ignored unless firesAan is true. */
+    aanDisclosure?: AanBureauDisclosure;
     payload?: Record<string, unknown>;
     subjectType?: string;
     subjectId?: string;
@@ -271,7 +292,7 @@ export class OrchestrationService {
     // This is intentionally strict: firesAan must be explicitly true, not just
     // truthy, to prevent accidental broadening through refactors.
     if (input.firesAan === true && input.subjectType === 'Application' && input.subjectId) {
-      await this.fireAdverseActionNotice(input.subjectId);
+      await this.fireAdverseActionNotice(input.subjectId, input.aanDisclosure);
     }
 
     // Outbound merchant webhook (mirrors the consumer notification).
@@ -440,6 +461,12 @@ export class OrchestrationService {
     const creditPullPath: 'crs-softpull' | 'riskscore-fallback' =
       softPull !== null ? 'crs-softpull' : 'riskscore-fallback';
 
+    // G1 / ADR-0035: the FCRA §615(a)(1) score disclosure for any AAN this run
+    // may fire. Built once from the live soft-pull (undefined when no real pull
+    // drove the decision). De-identified credit data — passed ONLY into the AAN
+    // path via fireNotify(aanDisclosure); never logged or persisted to the spine.
+    const aanDisclosure = this.toAanDisclosure(softPull);
+
     const ASSUMED_ANNUAL_INCOME_CENTS = 7_200_000; // $6k/mo × 12 — MVP placeholder
     // mlaCovered comes ONLY from a real pull; absent a pull it is false (the
     // 36% MLA cap must never over-block a civilian at prequal — ADR-0030).
@@ -561,6 +588,9 @@ export class OrchestrationService {
         userId: app.userId,
         templateKey: 'application.declined',
         firesAan: true, // L4: engine knockout is a credit denial — AAN required (FCRA §615(a))
+        // G1/ADR-0035: §615(a)(1) score disclosure when a real bureau score
+        // drove this knockout (undefined on the riskScore-fallback path).
+        aanDisclosure,
         payload: { reasonCodes },
         subjectType: 'Application',
         subjectId: app.id,
@@ -777,6 +807,9 @@ export class OrchestrationService {
         userId: app.userId,
         templateKey: 'application.declined',
         firesAan: true, // L4: all-lender waterfall decline is a credit denial — AAN required (FCRA §615(a))
+        // G1/ADR-0035: §615(a)(1) score disclosure when a real bureau score
+        // drove the decision (undefined on the riskScore-fallback path).
+        aanDisclosure,
         payload: { reasonCodes: persistOutcome.reasonCodes },
         subjectType: 'Application',
         subjectId: app.id,
@@ -1055,6 +1088,41 @@ export class OrchestrationService {
     if (fico >= 670) return 'B';
     if (fico >= 580) return 'C';
     return 'D';
+  }
+
+  /**
+   * G1 / ADR-0035: build the FCRA §615(a)(1)/§1100F credit-score disclosure for
+   * the adverse-action notice from a live CRS soft-pull.
+   *
+   * A real pull that returned a numerical FICO IS a score "used in" the
+   * decision — the engine tier (and therefore the disposition) is derived from
+   * `pull.fico` via `toEngineTierFromPull`. So `scoreWasUsed` is true exactly
+   * when the pull carried a finite FICO; the FICO is the score, and FICO's model
+   * range is 300–850. A thin-file pull (null FICO) ran on no score, so no score
+   * is disclosed (`scoreWasUsed: false`) — inventing one would itself be an FCRA
+   * defect.
+   *
+   * SEAM (ADR-0035): the §609(f) KEY FACTORS and a bureau-specific attribution
+   * are computed by the read-only CRS adapter (`mapResult`) but dropped at the
+   * `attemptPull()` narrowing into `CrsSoftPull`, which this call site cannot
+   * widen. They are therefore omitted here today; the moment the projection
+   * surfaces them they flow straight through `keyFactors` with no further change.
+   * Nothing is fabricated — only the genuinely-available FICO + its range are
+   * disclosed. The bureau key is the aggregator of record ('crs'); its consumer
+   * contact is resolved in compliance-doc's CRA registry.
+   */
+  private toAanDisclosure(pull: CrsSoftPull | null): AanBureauDisclosure | undefined {
+    // No real pull → no bureau report contributed → no §615(a)(1) disclosure
+    // (the decision ran on the riskScore fallback path).
+    if (pull === null) return undefined;
+    const fico = pull.fico;
+    const scoreWasUsed = typeof fico === 'number' && Number.isFinite(fico);
+    return {
+      bureauKey: 'crs',
+      scoreWasUsed,
+      ...(scoreWasUsed ? { score: fico, scoreRangeLow: 300, scoreRangeHigh: 850 } : {}),
+      // keyFactors intentionally omitted — see SEAM note above.
+    };
   }
 
   private async completeAsDeclined(

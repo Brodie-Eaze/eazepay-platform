@@ -66,6 +66,45 @@ export interface BureauContributor {
   /** Up to 4 key factors (FCRA §609(f)) the bureau identified — not the
    *  Reg B reasons for the decision but the score-impacting factors. */
   keyFactors?: string[];
+  /**
+   * FCRA §615(a)(1)/§1100F: a numerical credit score was USED in taking the
+   * adverse action. When true, the renderer MUST emit the credit-score
+   * disclosure sub-block (score + range + key factors) and the builder
+   * validates that `score` and `scoreRangeDisplay` are present — a notice that
+   * asserts a score was used but omits it is a statutory defect (ADR-0035).
+   * When false/undefined, the bureau block may still name the CRA but no score
+   * is disclosed (none drove the decision; inventing one is itself a defect).
+   */
+  scoreWasUsed?: boolean;
+}
+
+/**
+ * The §615(a)(1) credit-score disclosure as the orchestration layer holds it at
+ * decline time — the bureau identity (a stable code, not free text), the
+ * numeric score the decision used, the score model's range, and the ≤4
+ * impact-ordered key factors (FCRA §609(f)). The CRA contact details are NOT
+ * carried here: they are resolved from a vetted per-bureau registry in
+ * `bureau-contributor.ts` so a consumer can never receive a blank or fabricated
+ * CRA address (ADR-0035).
+ *
+ * `scoreWasUsed` is the load-bearing flag: when a numerical score drove the
+ * decision it is true, and the score/range MUST be present. When the decision
+ * ran on a thin file / fallback path no score is disclosed.
+ */
+export interface AanBureauDisclosure {
+  /** Stable bureau identifier — e.g. 'crs', 'experian', 'equifax',
+   *  'transunion'. Maps to the CRA registry for identity + contact. */
+  bureauKey: string;
+  /** FCRA §615(a)(1): a numerical credit score was used in the decision. */
+  scoreWasUsed: boolean;
+  /** The score the decision used. Required when `scoreWasUsed` is true. */
+  score?: number | null;
+  /** Low/high of the score model's range (FICO = 300/850). Required when
+   *  `scoreWasUsed` is true. */
+  scoreRangeLow?: number | null;
+  scoreRangeHigh?: number | null;
+  /** ≤4 impact-ordered key factors (FCRA §609(f)). */
+  keyFactors?: string[];
 }
 
 export interface AdverseActionNoticeContent {

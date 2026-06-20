@@ -102,12 +102,31 @@ export async function renderAdverseActionPdf(content: AdverseActionNoticeContent
     doc.text(`${b.city}, ${b.state} ${b.zip}`);
     doc.text(`Phone: ${b.phone}`);
 
-    if (b.score !== undefined && b.scoreRangeDisplay) {
+    // FCRA §615(a)(1)/§1100F credit-score disclosure (ADR-0035). When a
+    // numerical score was USED in the decision the score + range are MANDATORY
+    // — the builder has already validated their presence, so reaching this
+    // branch with a missing score is a contract violation we surface loudly
+    // rather than silently skip. When no score drove the decision, the
+    // sub-block is correctly omitted (there is nothing to disclose).
+    const scoreWasUsed = b.scoreWasUsed === true;
+    const hasScoreValues = b.score !== undefined && !!b.scoreRangeDisplay;
+    if (scoreWasUsed && !hasScoreValues) {
+      throw new Error(
+        'adverse_action_pdf: bureau block marks scoreWasUsed=true but score/scoreRangeDisplay are missing — FCRA §615(a)(1) disclosure cannot be rendered',
+      );
+    }
+    if (hasScoreValues) {
       doc.moveDown(0.4);
       doc.font('Helvetica-Bold').text('Credit Score Disclosure');
       doc.font('Helvetica').text(`Your credit score: ${b.score} (range: ${b.scoreRangeDisplay})`);
+      doc.text(
+        'This credit score was used in making the decision on your application. ' +
+          'A credit score is a number that reflects the information in your consumer report. ' +
+          'Your score can change over time, depending on how the information in your consumer report changes.',
+        { lineGap: 1.2 },
+      );
       if (b.keyFactors?.length) {
-        doc.text('Key factors that adversely affected your score:');
+        doc.text('Key factors that adversely affected your credit score:');
         for (const f of b.keyFactors) doc.text(`• ${f}`, { indent: 12 });
       }
     }

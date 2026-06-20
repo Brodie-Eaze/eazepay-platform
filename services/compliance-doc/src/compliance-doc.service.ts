@@ -4,6 +4,8 @@ import { NotFound, OBJECT_STORAGE, type ObjectStorage, sha256Hex } from '@eazepa
 import { NOTIFY_PORT, type NotifyPort } from '@eazepay/service-notification';
 import { COMPLIANCE_DOC_BUCKET, PRISMA } from './internal/tokens.js';
 import { buildAdverseActionNotice } from './notices/adverse-action-builder.js';
+import { bureauContributorFromDisclosure } from './notices/bureau-contributor.js';
+import type { AanBureauDisclosure } from './notices/adverse-action.types.js';
 import { renderAdverseActionPdf } from './render/adverse-action-pdf.js';
 
 const ADVERSE_ACTION_RETENTION_MONTHS = 25; // Reg B / FCRA decline retention
@@ -47,7 +49,17 @@ export class ComplianceDocService {
     applicationId: string,
     opts?: {
       policyVersion?: string;
+      /** Fully-formed bureau block (CRA identity + contact + optional score).
+       *  Prefer `disclosure` — it resolves the CRA contact from the vetted
+       *  registry and carries the §615(a)(1) score-used flag. `bureau` remains
+       *  for callers (admin regenerate) that already hold a complete block. */
       bureau?: BureauContributor;
+      /** FCRA §615(a)(1)/§1100F credit-score disclosure as orchestration holds
+       *  it at decline time (bureau key + score-used flag + score/range/factors).
+       *  Resolved into the render-ready `bureau` block via the CRA registry.
+       *  When BOTH `bureau` and `disclosure` are supplied, `disclosure` wins
+       *  (it is the structured, registry-backed source — ADR-0035). */
+      disclosure?: AanBureauDisclosure;
       /** Override the "Applicant" placeholder; usually sourced from a
        *  JIT PII unmask read. */
       recipientOverride?: {
@@ -128,6 +140,17 @@ export class ComplianceDocService {
       servicerLine: 'EazePay Inc. — servicer for Partner Bank, N.A.',
     };
 
+    // FCRA §615(a)(1) bureau block (ADR-0035). A structured `disclosure` is the
+    // preferred source: it resolves the CRA identity + contact from the vetted
+    // registry and carries the score-used flag, so the score block renders
+    // mandatorily when a score drove the decline. A pre-formed `bureau` block
+    // (admin regenerate path) is accepted as a fallback. `disclosure` wins when
+    // both are present. The score/key-factors are consumer credit data — they
+    // ride ONLY onto the notice here; they are never logged.
+    const bureau: BureauContributor | undefined = opts?.disclosure
+      ? bureauContributorFromDisclosure(opts.disclosure)
+      : opts?.bureau;
+
     const content = buildAdverseActionNotice({
       recipient: opts?.recipientOverride
         ? {
@@ -150,7 +173,7 @@ export class ComplianceDocService {
       },
       lenderOfRecord,
       reasonCodes: app.declineReasonCodes,
-      ...(opts?.bureau ? { bureau: opts.bureau } : {}),
+      ...(bureau ? { bureau } : {}),
       policyVersion: opts?.policyVersion ?? app.policyVersion ?? 'unknown',
     });
 
