@@ -104,6 +104,10 @@ export class JwtAuthGuard implements CanActivate {
     req.user = {
       userId: claims.sub,
       sessionId: claims.sid,
+      // F-002: tenant claim from the access JWT (`mid`), attached so
+      // tenant-scoped handlers + the RLS GUC (ADR-0034) read tenancy from the
+      // authenticated context, never from the request body.
+      merchantId: claims.mid,
       ipAddress: req.ip,
       userAgent: (req.headers['user-agent'] as string | undefined) ?? undefined,
     };

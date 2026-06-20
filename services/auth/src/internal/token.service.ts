@@ -17,6 +17,14 @@ export interface AuthConfig {
 export interface AccessTokenClaims {
   sub: UserId;
   sid: SessionId;
+  /**
+   * F-002 — tenant claim. The merchant this access token is scoped to, or
+   * `null` for consumer-direct / unscoped platform sessions. Carried in the
+   * `mid` claim so the guard can attach it to SessionContext without a DB
+   * round-trip; every tenant-scoped read + the RLS GUC (ADR-0034) derive
+   * tenancy from HERE, never from a request body.
+   */
+  mid: string | null;
 }
 
 export interface MintedTokens {
@@ -44,12 +52,30 @@ export class TokenService {
     this.accessKey = new TextEncoder().encode(this.config.jwtAccessSecret);
   }
 
-  async mint(userId: UserId, sessionId: SessionId): Promise<MintedTokens> {
+  /**
+   * Mint an access + refresh pair.
+   *
+   * F-002 — `merchantId` is the tenant the session is scoped to. It is OPTIONAL
+   * (defaults null) so existing callers compile unchanged: a consumer-direct
+   * login mints `mid: null`, and a merchant-portal login passes the user's
+   * resolved MerchantUser.merchantId. The value is derived server-side at login
+   * from the user's membership — NEVER from a request — so the `mid` claim is a
+   * trustworthy tenant assertion the RLS GUC (ADR-0034) and every tenant-scoped
+   * query can rely on.
+   */
+  async mint(
+    userId: UserId,
+    sessionId: SessionId,
+    merchantId: string | null = null,
+  ): Promise<MintedTokens> {
     const now = Math.floor(Date.now() / 1000);
     const accessExp = now + this.config.accessTokenTtlSeconds;
     const refreshExp = now + this.config.refreshTokenTtlSeconds;
 
-    const accessToken = await new SignJWT({ sid: sessionId } as Record<string, unknown>)
+    const accessToken = await new SignJWT({ sid: sessionId, mid: merchantId } as Record<
+      string,
+      unknown
+    >)
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
       .setSubject(userId)
       .setIssuer(this.config.jwtIssuer)
@@ -83,6 +109,11 @@ export class TokenService {
       audience: this.config.jwtAudience,
       algorithms: ['HS256'],
     });
-    return { sub: payload.sub as UserId, sid: (payload as { sid: SessionId }).sid };
+    // F-002: `mid` is the tenant claim. A token minted before this claim
+    // existed (pre-rotation) has no `mid` → normalise undefined to null so the
+    // guard attaches an explicit "no merchant scope" rather than `undefined`.
+    const rawMid = (payload as { mid?: unknown }).mid;
+    const mid = typeof rawMid === 'string' ? rawMid : null;
+    return { sub: payload.sub as UserId, sid: (payload as { sid: SessionId }).sid, mid };
   }
 }

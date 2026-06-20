@@ -7,11 +7,17 @@ import {
   Inject,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
+import type { PrismaClient } from '@prisma/client';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '@eazepay/service-auth';
+import type { SessionContext } from '@eazepay/service-auth';
+import { PRISMA } from './internal/tokens.js';
 import {
   aggregateDecision,
   decideRequestSchema,
@@ -75,11 +81,15 @@ export class DecideController {
     private readonly cipher: BasisCipherPort,
     @Inject(CATALOG_SOURCE_PORT)
     private readonly catalog: CatalogSourcePort,
+    @Inject(PRISMA) private readonly prisma: PrismaClient,
   ) {}
 
   @Post('decide')
   @HttpCode(200)
-  async decide(@Body() body: unknown): Promise<DecideHttpResponse> {
+  async decide(
+    @Body() body: unknown,
+    @Req() httpRequest: Request & { user?: SessionContext },
+  ): Promise<DecideHttpResponse> {
     // ── 1. Parse ──────────────────────────────────────────────────────────
     const parsed = decideRequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -89,6 +99,38 @@ export class DecideController {
       });
     }
     const request = parsed.data;
+
+    // ── 1b. F-001: ownership / IDOR check ─────────────────────────────────
+    // The handler durably persists a credit decision + encrypted §615(a)
+    // basis against `applicationId`. Never trust that id from the body alone:
+    // verify the Application belongs to the authenticated user BEFORE the
+    // engine runs or anything is written, mirroring BookingController. Both
+    // "not found" and "found but not yours" return an identical 404 — no
+    // existence leak. We also read the owning Application's `merchantId` so
+    // the durable rows carry the real tenant (was hardcoded null), which is
+    // what F-002's RLS + idempotency tenant-binding key off.
+    const app = await this.prisma.application.findUnique({
+      where: { id: request.applicationId },
+      select: { userId: true, merchantId: true },
+    });
+    if (!app) {
+      throw new NotFoundException({ code: 'not_found', message: 'Application not found' });
+    }
+    const authenticatedUserId = httpRequest.user?.userId;
+    if (!authenticatedUserId || app.userId !== authenticatedUserId) {
+      throw new NotFoundException({ code: 'not_found', message: 'Application not found' });
+    }
+    const merchantId = app.merchantId ?? null;
+
+    // F-002 defense-in-depth: when the session is merchant-scoped (`mid` claim),
+    // the application's tenant MUST match. This blocks a merchant-portal user
+    // whose token is scoped to merchant B from deciding on a merchant-A
+    // application even if a stale/foreign user binding ever slipped through.
+    // Same opaque 404 — no cross-tenant existence leak.
+    const sessionMerchantId = httpRequest.user?.merchantId ?? null;
+    if (sessionMerchantId !== null && merchantId !== sessionMerchantId) {
+      throw new NotFoundException({ code: 'not_found', message: 'Application not found' });
+    }
 
     // ── 2. Load catalog ───────────────────────────────────────────────────
     let products;
@@ -117,7 +159,7 @@ export class DecideController {
     let persisted;
     try {
       persisted = await persistDecision(
-        { request, runResult, aggregated, merchantId: null, mlaCovered, highsaleSnapshotId: null },
+        { request, runResult, aggregated, merchantId, mlaCovered, highsaleSnapshotId: null },
         {
           repository: this.repository,
           cipher: this.cipher,

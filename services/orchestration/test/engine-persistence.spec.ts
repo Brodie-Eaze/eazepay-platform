@@ -127,6 +127,65 @@ describe('deriveIdempotencyKey', () => {
       base.idempotencyKey,
     );
   });
+
+  // ── F-003: principal-scoped (tenant-bound) idempotency ────────────────────
+  it('keeps the legacy unscoped shape when no merchant applies', () => {
+    // No merchant / null / empty string all collapse to the legacy shape, so
+    // existing World A decisions + their stored keys are byte-stable.
+    const legacy = deriveIdempotencyKey(request).idempotencyKey;
+    expect(legacy).toBe(`app_123:${deriveIdempotencyKey(request).inputsHash}`);
+    expect(deriveIdempotencyKey(request, null).idempotencyKey).toBe(legacy);
+    expect(deriveIdempotencyKey(request, '').idempotencyKey).toBe(legacy);
+  });
+
+  it('binds the merchant into the key when a merchant scope applies', () => {
+    const { idempotencyKey, inputsHash } = deriveIdempotencyKey(request, 'merch_A');
+    expect(idempotencyKey).toBe(`merchant:merch_A:app_123:${inputsHash}`);
+  });
+
+  it('mints DIFFERENT keys for the same request body across two tenants (cross-tenant replay closed)', () => {
+    // The core F-003 property: an attacker in merchant B replaying merchant A's
+    // exact request body cannot collide on A's idempotency key, so the replay
+    // read can never surface A's stored decision.
+    const a = deriveIdempotencyKey(request, 'merch_A').idempotencyKey;
+    const b = deriveIdempotencyKey(request, 'merch_B').idempotencyKey;
+    expect(a).not.toBe(b);
+    // The inputs hash is identical (same body) — only the tenant prefix differs.
+    expect(deriveIdempotencyKey(request, 'merch_A').inputsHash).toBe(
+      deriveIdempotencyKey(request, 'merch_B').inputsHash,
+    );
+  });
+});
+
+// ---- F-003: tenant-scoped replay isolation through persistDecision ----------
+
+describe('persistDecision — F-003 tenant-scoped replay isolation', () => {
+  it('a foreign tenant replaying an identical body gets a cache MISS, not the other tenant decision', async () => {
+    const { repo, deps } = harness();
+
+    // Tenant A persists a decision for this body.
+    const a = await persistDecision({ ...offersInput, merchantId: 'merch_A' }, deps);
+    expect(a.replayed).toBe(false);
+
+    // Tenant B replays the EXACT same body. It must NOT replay A's decision —
+    // it derives a different key and writes its own fresh decision.
+    const b = await persistDecision({ ...offersInput, merchantId: 'merch_B' }, deps);
+    expect(b.replayed).toBe(false);
+    expect(b.decisionId).not.toBe(a.decisionId);
+    expect(repo.size).toBe(2);
+
+    // And tenant A replaying its own body still replays (same-tenant idempotency intact).
+    const aAgain = await persistDecision({ ...offersInput, merchantId: 'merch_A' }, deps);
+    expect(aAgain.replayed).toBe(true);
+    expect(aAgain.decisionId).toBe(a.decisionId);
+    expect(repo.size).toBe(2);
+  });
+
+  it('stamps the bound merchantId onto the durable record', async () => {
+    const { repo, deps } = harness();
+    const r = await persistDecision({ ...offersInput, merchantId: 'merch_A' }, deps);
+    expect(repo.getRecord(r.decisionId)?.merchantId).toBe('merch_A');
+  });
 });
 
 // ---- canonicalJson ---------------------------------------------------------

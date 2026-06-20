@@ -90,19 +90,34 @@ function canonicalize(value: unknown): unknown {
 }
 
 /**
- * Derive the idempotency key for a decide request (ADR-0015 + ADR-0033). The
- * key is `applicationId:sha256(canonical request)`, so two byte-identical
- * requests for the same application collapse to one durable decision and a
- * changed input necessarily mints a new key — there is no 409 path by
- * construction. `DecideRequest` has no Date fields, so `stableJsonSha256` is
- * safe (and intentionally reused) here.
+ * Derive the idempotency key for a decide request (ADR-0015 + ADR-0033).
+ *
+ * F-003 — principal-scoped replay. The key BINDS the owning tenant so a replay
+ * can never disclose another consumer's decision. When a `merchantId` is
+ * present the key is `merchant:<mid>:<applicationId>:<inputsHash>`; a foreign
+ * tenant replaying the exact same body derives a DIFFERENT key → cache miss →
+ * a fresh decision under its own scope, never a read of the original. Absent a
+ * merchant (the unscoped World A system path) the key keeps the legacy
+ * `applicationId:<inputsHash>` shape, so existing decisions + tests are stable.
+ *
+ * `inputsHash` stays `sha256(canonical request)` regardless, so a changed input
+ * necessarily mints a new key — there is no 409 path by construction.
+ * `DecideRequest` has no Date fields, so `stableJsonSha256` is safe (and
+ * intentionally reused) here.
  */
-export function deriveIdempotencyKey(request: DecideRequest): {
+export function deriveIdempotencyKey(
+  request: DecideRequest,
+  merchantId?: string | null,
+): {
   idempotencyKey: string;
   inputsHash: string;
 } {
   const inputsHash = stableJsonSha256(request);
-  return { idempotencyKey: `${request.applicationId}:${inputsHash}`, inputsHash };
+  const idempotencyKey =
+    merchantId != null && merchantId !== ''
+      ? `merchant:${merchantId}:${request.applicationId}:${inputsHash}`
+      : `${request.applicationId}:${inputsHash}`;
+  return { idempotencyKey, inputsHash };
 }
 
 /**
@@ -418,7 +433,12 @@ export async function persistDecision(
   const mlaCovered = input.mlaCovered ?? false;
   const { repository, cipher, now, newId } = deps;
 
-  const { idempotencyKey, inputsHash } = deriveIdempotencyKey(request);
+  // F-003: bind the owning tenant into the derived key so a cross-tenant replay
+  // can never disclose another consumer's decision — a foreign tenant replaying
+  // the exact same body derives a DIFFERENT key and gets a cache miss, not a
+  // read of the original. The key is the replay read's sole lookup value, so
+  // binding it here is sufficient; RLS (ADR-0034) is the DB-level backstop.
+  const { idempotencyKey, inputsHash } = deriveIdempotencyKey(request, merchantId);
 
   const existing = await repository.findByIdempotencyKey(idempotencyKey);
   if (existing !== null) {

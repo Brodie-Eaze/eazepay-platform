@@ -43,25 +43,38 @@ export class DecisionPrismaRepository {
    * Return the stored decision for a prior run under this key, or null when
    * the key is new. The response body is read from idempotency_records (where
    * it was persisted as JSONB) so replay is wire-identical.
+   *
+   * F-002 / ADR-0034 — the SELECT runs inside a transaction that first sets the
+   * per-request RLS GUC `app.current_merchant`, so `decision_records` RLS scopes
+   * the read to this tenant: a cross-tenant idempotency probe sees nothing even
+   * if it could forge a colliding key. The tenant is recovered from the
+   * F-003 tenant-bound idempotency key (`merchant:<mid>:…`); an unscoped
+   * (World A) key sets the GUC empty, which RLS treats as the no-merchant rows.
+   * `set_config(…, true)` is transaction-local — correct for a pooled
+   * connection (it never leaks the scope onto the next request on this socket).
    */
   async findByIdempotencyKey(idempotencyKey: string): Promise<StoredDecision | null> {
-    const rows = await this.prisma.$queryRaw<
-      Array<{
-        id: string;
-        idempotency_key: string;
-        disposition: string;
-        response_body: unknown;
-      }>
-    >(Prisma.sql`
-      SELECT dr.id,
-             dr.idempotency_key,
-             dr.disposition,
-             ir.response_body
-        FROM decision_records    dr
-        JOIN idempotency_records ir ON ir.key = dr.idempotency_key
-       WHERE dr.idempotency_key = ${idempotencyKey}
-       LIMIT 1
-    `);
+    const merchantId = merchantIdFromKey(idempotencyKey);
+    const rows = await this.prisma.$transaction(async (tx) => {
+      await setMerchantGuc(tx as PrismaClient, merchantId);
+      return tx.$queryRaw<
+        Array<{
+          id: string;
+          idempotency_key: string;
+          disposition: string;
+          response_body: unknown;
+        }>
+      >(Prisma.sql`
+        SELECT dr.id,
+               dr.idempotency_key,
+               dr.disposition,
+               ir.response_body
+          FROM decision_records    dr
+          JOIN idempotency_records ir ON ir.key = dr.idempotency_key
+         WHERE dr.idempotency_key = ${idempotencyKey}
+         LIMIT 1
+      `);
+    });
 
     if (rows.length === 0) return null;
 
@@ -90,6 +103,13 @@ export class DecisionPrismaRepository {
     const { record, basis, audit, idempotency } = write;
 
     await this.prisma.$transaction(async (tx) => {
+      // F-002 / ADR-0034 — set the per-request RLS GUC FIRST, transaction-
+      // locally, so every INSERT below is checked by the decision_* WITH CHECK
+      // policies: a row whose merchant_id disagrees with `app.current_merchant`
+      // is rejected by Postgres, not merely by application code. The tenant is
+      // the record's own merchant_id (resolved from the owning Application in
+      // the controller, F-001) — never a request-supplied value.
+      await setMerchantGuc(tx as PrismaClient, record.merchantId ?? null);
       await insertRecord(tx as PrismaClient, record);
       await insertBasis(tx as PrismaClient, basis, record.id);
       await insertAuditOutbox(tx as PrismaClient, audit);
@@ -142,7 +162,13 @@ export class DecisionPrismaRepository {
     const reasonCodesJson = JSON.stringify(event.reasonCodes);
     const incompleteFieldsJson = JSON.stringify(event.incompleteFields);
 
-    await this.prisma.$executeRaw`
+    // F-002 / ADR-0034 — decision_events also carries RLS. Wrap the append in a
+    // transaction so the GUC is set transaction-locally before the INSERT and
+    // the WITH CHECK policy passes for this tenant's row. Best-effort capture
+    // semantics are unchanged: the caller still swallows any throw here.
+    await this.prisma.$transaction(async (tx) => {
+      await setMerchantGuc(tx as PrismaClient, event.merchantId ?? null);
+      await tx.$executeRaw`
       INSERT INTO decision_events (
         decision_id,
         application_id,
@@ -180,10 +206,39 @@ export class DecisionPrismaRepository {
       )
       ON CONFLICT (decision_id) DO NOTHING
     `;
+    });
   }
 }
 
 // ─── private helpers ──────────────────────────────────────────────────────────
+
+/**
+ * F-002 / ADR-0034 — set the per-request RLS tenant GUC `app.current_merchant`
+ * TRANSACTION-LOCALLY (`set_config(…, true)`). Transaction-local is the only
+ * correct scope on a pooled connection: the setting is reset when the
+ * transaction ends, so it can never bleed onto the next request that reuses the
+ * same physical socket. `merchantId` is bound as a parameter (never
+ * interpolated). A null tenant sets the GUC to the empty string, which the
+ * decision_* policies treat as "the no-merchant (World A system) rows".
+ */
+async function setMerchantGuc(tx: PrismaClient, merchantId: string | null): Promise<void> {
+  await tx.$executeRaw`SELECT set_config('app.current_merchant', ${merchantId ?? ''}, true)`;
+}
+
+/**
+ * Recover the owning tenant from a tenant-bound idempotency key. F-003 mints
+ * `merchant:<mid>:<applicationId>:<inputsHash>` when a merchant scope applies;
+ * everything else (the legacy/unscoped `<applicationId>:<inputsHash>` shape) has
+ * no merchant. The mid segment is a UUID, so splitting on ':' is unambiguous —
+ * the inputsHash is hex and applicationId is a UUID, neither of which starts
+ * the key with the `merchant` sentinel.
+ */
+function merchantIdFromKey(idempotencyKey: string): string | null {
+  if (!idempotencyKey.startsWith('merchant:')) return null;
+  const parts = idempotencyKey.split(':');
+  // ['merchant', '<mid>', '<applicationId>', '<inputsHash>']
+  return parts.length >= 4 && parts[1] ? parts[1] : null;
+}
 
 async function insertRecord(tx: PrismaClient, r: DecisionRecordRow): Promise<void> {
   // reason_codes is TEXT[]. Passing the array directly via the Prisma.sql

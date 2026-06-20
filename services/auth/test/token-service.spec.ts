@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '@eazepay/shared-utils';
-import { SignJWT, jwtVerify, decodeJwt, decodeProtectedHeader } from 'jose';
+import { SignJWT, decodeJwt, decodeProtectedHeader } from 'jose';
 import { TokenService, type AuthConfig } from '../src/internal/token.service.js';
 import type { SessionId, UserId } from '@eazepay/shared-types';
 
@@ -71,6 +71,23 @@ describe('TokenService.mint', () => {
     // same sub/sid/iss/aud) — this is observed behavior of the current
     // HS256 path and not a bug, so we do NOT assert uniqueness there.
   });
+
+  // ── F-002: tenant claim (`mid`) ───────────────────────────────────────────
+  const MERCHANT_ID = '00000000-0000-4000-8000-0000000000bb';
+
+  it('embeds the merchantId as the `mid` claim when a merchant scope is passed', async () => {
+    const minted = await svc.mint(USER_ID, SESSION_ID, MERCHANT_ID);
+    const payload = decodeJwt(minted.accessToken);
+    expect(payload.mid).toBe(MERCHANT_ID);
+  });
+
+  it('mints `mid: null` for a consumer-direct session (no merchant arg)', async () => {
+    const minted = await svc.mint(USER_ID, SESSION_ID);
+    const payload = decodeJwt(minted.accessToken);
+    // Explicit null in the token — not absent — so the guard attaches an
+    // explicit "no merchant scope", never undefined.
+    expect(payload.mid).toBeNull();
+  });
 });
 
 describe('TokenService.verifyAccess', () => {
@@ -81,6 +98,56 @@ describe('TokenService.verifyAccess', () => {
     const claims = await svc.verifyAccess(minted.accessToken);
     expect(claims.sub).toBe(USER_ID);
     expect(claims.sid).toBe(SESSION_ID);
+  });
+
+  // ── F-002: tenant claim round-trip + back-compat ──────────────────────────
+  const MERCHANT_ID = '00000000-0000-4000-8000-0000000000bb';
+
+  it('round-trips the `mid` tenant claim when one was minted', async () => {
+    const minted = await svc.mint(USER_ID, SESSION_ID, MERCHANT_ID);
+    const claims = await svc.verifyAccess(minted.accessToken);
+    expect(claims.mid).toBe(MERCHANT_ID);
+  });
+
+  it('returns mid=null for a consumer-direct token (minted with no merchant)', async () => {
+    const minted = await svc.mint(USER_ID, SESSION_ID);
+    const claims = await svc.verifyAccess(minted.accessToken);
+    expect(claims.mid).toBeNull();
+  });
+
+  it('back-compat: normalises a legacy token with NO `mid` claim to mid=null', async () => {
+    // Hand-sign a token shaped exactly like the pre-F-002 mint path (sid only,
+    // no mid). verifyAccess must not throw and must surface mid=null so the
+    // guard attaches an explicit no-scope rather than undefined.
+    const key = new TextEncoder().encode(CONFIG.jwtAccessSecret);
+    const now = Math.floor(Date.now() / 1000);
+    const legacy = await new SignJWT({ sid: SESSION_ID })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject(USER_ID)
+      .setIssuer(CONFIG.jwtIssuer)
+      .setAudience(CONFIG.jwtAudience)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 60)
+      .sign(key);
+    const claims = await svc.verifyAccess(legacy);
+    expect(claims.sub).toBe(USER_ID);
+    expect(claims.sid).toBe(SESSION_ID);
+    expect(claims.mid).toBeNull();
+  });
+
+  it('coerces a non-string `mid` (malformed/forged) to null rather than trusting it', async () => {
+    const key = new TextEncoder().encode(CONFIG.jwtAccessSecret);
+    const now = Math.floor(Date.now() / 1000);
+    const weird = await new SignJWT({ sid: SESSION_ID, mid: { not: 'a-string' } })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject(USER_ID)
+      .setIssuer(CONFIG.jwtIssuer)
+      .setAudience(CONFIG.jwtAudience)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 60)
+      .sign(key);
+    const claims = await svc.verifyAccess(weird);
+    expect(claims.mid).toBeNull();
   });
 
   it('rejects a token signed with a DIFFERENT secret (signature verification)', async () => {
