@@ -41,6 +41,28 @@ const LENDER_TIER_TO_CONSUMER_TIER: Record<string, string> = {
   subprime: 'D',
 };
 
+/**
+ * Base TTL for the enabled-catalog cache (ms). The effective TTL is this
+ * value ± CACHE_TTL_JITTER_RATIO so replicas that warmed their caches at the
+ * same instant (e.g. a scale-up event) do not all expire — and thundering-herd
+ * the DB — in lockstep.
+ */
+const CACHE_BASE_TTL_MS = 60_000;
+
+/**
+ * Jitter band as a fraction of the base TTL. ±15% spreads coordinated expiries
+ * across a ~18 s window at the 60 s base, which is wide enough to decorrelate
+ * replicas without materially widening the worst-case staleness window.
+ */
+const CACHE_TTL_JITTER_RATIO = 0.15;
+
+/** Compute a jittered absolute expiry timestamp from `now`. */
+function jitteredExpiry(now: number): number {
+  // Uniform in [-ratio, +ratio]; multiplicative so it scales with the base TTL.
+  const factor = 1 + (Math.random() * 2 - 1) * CACHE_TTL_JITTER_RATIO;
+  return now + Math.round(CACHE_BASE_TTL_MS * factor);
+}
+
 @Injectable()
 export class LenderCatalogService implements CatalogSourcePort {
   /**
@@ -48,21 +70,43 @@ export class LenderCatalogService implements CatalogSourcePort {
    *
    * Rationale: `listEnabled()` is called once per `/v1/decide` request and
    * the catalog changes only on operator admin action (rare, non-time-critical).
-   * A 60-second TTL caps the staleness window to an acceptable level while
+   * A ~60-second TTL caps the staleness window to an acceptable level while
    * eliminating the DB round-trip on every checkout hot path.
    *
    * Not shared across ECS replicas — each replica holds its own copy. A
    * catalog write goes through the admin API which calls `invalidateCache()`
-   * on the local instance; other replicas pick up the change within 60 s on
+   * on the local instance; other replicas pick up the change within ~60 s on
    * their next TTL expiry. For a catalog update that must propagate instantly
    * (e.g., emergency lender disable), the operator can do a rolling restart
    * or reduce TTL via env; this is an acceptable ops trade-off at current
    * scale (< 5 req/s checkout).
+   *
+   * Stampede resilience (perf R2). The cache adds three guards on top of the
+   * bare TTL so a cold/scaled-up replica or a synchronized expiry never
+   * thundering-herds the DB:
+   *   (a) TTL jitter — expiries are decorrelated across replicas (see
+   *       jitteredExpiry), so they don't all re-query in the same tick.
+   *   (b) Single-flight — concurrent misses share ONE in-flight refetch via
+   *       the `inFlight` promise latch instead of each firing its own query.
+   *   (c) Stale-while-revalidate — once a value has been cached, an expiry
+   *       serves the last-good value immediately and refreshes in the
+   *       background; only the very first (cold) load awaits the DB.
+   *
+   * None of this changes the happy-path result: a fresh cache returns the
+   * exact same data it did before, and the catalog snapshot fingerprint
+   * downstream is unaffected.
    */
   private cache: {
     data: readonly CatalogProductFingerprint[];
     expiresAt: number;
   } | null = null;
+
+  /**
+   * Single-flight latch. When a refetch is running, this holds its promise so
+   * every concurrent miss awaits the same query instead of issuing its own.
+   * Cleared (success or failure) when the query settles.
+   */
+  private inFlight: Promise<readonly CatalogProductFingerprint[]> | null = null;
 
   constructor(@Inject(PRISMA) private readonly prisma: PrismaClient) {}
 
@@ -86,10 +130,56 @@ export class LenderCatalogService implements CatalogSourcePort {
     }
 
     const now = Date.now();
-    if (this.cache !== null && this.cache.expiresAt > now) {
-      return this.cache.data;
+    const cached = this.cache;
+
+    // Fresh hit — identical happy-path behaviour to before.
+    if (cached !== null && cached.expiresAt > now) {
+      return cached.data;
     }
 
+    // Stale-while-revalidate: we have a last-good value but it's past TTL.
+    // Serve it immediately and kick off a single background refresh. Only
+    // the cold path (no cached value at all) awaits the DB.
+    if (cached !== null) {
+      // Fire-and-forget; single-flight below dedupes concurrent triggers.
+      // Swallow background errors — the stale value is still served and the
+      // next call retries. (A failed refresh must not reject this request.)
+      void this.refresh().catch(() => undefined);
+      return cached.data;
+    }
+
+    // Cold path: nothing cached yet — must await, but share one query across
+    // all concurrent cold misses via the single-flight latch.
+    return this.refresh();
+  }
+
+  /**
+   * Single-flight catalog refetch. Concurrent callers share the in-flight
+   * promise; the latch is cleared when the query settles so the next expiry
+   * starts a fresh flight. On success the cache (data + jittered expiry) is
+   * repopulated.
+   */
+  private refresh(): Promise<readonly CatalogProductFingerprint[]> {
+    const existing = this.inFlight;
+    if (existing !== null) {
+      return existing;
+    }
+
+    const flight = this.query()
+      .then((data) => {
+        this.cache = { data, expiresAt: jitteredExpiry(Date.now()) };
+        return data;
+      })
+      .finally(() => {
+        this.inFlight = null;
+      });
+
+    this.inFlight = flight;
+    return flight;
+  }
+
+  /** The raw DB read + DB→engine mapping. No caching concerns here. */
+  private async query(): Promise<readonly CatalogProductFingerprint[]> {
     const rows = await this.prisma.$queryRaw<
       Array<{
         lender_product_id: string;
@@ -124,7 +214,7 @@ export class LenderCatalogService implements CatalogSourcePort {
       ORDER BY l.priority ASC, lp.id ASC
     `);
 
-    const data = rows.map(
+    return rows.map(
       (row): CatalogProductFingerprint => ({
         lenderProductId: row.lender_product_id,
         lenderId: row.lender_id,
@@ -140,9 +230,6 @@ export class LenderCatalogService implements CatalogSourcePort {
         priority: row.priority,
       }),
     );
-
-    this.cache = { data, expiresAt: now + 60_000 };
-    return data;
   }
 }
 

@@ -763,6 +763,8 @@ model Lender {
   routes      LenderRoute[]
   connections LenderConnection[]
 
+  /// Catalog read-path (perf R1): WHERE enabled = true ORDER BY priority.
+  @@index([enabled, priority])
   @@map("lenders")
 }
 
@@ -881,6 +883,8 @@ model LenderProduct {
   routes LenderRoute[]
   offers Offer[]       @relation("OfferLenderProduct")
 
+  /// Catalog read-path (perf R1): WHERE enabled = true JOIN ON lender_id.
+  @@index([enabled, lenderId])
   @@map("lender_products")
 }
 
