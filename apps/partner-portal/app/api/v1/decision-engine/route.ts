@@ -17,6 +17,22 @@ import { safeLog } from '@/lib/safe-log';
  * set — that record is what powers the offer page, audit replay, and
  * Reg B adverse-action reason codes.
  *
+ * ELEVATION-AUDIT P1-1 / ADR-0038 — engine status.
+ * ------------------------------------------------
+ * Unlike the embed route, this endpoint already passes REAL inputs (the
+ * body-supplied `prequal` carries the actual tier/state/income — there are
+ * NO hardcoded `tier:'B'`/`state:'US'`/`income:0` placeholders here). What it
+ * still runs is the LEGACY, persisting `evaluateDecision` scorer. Its audited
+ * equivalent is the persisting `POST /v1/decide` controller in
+ * `services/orchestration` (one engine, one §615(a) basis writer). Cutting
+ * this route over means routing its PERSISTENCE through services over an
+ * authenticated HTTP boundary (a control change requiring human approval per
+ * the shadow-engine rationale) — NOT a like-for-like swap to the pure embed
+ * adapter, which would drop the durable `decisions`/basis record this route's
+ * audit contract depends on. The embed cutover (ADR-0038) closes the
+ * un-audited-engine gap on the surface that actually ran on fabricated inputs;
+ * this route's full convergence is the next, human-approved step.
+ *
  * Engine selection:
  *   • Default: env-driven (Trutopia cloud if configured, else internal)
  *   • Override via `engine` field in body for A/B testing or canary runs

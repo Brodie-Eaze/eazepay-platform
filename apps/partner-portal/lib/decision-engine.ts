@@ -258,6 +258,14 @@ const REG_B_PRINCIPAL_TEXT: Record<RegBReasonCode, string> = {
  *
  * `requestedAmountCents` is only consulted for envelope codes — if
  * omitted on an envelope code, defaults to LOAN_AMOUNT_TOO_SMALL.
+ *
+ * @deprecated ADR-0038. Carries the legacy DEFECT this audit corrects:
+ * `brand_mismatch:*` → GEOGRAPHY ("we do not grant credit in this vertical").
+ * The audited engine treats brand mismatch as a `no_offer` SUPPRESSION
+ * (ADR-0029) — a lender that doesn't serve a vertical is a routing fact, never
+ * an adverse action about the consumer. The audited mapping lives in
+ * `services/orchestration/.../knockouts.ts` (`KNOCKOUT_META`). This mapper is
+ * reachable only via the deprecated `evaluateDecision` rollback/shadow path.
  */
 export function internalReasonToRegB(
   code: string,
@@ -495,6 +503,17 @@ export function isProfileTooThinForInternalScorer(p: PrequalInputs): boolean {
   return p.ficoBand == null && p.dti == null && p.openTradelines == null;
 }
 
+/**
+ * @deprecated ELEVATION-AUDIT P1-1 / ADR-0038. This is the LEGACY, un-audited
+ * scorer (`scoreLender` + the band-based propensity + the brand→GEOGRAPHY
+ * `internalReasonToRegB` mapping). Live embed traffic has been cut over to the
+ * AUDITED engine via `lib/embed/decision-engine-adapter.ts#runEmbedDecision`.
+ * This function is retained ONLY as (a) the `EMBED_DECISION_ENGINE=legacy`
+ * rollback path and (b) the baseline the decision-engine shadow comparator
+ * diffs (`lib/decision-engine-shadow.ts`). Do NOT wire new traffic to it; the
+ * end-state is the persisting `/v1/decide` engine (one engine, one basis
+ * writer) once the embed stage gains a real consented soft pull.
+ */
 export async function evaluateDecision(opts: EvaluateOpts): Promise<DecisionResult> {
   return withSpan(
     'decision.evaluate',

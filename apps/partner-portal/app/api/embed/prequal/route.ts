@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { evaluateDecision } from '@/lib/decision-engine';
+import { runEmbedDecision } from '@/lib/embed/decision-engine-adapter';
 import { toConsumerBestOffers } from '@/lib/embed/offers';
 import { validateMerchantKey, type MerchantKeyVerdict } from '@/lib/embed/merchant-key';
 import { enforce as enforceEdgeRateLimit } from '@/lib/edge-rate-limit';
@@ -16,9 +17,14 @@ import { safeErrorResponse } from '@/lib/safe-error';
  * needs to rank lenders — amount, term, vertical/brand, and a consent flag —
  * plus the merchant PUBLIC key.
  *
- * It reuses the SAME decision path as the HighSale prequal route
- * (`evaluateDecision` from `lib/decision-engine`) — the decision logic is
- * NOT forked here. The only embed-specific shaping is:
+ * Decision engine (ELEVATION-AUDIT P1-1, ADR-0038):
+ *   This route serves the AUDITED catalog engine via the pure server-side
+ *   adapter `runEmbedDecision` (a faithful portal-local mirror of
+ *   `services/orchestration/.../decide.ts`). It NO LONGER runs the legacy,
+ *   un-audited `scoreLender` on a fabricated `tier:'B'` / `state:'US'` /
+ *   `income:0`. The cutover is gated by `EMBED_DECISION_ENGINE` (default
+ *   `audited`); `legacy` restores `evaluateDecision` for instant rollback.
+ *   The embed-specific shaping is unchanged:
  *   • merchant-key auth (public key, fails closed in prod) and per-key rate
  *     limit, instead of a session cookie;
  *   • offers projected into CONSUMER-BEST order (lowest APR first) — the
@@ -68,6 +74,16 @@ const EMBED_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 function pickClientIp(req: NextRequest): string {
   const xff = req.headers.get('x-forwarded-for') ?? '';
   return xff.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'unknown';
+}
+
+/**
+ * Engine selection (ADR-0038). Default is the AUDITED engine on this branch;
+ * `EMBED_DECISION_ENGINE=legacy` flips back to the un-audited `scoreLender`
+ * for instant rollback. Any value other than `legacy` (including unset) is
+ * `audited`, so a misconfiguration fails toward the audited path.
+ */
+function isLegacyEngineSelected(): boolean {
+  return process.env.EMBED_DECISION_ENGINE?.toLowerCase() === 'legacy';
 }
 
 /** Permissive-but-explicit CORS headers. Echo the caller's Origin (the
@@ -176,45 +192,58 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    // SAME decision path as the HighSale prequal route. We do NOT persist
-    // from the embed stage (persist=false): no PII is collected here, so
-    // there is no canonical application row to attach a decision to yet.
-    // The internal engine is always available, so the embed demo loop
-    // closes without external dependencies.
+    // AUDITED engine via the pure adapter (ADR-0038). We do NOT persist from
+    // the embed stage: no PII is collected here, so there is no canonical
+    // application row to attach a decision to (and no §615(a) basis to write).
+    // The adapter is pure + always available, so the embed demo loop closes
+    // without external dependencies.
     //
-    // At the embed stage we have no bureau pull, so the prequal carries
-    // null FICO/DTI/tradelines and a neutral tier. The engine treats this
-    // as a thin-but-rankable profile for an informational prequal; the
-    // authoritative decision (with a real soft pull) happens later in the
-    // lender booking flow.
-    const decision = await evaluateDecision({
-      applicationId: `embed_${body.requestId}`,
-      engine: 'internal',
-      persist: false,
-      prequal: {
-        tier: 'B',
-        ficoBand: null,
-        dti: null,
-        openTradelines: null,
+    // REAL inputs only: the embed has just amount + vertical. We pass exactly
+    // those — no fabricated tier/state/income. The adapter runs the audited
+    // brand+amount projection and skips tier/state knockouts (no bureau data
+    // at the embed stage; a thin file is NOT an adverse action). The
+    // authoritative tier/state/income decision happens later in the booking
+    // flow with a real soft pull.
+    let rankedLenders;
+    if (isLegacyEngineSelected()) {
+      // Rollback path (EMBED_DECISION_ENGINE=legacy). Retained so the audited
+      // cutover is instantly reversible; see ADR-0038. Mirrors the pre-cutover
+      // call exactly (persist=false; embed-stage placeholders).
+      const decision = await evaluateDecision({
+        applicationId: `embed_${body.requestId}`,
+        engine: 'internal',
+        persist: false,
+        prequal: {
+          tier: 'B',
+          ficoBand: null,
+          dti: null,
+          openTradelines: null,
+          amountCents: body.amountCents,
+          annualIncomeCents: 0,
+          state: 'US',
+          brand: body.vertical,
+        },
+      });
+      rankedLenders = decision.rankedLenders;
+    } else {
+      const decision = runEmbedDecision({
         amountCents: body.amountCents,
-        // Income is not collected at the embed stage; pass 0 so the engine's
-        // income envelope does not fabricate a value. Real income is captured
-        // in the booking flow.
-        annualIncomeCents: 0,
-        state: 'US',
         brand: body.vertical,
-      },
-    });
+      });
+      rankedLenders = decision.rankedLenders;
+    }
 
     // CONSUMER-BEST ORDER ONLY: lowest APR first. Never re-ordered by
     // EazePay / merchant economics (UDAAP).
-    const offers = toConsumerBestOffers(decision.rankedLenders);
+    const offers = toConsumerBestOffers(rankedLenders);
 
     safeLog.info({
       event: 'embed.prequal.completed',
       vertical: body.vertical,
       requestId: body.requestId,
       offerCount: offers.length,
+      // Which engine served — so the cutover is observable in prod (ADR-0038).
+      engine: isLegacyEngineSelected() ? 'legacy' : 'audited',
       // No PII, no merchant key in the log line.
     });
 

@@ -36,6 +36,23 @@ const ASSUMED_INCOME_CENTS = 600_000n; // $6,000 / month — flagged stub fallba
 const ASSUMED_OBLIGATIONS_CENTS = 200_000n;
 const REQUIRED_BUFFER_CENTS = 50_000n; // $500 / month
 
+/**
+ * @deprecated ELEVATION-AUDIT P1-1 / ADR-0038. This is a SECOND, duplicate
+ * affordability path: a HARD_KNOCKOUTS-based residual test that injects a
+ * `$6k/$2k` `assumed_stub` placeholder when income/obligations are absent —
+ * the same class of fabricated-input defect as the embed `tier:'B'`. It is NOT
+ * on the audited `/v1/decide` hot path (`decide.controller.ts` runs
+ * `runDecision` + `aggregateDecision`, which use `evaluateProgramEnvelope` and
+ * the fixed-point scorer, NOT this service).
+ *
+ * Still live on the World B async path only: `orchestration.service.ts`
+ * injects it as the "V1 interim" affordability check (that path's separate
+ * `ASSUMED_ANNUAL_INCOME_CENTS` placeholder is the audit's consensus P0 #2,
+ * owned elsewhere). Retained — not deleted — so that caller keeps compiling;
+ * do NOT wire NEW traffic to it. Convergence: real bureau-derived income via
+ * the audited engine's feature-assembler / program-envelope path, at which
+ * point this `assumed_stub` affordability duplicate is removed.
+ */
 @Injectable()
 export class DecisionService {
   evaluate(input: DecisionInput): DecisionResult {
