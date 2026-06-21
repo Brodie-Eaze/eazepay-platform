@@ -145,6 +145,28 @@ export interface RecoverableDlqRow {
   attempts: number;
 }
 
+/**
+ * One decision row projected for the fair-lending monitor (ADR-0039). PII-FREE
+ * by construction: the disposition, the group-bucket inputs that already live
+ * on the queryable spine (`state` / `tier` / `brand`), and when the decision
+ * was made. NO surname, NO ZIP, NO FICO/DTI/income, NO id beyond the join key.
+ *
+ * The BISG surname + tract inputs are NOT here — they are PII and are resolved
+ * separately through a sealed-path port (ADR-0039); this projection carries
+ * only what the spine may safely expose. `state` is the coarse geocode used by
+ * the monitor's `state_only` degraded mode.
+ */
+export interface FairLendingDecisionRow {
+  /** True iff the consumer got a favourable outcome (disposition === 'OFFERS'). */
+  favorable: boolean;
+  /** 2-letter US state (quasi-identifier) — the degraded-mode geocode key. */
+  state: string;
+  /** Soft-pull A–D tier — a monitoring dimension, never a protected class. */
+  tier: string;
+  /** Vertical brand the application came through. */
+  brand: string;
+}
+
 /** What a stored decision projects to — the replay payload, sans liveness flag. */
 export interface StoredDecision {
   decisionId: string;
@@ -196,6 +218,15 @@ export interface DecisionRepositoryPort {
   bumpDlqAttempt?(id: string, failureReason: string): Promise<void>;
   /** Count unresolved, in-window dead-letters — the DLQ-backlog alert signal. */
   countUnresolvedDlq?(): Promise<number>;
+  /**
+   * Fair-lending monitor window read (ADR-0039). Return the PII-FREE projection
+   * of every decision decided at-or-after `since`, for the disparate-impact
+   * analysis. Carries ONLY disposition-derived `favorable` + the spine's group
+   * inputs (`state`/`tier`/`brand`) — never surname, ZIP, FICO, DTI, income, or
+   * any id. Optional so adapters that predate the monitor (shadow doubles)
+   * simply omit it and the job ships inert. Read-only: this method NEVER writes.
+   */
+  listDecisionsForFairLending?(opts: { since: Date }): Promise<FairLendingDecisionRow[]>;
 }
 
 /**

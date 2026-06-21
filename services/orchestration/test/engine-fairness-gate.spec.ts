@@ -6,9 +6,10 @@ import {
   type FairnessSample,
 } from '../src/decision/engine/index.js';
 import {
-  AGE_PROXY_POPULATION,
   FAIRNESS_CATALOG,
   FAIRNESS_POPULATION,
+  SCORECARD_DISPARITY_CATALOG,
+  SCORECARD_DISPARITY_POPULATION,
 } from './fixtures/fairness-population.js';
 
 /**
@@ -102,37 +103,46 @@ describe('fairness gate (pre-launch disparate-impact enforcement)', () => {
   });
 });
 
-// ECOA/Reg B §1002.6(b)(2): age is a prohibited basis. This test uses loan term as a proxy
-// to detect whether catalog rules create disparate impact on age-correlated segments.
-// These are NOT prohibited-basis inputs — they are external proxies for CI detection.
-// A CFPB disparate-impact analysis would run over actual funded/declined populations.
-describe('four-fifths rule — age proxy (term length)', () => {
-  it('approval rates between shorter/longer term cohorts satisfy four-fifths', () => {
-    // Both cohorts are credit-identical (tier B, same FICO/DTI/amount/income/state).
-    // Only the conceptual term preference differs. With a term-complete catalog
-    // both groups receive offers at the same rate — four-fifths is trivially met.
-    // If catalog term-band rules narrow eligibility for one cohort, this test
-    // will catch the disparity before launch.
-    const result = evaluateFairnessGate(AGE_PROXY_POPULATION, FAIRNESS_CATALOG, {
-      // minGroupSize: 0 not needed — each cohort is 40 applicants, above the
-      // default minimum. Both groups must produce offers for the ratio to be
-      // meaningful; the sanity assertions below enforce that.
-    });
+// ADR-0039: the gate must catch a SCORECARD-driven disparate impact, not just a
+// binding knockout (e.g. a state redline). This population VARIES credit quality
+// across groups (one region carries a heavier tier-D share) while holding
+// GEOGRAPHY neutral — the catalog is licensed in every state. Against the
+// tier-incomplete catalog the engine's `tier_mismatch` knockout suppresses the
+// low-quality region's offers at a higher rate, a divergence sourced purely from
+// the credit-quality (scorecard) mix. The OLD age-proxy block this replaces was
+// a no-op: term is not a CanonicalPrequal field, so both cohorts decided
+// byte-identically and the gate could never fail (a vacuous, misleading test).
+describe('four-fifths rule — detects scorecard-driven disparate impact (ADR-0039)', () => {
+  it('FAILS when one group carries a heavier worst-tier share against a tier-incomplete catalog', () => {
+    const result = evaluateFairnessGate(
+      SCORECARD_DISPARITY_POPULATION,
+      SCORECARD_DISPARITY_CATALOG,
+    );
 
-    // Four-fifths gate: min(rate_A, rate_B) / max(rate_A, rate_B) >= 0.8
+    // The divergence is scorecard-driven (tier mix), not a geographic redline —
+    // both regions share the same states. The gate must still catch it.
+    expect(result.passes).toBe(false);
+    expect(result.flaggedGroups).toContain('region_low_quality');
+
+    const high = result.rates.find((r) => r.group === 'region_high_quality');
+    const low = result.rates.find((r) => r.group === 'region_low_quality');
+    // High-quality region: every applicant is a covered tier → full offer rate.
+    expect(high?.rate).toBe(1);
+    // Low-quality region: ~half are tier-D → knocked out → ~half offer rate.
+    expect(low?.rate).toBeLessThan(0.8);
+    expect(low?.rate).toBeGreaterThan(0); // not vacuously all-decline
+
+    // The ratio is the low/high gap, below four-fifths.
+    expect(result.adverseImpactRatio).toBeLessThan(0.8);
+  });
+
+  it('PASSES the same skewed population against a tier-COMPLETE catalog (knockout was the cause)', () => {
+    // Same applicants, but now tier D has a lender too — the tier_mismatch
+    // suppression disappears and both regions clear four-fifths. Proves the
+    // failure above is the catalog/scorecard interaction, not a fixture artefact.
+    const result = evaluateFairnessGate(SCORECARD_DISPARITY_POPULATION, FAIRNESS_CATALOG);
     expect(result.passes).toBe(true);
     expect(result.flaggedGroups).toEqual([]);
-    expect(result.adverseImpactRatio).toBeGreaterThanOrEqual(0.8);
-
-    // Sanity: neither cohort is all-decline (a vacuous pass).
-    for (const row of result.rates) {
-      expect(row.total).toBeGreaterThan(0);
-      expect(row.rate).toBeGreaterThan(0);
-    }
-
-    // Both proxy groups must be represented in the result.
-    const groups = result.rates.map((r) => r.group);
-    expect(groups).toContain('shorter_term_proxy');
-    expect(groups).toContain('longer_term_proxy');
+    for (const row of result.rates) expect(row.rate).toBeGreaterThan(0);
   });
 });

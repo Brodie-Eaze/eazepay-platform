@@ -18,6 +18,13 @@ import {
 } from './decision/label-backfill.job.js';
 import { DsPipelineScheduler } from './decision/ds-pipeline-scheduler.service.js';
 import { DecisionDlqRecoveryWorker } from './decision/dlq-recovery.worker.js';
+import {
+  FairLendingMonitorJob,
+  PROXY_REFERENCE_DATA_PORT,
+  FAIR_LENDING_MONITOR_OPTIONS,
+  type FairLendingMonitorOptions,
+} from './decision/fair-lending-monitor.job.js';
+import { SampleProxyReferenceData } from './decision/engine/bisg-sample-reference.js';
 import { LenderCatalogService, CATALOG_SOURCE_PORT } from './decision/catalog.service.js';
 import { BASIS_CIPHER_PORT } from './decision/engine/persistence.port.js';
 import {
@@ -77,6 +84,18 @@ export interface OrchestrationModuleOptions {
    * defaults are 30 days and abandonment OFF. Bound to LABEL_BACKFILL_OPTIONS.
    */
   labelBackfill?: LabelBackfillOptions;
+  /**
+   * Tuning for the fair-lending monitor job (ADR-0039): rolling window, the
+   * four-fifths threshold, and the minimum imputed-group cell size. Optional;
+   * defaults are ~25 months / 0.8 / 30. Bound to FAIR_LENDING_MONITOR_OPTIONS.
+   *
+   * NOTE: the monitor runs in `state_only` DEGRADED proxy mode here — the real
+   * Census surname/tract reference tables + the sealed-path surname+tract
+   * resolver are NOT bound in this worktree (ADR-0039). The sample BISG
+   * reference is bound so the machinery is exercisable; production MUST bind the
+   * real reference + resolver before relying on `bisg_full`.
+   */
+  fairLendingMonitor?: FairLendingMonitorOptions;
   /**
    * DI token for the decision golden-signal metrics adapter (ADR-0037). The
    * outer app binds its OTel-Meter adapter (apps/api:`OtelDecisionMetrics`)
@@ -143,6 +162,21 @@ export class OrchestrationModule {
       useValue: options.labelBackfill ?? null,
     };
 
+    // Fair-lending monitor (ADR-0039). Bind the BISG reference data + tuning.
+    // The SAMPLE reference is NOT production Census data — it only exercises the
+    // BISG machinery so the monitor runs in `state_only` degraded mode here.
+    // Production binds a Census-backed ProxyReferenceDataPort + a sealed-path
+    // PROXY_INPUT_RESOLVER to enable `bisg_full`. No PROXY_INPUT_RESOLVER is
+    // bound here, so the job @Optional()-injects null and stays degraded.
+    const proxyReferenceData: Provider = {
+      provide: PROXY_REFERENCE_DATA_PORT,
+      useClass: SampleProxyReferenceData,
+    };
+    const fairLendingMonitorOptions: Provider = {
+      provide: FAIR_LENDING_MONITOR_OPTIONS,
+      useValue: options.fairLendingMonitor ?? null,
+    };
+
     // Decision golden-signal metrics (ADR-0037). Bound ONLY when the outer app
     // passes a token — otherwise the orchestration service + DLQ worker inject
     // DECISION_METRICS_PORT @Optional() and use NOOP_DECISION_METRICS (emit
@@ -158,6 +192,8 @@ export class OrchestrationModule {
       basisCipher,
       warehouseExportBucket,
       labelBackfillOptions,
+      proxyReferenceData,
+      fairLendingMonitorOptions,
       // Concrete implementations (registered so useExisting can resolve them)
       DecisionPrismaRepository,
       LenderCatalogService,
@@ -179,6 +215,13 @@ export class OrchestrationModule {
       // already-bound DECISION_REPOSITORY_PORT + BASIS_CIPHER_PORT and the
       // @Optional() DECISION_METRICS_PORT (no-op when the outer app binds none).
       DecisionDlqRecoveryWorker,
+      // Fair-lending monitor (ADR-0039). Registered unconditionally so it can be
+      // invoked manually / from tests; only the timed TRIGGER
+      // (DsPipelineScheduler.runFairLendingMonitor) is leader-gated below. Reads
+      // the already-bound DECISION_REPOSITORY_PORT + the sample
+      // PROXY_REFERENCE_DATA_PORT; @Optional() on the sealed-path resolver +
+      // options. READ-ONLY — it never alters a decision.
+      FairLendingMonitorJob,
       // Legacy + existing services (World B — unchanged)
       DecisionService,
       OrchestrationService,

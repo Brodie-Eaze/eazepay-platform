@@ -8,6 +8,7 @@ import {
   type DecisionDlqWrite,
   type DecisionRecordRow,
   type DurableDecisionWrite,
+  type FairLendingDecisionRow,
   type RecoverableDlqRow,
   type StoredDecision,
 } from './engine/persistence.port.js';
@@ -230,6 +231,48 @@ export class DecisionPrismaRepository {
          AND retain_until > now()
     `);
     return Number(rows[0]?.count ?? 0);
+  }
+
+  /**
+   * Fair-lending monitor window read (ADR-0039). Project every decision decided
+   * at-or-after `since` to the PII-FREE shape the disparate-impact analysis
+   * needs: a `favorable` flag derived from the disposition, plus the group
+   * inputs that already live on the spine. `state` / `tier` / `brand` come from
+   * the allow-listed, fair-lending-asserted `feature_vector_json` on
+   * `decision_events` — which is PII-key-free + prohibited-basis-free by
+   * construction (assertFeatureVectorFairLending at the writer). We read NOTHING
+   * else: no FICO/DTI/income (also in the vector but never selected here), no
+   * surname/ZIP (those never reach the spine), no ids.
+   *
+   * Decisions with no captured event (best-effort capture skipped) are excluded
+   * — the monitor can only analyse rows whose group inputs exist. No RLS GUC is
+   * set: the monitor runs as the system actor (leader-gated cron) and analyses
+   * the whole population across tenants, which is the correct fair-lending scope
+   * (a per-tenant view would hide cross-tenant disparate impact). Read-only.
+   */
+  async listDecisionsForFairLending(opts: { since: Date }): Promise<FairLendingDecisionRow[]> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        disposition: string;
+        state: string | null;
+        tier: string | null;
+        brand: string | null;
+      }>
+    >(Prisma.sql`
+      SELECT dr.disposition,
+             de.feature_vector_json ->> 'state' AS state,
+             de.feature_vector_json ->> 'tier'  AS tier,
+             de.feature_vector_json ->> 'brand' AS brand
+        FROM decision_records dr
+        JOIN decision_events  de ON de.decision_id = dr.id
+       WHERE dr.decided_at >= ${opts.since}
+    `);
+    return rows.map((r) => ({
+      favorable: r.disposition === 'OFFERS',
+      state: r.state ?? '',
+      tier: r.tier ?? '',
+      brand: r.brand ?? '',
+    }));
   }
 
   /**

@@ -18,7 +18,8 @@ import { LOCK_ID_LABEL_BACKFILL } from './label-backfill.job.js';
  *
  * Registry: 41011 webhook dispatcher · 41012 audit drain · 41013 collection ·
  *           41014 decision-event label backfill · 41015 warehouse export ·
- *           41016 decision DLQ recovery (NEW, ADR-0037).
+ *           41016 decision DLQ recovery (ADR-0037) ·
+ *           41017 fair-lending monitor (NEW, ADR-0039).
  */
 const LOCK_ID_WAREHOUSE_EXPORT = 41015;
 /**
@@ -28,15 +29,28 @@ const LOCK_ID_WAREHOUSE_EXPORT = 41015;
  * DS/ML jobs (it touches `decision_dlq` only — no ordering dependency).
  */
 const LOCK_ID_DLQ_RECOVERY = 41016;
+/**
+ * Distinct advisory-lock ID for the fair-lending monitor cron (ADR-0039). A
+ * separate ID so the daily disparate-impact pass acquires leadership
+ * independently and overlaps safely with the other DS/ML jobs (it only READS the
+ * decision spine — no ordering dependency, never alters a decision).
+ */
+const LOCK_ID_FAIR_LENDING_MONITOR = 41017;
 import type { LabelBackfillJob } from './label-backfill.job.js';
 import type { WarehouseExportJob } from './warehouse-export.job.js';
 import type { DecisionDlqRecoveryWorker } from './dlq-recovery.worker.js';
+import type { FairLendingMonitorJob } from './fair-lending-monitor.job.js';
 
 /** DLQ recovery cadence — every 5 minutes. A dead-lettered decision should not
  *  wait long for a re-attempt once the database recovers. Raw cron string
  *  because @nestjs/schedule's CronExpression enum has no EVERY_5_MINUTES member
  *  between EVERY_MINUTE and EVERY_10_MINUTES. */
 const DLQ_RECOVERY_CRON = '0 */5 * * * *';
+
+/** Fair-lending monitor cadence — daily at 07:00 UTC (ADR-0039). Disparate
+ *  impact is a slow, population-level signal; daily is ample and keeps the
+ *  read-only window scan cheap. Raw cron string for an explicit hour. */
+const FAIR_LENDING_MONITOR_CRON = '0 0 7 * * *';
 
 // Label-backfill cadence — every 15 minutes. A raw cron string is used because
 // @nestjs/schedule's CronExpression enum has no EVERY_15_MINUTES member (it
@@ -97,6 +111,7 @@ export class DsPipelineScheduler {
     private readonly warehouseExport: WarehouseExportJob,
     private readonly cronLeader: CronLeaderService,
     private readonly dlqRecovery: DecisionDlqRecoveryWorker,
+    private readonly fairLendingMonitor: FairLendingMonitorJob,
   ) {}
 
   /**
@@ -194,6 +209,44 @@ export class DsPipelineScheduler {
       }
     } catch (err) {
       this.logger.error({ err }, 'scheduled decision DLQ recovery threw unexpectedly');
+    } finally {
+      await lock.releaseFn();
+    }
+  }
+
+  /**
+   * Fair-lending monitor — daily at 07:00 UTC (ADR-0039). Runs the existing
+   * four-fifths / adverse-impact-ratio gate over the REAL persisted decision
+   * population, bucketed by an IMPUTED protected class (BISG), and emits a
+   * structured `{ alert:true, signal:'disparate_impact' }` line when the AIR
+   * crosses below 0.80 (the same alert shape the DLQ-backlog signal uses).
+   *
+   * READ-ONLY: the monitor never reads, writes, or influences a single decision
+   * (behaviorChanged: false). The imputed class is computed in memory and
+   * discarded — never persisted onto the spine. Leader-gated by its own advisory
+   * lock so exactly one replica runs the analysis per tick. The job itself is
+   * throw-free; this handler still wraps it so an unexpected throw never leaks
+   * the advisory lock.
+   */
+  @Cron(FAIR_LENDING_MONITOR_CRON)
+  async runFairLendingMonitor(): Promise<void> {
+    const lock = await this.cronLeader.tryAcquireLock(LOCK_ID_FAIR_LENDING_MONITOR);
+    if (!lock.held) return;
+    try {
+      const result = await this.fairLendingMonitor.run();
+      if (!result.skipped) {
+        this.logger.log(
+          {
+            examined: result.examined,
+            imputed: result.imputed,
+            proxyMode: result.proxyMode,
+            alerted: result.alerted,
+          },
+          'fair-lending monitor pass complete',
+        );
+      }
+    } catch (err) {
+      this.logger.error({ err }, 'scheduled fair-lending monitor threw unexpectedly');
     } finally {
       await lock.releaseFn();
     }

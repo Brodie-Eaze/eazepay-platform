@@ -7,6 +7,7 @@ import type {
   DecisionRecordRow,
   DecisionRepositoryPort,
   DurableDecisionWrite,
+  FairLendingDecisionRow,
   IdempotencyRow,
   RecoverableDlqRow,
   StoredDecision,
@@ -136,6 +137,30 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
     id: string,
   ): (RecoverableDlqRow & { resolved: boolean; lastFailureReason: string | null }) | undefined {
     return this.dlqRecord.get(id);
+  }
+
+  /**
+   * Fair-lending monitor window read (ADR-0039). Join the durably-committed
+   * records (disposition + decidedAt) to their captured events (state/tier/brand
+   * on the allow-listed feature vector) and project the PII-FREE monitor shape
+   * for rows decided at-or-after `since`. A record with no captured event is
+   * excluded — the monitor needs the group inputs, which live on the event.
+   * Read-only: never mutates either store.
+   */
+  listDecisionsForFairLending(opts: { since: Date }): Promise<FairLendingDecisionRow[]> {
+    const out: FairLendingDecisionRow[] = [];
+    for (const record of this.records.values()) {
+      if (record.decidedAt < opts.since) continue;
+      const event = this.events.get(record.id);
+      if (!event) continue;
+      out.push({
+        favorable: record.disposition === 'OFFERS',
+        state: event.featureVector.state,
+        tier: event.featureVector.tier,
+        brand: event.featureVector.brand,
+      });
+    }
+    return Promise.resolve(out);
   }
 
   /** Best-effort DS/ML capture double — keyed by decisionId, append-only. */

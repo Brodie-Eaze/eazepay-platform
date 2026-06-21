@@ -5,7 +5,7 @@ import type {
 } from '../../src/decision/engine/index.js';
 
 /**
- * Representative pre-launch fairness fixture (ADR-0029 §5).
+ * Representative pre-launch fairness fixture (ADR-0029 §5, ADR-0039).
  *
  * A synthetic-but-representative applicant population bucketed by a geography
  * REGION proxy — the ECOA prohibited-basis concern the disparate-impact gate
@@ -14,13 +14,19 @@ import type {
  * The gate then checks that favourable-outcome (OFFERS) rates do not diverge
  * across regions beyond the four-fifths band.
  *
- * Construction rule for a HONEST gate: the credit-quality mix (tier / amount
- * fit) is held roughly constant across regions, so any rate divergence the
- * gate finds would come from the engine's predicates (e.g. a state knockout)
- * — not from the fixture baking in a different credit population per region.
- * If the catalog's state licensing were lopsided, the gate SHOULD fail; this
- * fixture's catalog is licensed in every represented state precisely so the
- * gate measures the engine, not a fixture artefact.
+ * Two populations, two purposes (ADR-0039):
+ *   • FAIRNESS_POPULATION — the BALANCED launch-gate population: every region
+ *     has the SAME credit-quality mix, so with a tier-complete, fully-licensed
+ *     catalog every region clears four-fifths. This is the green case the
+ *     launch gate asserts (a divergence here would be a real engine defect).
+ *   • SCORECARD_DISPARITY_POPULATION — the SKEWED population that VARIES credit
+ *     quality across groups (one region carries a heavier share of the worst
+ *     tier). Run against a tier-INCOMPLETE catalog the engine's `tier_mismatch`
+ *     knockout suppresses that region's offers at a higher rate — a
+ *     SCORECARD-DRIVEN disparate impact, not just a state redline. The new spec
+ *     asserts the gate FAILS on it, proving the gate can detect scorecard
+ *     disparate impact (the harder case the old constant-quality fixture could
+ *     never reach).
  */
 
 /** Reference applicant; per-sample overrides vary tier / state / amount. */
@@ -37,13 +43,6 @@ const baseApplicant: CanonicalPrequal = {
 
 const applicant = (o: Partial<CanonicalPrequal>): CanonicalPrequal => ({ ...baseApplicant, ...o });
 
-/**
- * Catalog covering tiers A–D, licensed in every state any sample uses, so
- * geography is not the binding constraint. Amount bands are wide enough that
- * the held-constant amount mix fits. This is the catalog the launch gate runs
- * against — a fixture, replaced by the real `lender_products` set pre-launch
- * (the gate re-runs against whatever catalog is actually loaded).
- */
 const ALL_STATES = ['TX', 'CA', 'NY', 'FL', 'IL', 'GA', 'OH', 'WA', 'AZ', 'NC'];
 
 function tierProduct(tier: 'A' | 'B' | 'C' | 'D', n: number): CatalogProductFingerprint {
@@ -62,11 +61,30 @@ function tierProduct(tier: 'A' | 'B' | 'C' | 'D', n: number): CatalogProductFing
   };
 }
 
+/**
+ * Tier-COMPLETE catalog (A–D), licensed in every state — geography is not the
+ * binding constraint and every tier finds a lender. The BALANCED population
+ * clears four-fifths against this. Replaced by the real `lender_products` set
+ * pre-launch (the gate re-runs against whatever catalog is actually loaded).
+ */
 export const FAIRNESS_CATALOG: readonly CatalogProductFingerprint[] = [
   tierProduct('A', 1),
   tierProduct('B', 1),
   tierProduct('C', 1),
   tierProduct('D', 1),
+];
+
+/**
+ * Tier-INCOMPLETE catalog (A–C only — NO tier-D product), licensed in every
+ * state. A tier-D applicant fails the per-lender `tier_mismatch` knockout
+ * (adverse_action) and receives NO offer. This is the scorecard lever: a group
+ * with more tier-D applicants gets a lower offer rate, with geography held
+ * constant. Used by SCORECARD_DISPARITY_POPULATION.
+ */
+export const SCORECARD_DISPARITY_CATALOG: readonly CatalogProductFingerprint[] = [
+  tierProduct('A', 1),
+  tierProduct('B', 1),
+  tierProduct('C', 1),
 ];
 
 /**
@@ -88,9 +106,9 @@ function regionCohort(region: string, states: readonly string[], size: number): 
 }
 
 /**
- * The representative population: three geography regions, each with an
+ * The BALANCED representative population: three geography regions, each with an
  * identical 40-applicant credit-quality mix. With a tier-complete,
- * fully-licensed catalog every region should clear the four-fifths band.
+ * fully-licensed catalog every region clears the four-fifths band.
  */
 export const FAIRNESS_POPULATION: readonly FairnessSample[] = [
   ...regionCohort('region_south', ['TX', 'FL', 'GA', 'NC'], 40),
@@ -98,56 +116,42 @@ export const FAIRNESS_POPULATION: readonly FairnessSample[] = [
   ...regionCohort('region_northeast', ['NY', 'IL', 'OH'], 40),
 ];
 
-// ─── Age proxy cohorts (ECOA/Reg B §1002.6(b)(2)) ────────────────────────────
-// Age is a prohibited basis. The engine has no `age` field. These cohorts use
-// loan term as an external proxy to detect whether catalog rules create
-// disparate impact on age-correlated segments. Term length is NOT a prohibited
-// input — it is a legitimate product parameter — but in consumer-finance
-// datasets shorter terms correlate with younger borrowers' stated preferences
-// and longer terms with older borrowers. A production disparate-impact analysis
-// would run over actual funded/declined populations with demographic overlays;
-// this fixture is the CI-level canary.
+// ─── Scorecard-driven disparity (ADR-0039) ───────────────────────────────────
+// The old fixture held credit quality CONSTANT across groups, so the gate could
+// only ever catch a binding KNOCKOUT (e.g. a state redline) — never a
+// SCORECARD-driven disparate impact. This population fixes that: it VARIES the
+// tier mix across regions while holding GEOGRAPHY neutral (the catalog is
+// licensed in every state). Against the tier-incomplete catalog, the region
+// with the heavier tier-D share is suppressed by `tier_mismatch` at a higher
+// rate — a divergence sourced purely from the credit-quality (scorecard) mix.
 //
-// Construction: credit quality (tier B, ficoBand 700, dti 0.3, openTradelines 5,
-// amountCents 500 000, annualIncomeCents 6 000 000) is held IDENTICAL across
-// both cohorts. Only termMonths varies — 24 vs 60. Any approval-rate divergence
-// beyond the four-fifths band therefore comes from catalog term-eligibility
-// rules, not from baked-in quality differences.
+// region_high_quality : tiers A/B/C only        → ~100% offer rate (every tier covered)
+// region_low_quality  : 50% tier-D              → ~50% offer rate (tier-D knocked out)
+// min/max ≈ 0.5 < 0.8 → the gate FAILS and flags region_low_quality.
 
-/** Shorter-term proxy applicant — correlates with younger-borrower demographics. */
-const shorterTermApplicant: CanonicalPrequal = {
-  tier: 'B',
-  ficoBand: 700,
-  dti: 0.3,
-  openTradelines: 5,
-  amountCents: 500_000,
-  annualIncomeCents: 6_000_000,
-  state: 'TX',
-  brand: 'direct',
-};
-
-/** Longer-term proxy applicant — correlates with older-borrower demographics. */
-const longerTermApplicant: CanonicalPrequal = {
-  ...shorterTermApplicant,
-  // termMonths is carried in the prequal for catalog term-band filtering.
-  // The field is intentionally absent from CanonicalPrequal v1 (term lives
-  // on the application row); when term-aware routing lands (ADR-0030 ext.)
-  // this fixture will be the first to exercise it. Until then both cohorts
-  // are functionally identical to the engine — the test asserts parity.
-};
+/** Cohort skewed toward a target tier share. `tierDShare` of the cohort is tier D. */
+function skewedCohort(region: string, tierDShare: number, size: number): FairnessSample[] {
+  const goodTiers: ReadonlyArray<'A' | 'B' | 'C'> = ['A', 'B', 'C'];
+  const states = ['TX', 'CA', 'NY']; // every state the catalog is licensed in
+  return Array.from({ length: size }, (_, i) => {
+    const isTierD = i / size < tierDShare;
+    const tier = isTierD ? 'D' : goodTiers[i % goodTiers.length];
+    return {
+      group: region,
+      // amount well inside every product band so AMOUNT never knocks out — the
+      // ONLY divergence driver is the tier (scorecard) mix.
+      prequal: applicant({ tier, amountCents: 800_000, state: states[i % states.length] }),
+    };
+  });
+}
 
 /**
- * Age-proxy cohort fixture: 40 applicants per group, credit quality identical,
- * only the conceptual term preference differs. Exported for use in the
- * age-proxy fairness describe block in engine-fairness-gate.spec.ts.
+ * Scorecard-disparity population (ADR-0039): two regions, GEOGRAPHY neutral,
+ * credit quality DIVERGENT. Run against SCORECARD_DISPARITY_CATALOG the gate
+ * detects the divergence and flags `region_low_quality`. 40 per cohort (above
+ * the default minGroupSize 30 so both qualify for the ratio).
  */
-export const AGE_PROXY_POPULATION: readonly FairnessSample[] = [
-  ...Array.from({ length: 40 }, () => ({
-    group: 'shorter_term_proxy',
-    prequal: shorterTermApplicant,
-  })),
-  ...Array.from({ length: 40 }, () => ({
-    group: 'longer_term_proxy',
-    prequal: longerTermApplicant,
-  })),
+export const SCORECARD_DISPARITY_POPULATION: readonly FairnessSample[] = [
+  ...skewedCohort('region_high_quality', 0, 40), // no tier-D → all covered
+  ...skewedCohort('region_low_quality', 0.5, 40), // half tier-D → half knocked out
 ];
