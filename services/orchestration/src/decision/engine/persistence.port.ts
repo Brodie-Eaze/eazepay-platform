@@ -127,6 +127,24 @@ export interface DecisionDlqWrite {
   retainUntil: Date;
 }
 
+/**
+ * A recoverable dead-letter row, projected for the recovery worker (ADR-0037).
+ * Carries ONLY the columns the worker needs: the row id (to resolve / bump), the
+ * idempotency key (the ADR-0033 derived key the original write would have
+ * claimed — recovery re-attempts under it), the still-sealed bundle ciphertext +
+ * its AAD context (`applicationId` / `idempotencyKey`), and the attempt count.
+ * NO PII — the basis inside the bundle stays encrypted; the worker decrypts only
+ * to re-attempt the persist, never to log.
+ */
+export interface RecoverableDlqRow {
+  id: string;
+  idempotencyKey: string;
+  applicationId: string | null;
+  ciphertext: string;
+  fingerprint: string;
+  attempts: number;
+}
+
 /** What a stored decision projects to — the replay payload, sans liveness flag. */
 export interface StoredDecision {
   decisionId: string;
@@ -162,6 +180,22 @@ export interface DecisionRepositoryPort {
    * so the port stays back-compatible with adapters that predate capture.
    */
   captureEvent?(event: DecisionEventRow): Promise<void>;
+  /**
+   * DLQ recovery read (ADR-0037). Return unresolved dead-letters eligible for a
+   * re-attempt — `resolved_at IS NULL`, `attempts < maxAttempts`, not past
+   * `retain_until` — oldest first, capped at `limit`. Optional so adapters that
+   * predate recovery (shadow doubles) simply omit it and the worker skips.
+   */
+  listRecoverableDlq?(opts: { limit: number; maxAttempts: number }): Promise<RecoverableDlqRow[]>;
+  /** Mark a dead-letter resolved after a successful recovery re-attempt (ADR-0037). */
+  markDlqResolved?(id: string): Promise<void>;
+  /**
+   * Bump a dead-letter's attempt count + stamp `last_attempt_at` after a failed
+   * recovery re-attempt, recording the failure CLASS (never a raw error/PII).
+   */
+  bumpDlqAttempt?(id: string, failureReason: string): Promise<void>;
+  /** Count unresolved, in-window dead-letters — the DLQ-backlog alert signal. */
+  countUnresolvedDlq?(): Promise<number>;
 }
 
 /**

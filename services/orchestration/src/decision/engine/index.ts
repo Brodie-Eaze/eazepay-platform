@@ -19,6 +19,7 @@ export * from './warehouse-export.js';
 export * from './persistence.port.js';
 export * from './persistence.js';
 export * from './persistence.in-memory.js';
+export * from './decision-metrics.port.js';
 export * from './replay.js';
 export * from './shadow-comparator.js';
 export * from './config-shadow.js';

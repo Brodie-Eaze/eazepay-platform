@@ -411,6 +411,15 @@ export interface PersistDecisionDeps {
    * to a no-op so existing call sites (and the pure tests) are unaffected.
    */
   onCaptureError?: (error: unknown, context: { decisionId: string; applicationId: string }) => void;
+  /**
+   * Best-effort dead-letter telemetry hook (ADR-0037). Fires AFTER a durable
+   * write fails and the encrypted bundle is dead-lettered, so the
+   * `dlq_writes_total{outcome:"written"}` golden signal can count it without the
+   * pure core importing `@opentelemetry/*`. Optional + standalone-pure: a plain
+   * callback the orchestrator binds to its metrics port; absent, it is a no-op
+   * and the existing call sites + pure tests are unaffected. NEVER carries PII.
+   */
+  onDeadLetter?: () => void;
 }
 
 /**
@@ -516,7 +525,18 @@ export async function persistDecision(
   try {
     await repository.persist(write);
   } catch (cause) {
-    await safeDeadLetter(write, retainUntil, { repository, cipher });
+    const deadLettered = await safeDeadLetter(write, retainUntil, { repository, cipher });
+    // ADR-0037: count the dead-letter write as a golden signal, but only when the
+    // best-effort DLQ insert actually landed (a hard-down DB fails both). The hook
+    // is the orchestrator's metrics port; a throw here must not mask the original
+    // persistence error, so it is swallowed.
+    if (deadLettered && deps.onDeadLetter) {
+      try {
+        deps.onDeadLetter();
+      } catch {
+        /* telemetry is best-effort — never mask the DecisionPersistenceError */
+      }
+    }
     throw new DecisionPersistenceError('decision_durable_write_failed', { cause });
   }
 
@@ -609,7 +629,7 @@ async function safeDeadLetter(
   write: DurableDecisionWrite,
   retainUntil: Date,
   deps: { repository: DecisionRepositoryPort; cipher: BasisCipherPort },
-): Promise<void> {
+): Promise<boolean> {
   try {
     const bundleJson = canonicalJson(write);
     const ciphertext = await deps.cipher.seal(bundleJson, {
@@ -625,8 +645,13 @@ async function safeDeadLetter(
       failureReason: 'durable_write_failed',
       retainUntil,
     });
+    // ADR-0037: signal a successful dead-letter so the caller can count it
+    // (`dlq_writes_total{outcome:"written"}`). The boolean is the only addition;
+    // the all-or-nothing contract + swallow-on-failure behaviour is unchanged.
+    return true;
   } catch {
     // Intentionally swallowed — see the function doc. The durable write stays
     // all-or-nothing and the original error is what the caller sees.
+    return false;
   }
 }

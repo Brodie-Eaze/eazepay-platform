@@ -8,6 +8,7 @@ import type {
   DecisionRepositoryPort,
   DurableDecisionWrite,
   IdempotencyRow,
+  RecoverableDlqRow,
   StoredDecision,
 } from './persistence.port.js';
 import type { DecisionEventRow } from './decision-event.js';
@@ -44,6 +45,19 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
   private readonly dlqRows: DecisionDlqWrite[] = [];
   private readonly events = new Map<string, DecisionEventRow>();
 
+  /**
+   * DLQ recovery store (ADR-0037). The port-facing `dlqRows` keeps the simple
+   * write-side shape the existing tests assert against; this parallel store adds
+   * the id / attempts / resolved bookkeeping the recovery worker drives, keyed by
+   * a synthetic monotonic id so a test can drive listRecoverableDlq → markResolved
+   * / bumpAttempt deterministically without a database.
+   */
+  private readonly dlqRecord = new Map<
+    string,
+    RecoverableDlqRow & { resolved: boolean; lastFailureReason: string | null }
+  >();
+  private dlqSeq = 0;
+
   findByIdempotencyKey(idempotencyKey: string): Promise<StoredDecision | null> {
     return Promise.resolve(this.idempotency.get(idempotencyKey) ?? null);
   }
@@ -65,7 +79,63 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
       return Promise.reject(asError(this.dlqShouldThrow, 'in_memory_dlq_failed'));
     }
     this.dlqRows.push({ ...entry });
+    const id = `dlq_${++this.dlqSeq}`;
+    this.dlqRecord.set(id, {
+      id,
+      idempotencyKey: entry.idempotencyKey,
+      applicationId: entry.applicationId,
+      ciphertext: entry.ciphertext,
+      fingerprint: entry.fingerprint,
+      attempts: 1,
+      resolved: false,
+      lastFailureReason: null,
+    });
     return Promise.resolve();
+  }
+
+  // ---- DLQ recovery (ADR-0037) -------------------------------------------
+
+  listRecoverableDlq(opts: { limit: number; maxAttempts: number }): Promise<RecoverableDlqRow[]> {
+    const rows = [...this.dlqRecord.values()]
+      .filter((r) => !r.resolved && r.attempts < opts.maxAttempts)
+      .slice(0, opts.limit)
+      .map((r) => ({
+        id: r.id,
+        idempotencyKey: r.idempotencyKey,
+        applicationId: r.applicationId,
+        ciphertext: r.ciphertext,
+        fingerprint: r.fingerprint,
+        attempts: r.attempts,
+      }));
+    return Promise.resolve(rows);
+  }
+
+  markDlqResolved(id: string): Promise<void> {
+    const row = this.dlqRecord.get(id);
+    if (row) row.resolved = true;
+    return Promise.resolve();
+  }
+
+  bumpDlqAttempt(id: string, failureReason: string): Promise<void> {
+    const row = this.dlqRecord.get(id);
+    if (row) {
+      row.attempts += 1;
+      row.lastFailureReason = failureReason;
+    }
+    return Promise.resolve();
+  }
+
+  countUnresolvedDlq(): Promise<number> {
+    let count = 0;
+    for (const row of this.dlqRecord.values()) if (!row.resolved) count += 1;
+    return Promise.resolve(count);
+  }
+
+  /** Test-only: inspect the resolved/attempt state of a recovery row. */
+  getDlqRecord(
+    id: string,
+  ): (RecoverableDlqRow & { resolved: boolean; lastFailureReason: string | null }) | undefined {
+    return this.dlqRecord.get(id);
   }
 
   /** Best-effort DS/ML capture double — keyed by decisionId, append-only. */

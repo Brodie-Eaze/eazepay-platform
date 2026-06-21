@@ -17,9 +17,14 @@ import {
   type LabelBackfillOptions,
 } from './decision/label-backfill.job.js';
 import { DsPipelineScheduler } from './decision/ds-pipeline-scheduler.service.js';
+import { DecisionDlqRecoveryWorker } from './decision/dlq-recovery.worker.js';
 import { LenderCatalogService, CATALOG_SOURCE_PORT } from './decision/catalog.service.js';
 import { BASIS_CIPHER_PORT } from './decision/engine/persistence.port.js';
-import { CREDIT_PULL_PORT, CrsCreditPullAdapter } from './decision/engine/index.js';
+import {
+  CREDIT_PULL_PORT,
+  CrsCreditPullAdapter,
+  DECISION_METRICS_PORT,
+} from './decision/engine/index.js';
 import { PRISMA } from './internal/tokens.js';
 
 /**
@@ -72,6 +77,23 @@ export interface OrchestrationModuleOptions {
    * defaults are 30 days and abandonment OFF. Bound to LABEL_BACKFILL_OPTIONS.
    */
   labelBackfill?: LabelBackfillOptions;
+  /**
+   * DI token for the decision golden-signal metrics adapter (ADR-0037). The
+   * outer app binds its OTel-Meter adapter (apps/api:`OtelDecisionMetrics`)
+   * here:
+   *
+   *   OrchestrationModule.forRoot({
+   *     prismaToken: PrismaService,
+   *     basisCipherToken: PiiVaultService,
+   *     metricsToken: OtelDecisionMetrics,  // ← @opentelemetry/* lives in apps/api
+   *   })
+   *
+   * Optional: when omitted, the orchestration service + DLQ worker inject the
+   * port `@Optional()` and fall back to NOOP_DECISION_METRICS — they emit
+   * nothing and never throw. The orchestration module itself never imports
+   * `@opentelemetry/*`, preserving the standalone boundary (ADR-0027/0037).
+   */
+  metricsToken?: symbol | string | (abstract new (...args: never[]) => unknown);
 }
 
 @Module({})
@@ -121,6 +143,15 @@ export class OrchestrationModule {
       useValue: options.labelBackfill ?? null,
     };
 
+    // Decision golden-signal metrics (ADR-0037). Bound ONLY when the outer app
+    // passes a token — otherwise the orchestration service + DLQ worker inject
+    // DECISION_METRICS_PORT @Optional() and use NOOP_DECISION_METRICS (emit
+    // nothing). This is what keeps the module free of any @opentelemetry/*
+    // import while still letting apps/api wire a real OTel Meter adapter.
+    const metricsPort: Provider | null = options.metricsToken
+      ? { provide: DECISION_METRICS_PORT, useExisting: options.metricsToken as never }
+      : null;
+
     const providers: Provider[] = [
       // Infrastructure bindings
       prisma,
@@ -142,10 +173,19 @@ export class OrchestrationModule {
       // timed TRIGGER (DsPipelineScheduler) is leader-gated below.
       WarehouseExportJob,
       LabelBackfillJob,
+      // Decision DLQ recovery worker (ADR-0037). Registered unconditionally so it
+      // can be invoked manually / from tests; only the timed TRIGGER
+      // (DsPipelineScheduler.runDlqRecovery) is leader-gated below. Reads the
+      // already-bound DECISION_REPOSITORY_PORT + BASIS_CIPHER_PORT and the
+      // @Optional() DECISION_METRICS_PORT (no-op when the outer app binds none).
+      DecisionDlqRecoveryWorker,
       // Legacy + existing services (World B — unchanged)
       DecisionService,
       OrchestrationService,
     ];
+
+    // Bind the metrics port alias only when the outer app supplied a token.
+    if (metricsPort) providers.push(metricsPort);
 
     // Provider-registration gate (mirrors PaymentModule): the scheduler class
     // is only instantiated when this process is the elected cron leader, so its

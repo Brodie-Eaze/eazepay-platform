@@ -26,6 +26,8 @@ import {
   DECISION_REPOSITORY_PORT,
   BASIS_CIPHER_PORT,
   CREDIT_PULL_PORT,
+  DECISION_METRICS_PORT,
+  NOOP_DECISION_METRICS,
   type CanonicalPrequal,
   type ConsumerTier,
   type Brand,
@@ -34,6 +36,8 @@ import {
   type BasisCipherPort,
   type CrsCreditPullAdapter,
   type CrsSoftPull,
+  type DecisionMetricsPort,
+  type DegradedPath,
 } from './decision/engine/index.js';
 import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
 import { translateAdapterCodesToRegB } from './decision/engine/reason-code-translator.js';
@@ -146,7 +150,27 @@ export class OrchestrationService {
     // without it — when absent, unconfigured, or failing, the orchestrator
     // falls back to the riskScore-derived prequal byte-identically.
     @Optional() @Inject(CREDIT_PULL_PORT) private readonly creditPull?: CrsCreditPullAdapter,
+    // Decision golden-signal metrics (ADR-0037). @Optional() + NOOP fallback so
+    // every emit is best-effort and a process that binds no observability adapter
+    // (pure tests, World B) emits nothing. NEVER changes a decision outcome.
+    @Optional()
+    @Inject(DECISION_METRICS_PORT)
+    private readonly metrics: DecisionMetricsPort = NOOP_DECISION_METRICS,
   ) {}
+
+  /**
+   * Wrap every metrics emit so a telemetry bug can NEVER fail a decision
+   * (ADR-0037). The adapter is contractually exception-safe, but this is the
+   * belt-and-braces guard at the only call site that matters — the credit
+   * decision hot path.
+   */
+  private emitMetric(fn: (m: DecisionMetricsPort) => void): void {
+    try {
+      fn(this.metrics);
+    } catch (err) {
+      this.logger.warn({ err }, 'decision metric emit failed (non-fatal)');
+    }
+  }
 
   private async fireWebhook(input: {
     eventType: string;
@@ -193,7 +217,15 @@ export class OrchestrationService {
       // No compliance-doc service wired is itself a misconfiguration for a
       // regulated decline path — record it loudly rather than no-op.
       this.logger.error(
-        { applicationId, alert: true, sev: 'critical', control: 'ECOA-02' },
+        {
+          applicationId,
+          alert: true,
+          sev: 'critical',
+          // ADR-0037: uniform `signal` discriminant the documented Datadog/Sentry
+          // monitor keys off (`@alert:true @signal:aan_generation_failed`).
+          signal: 'aan_generation_failed',
+          control: 'ECOA-02',
+        },
         'AAN NOT GENERATED: compliance-doc service not configured on a decline path',
       );
       await this.recordAdverseActionFailure(applicationId, 'compliance_doc_unconfigured');
@@ -224,7 +256,14 @@ export class OrchestrationService {
       } catch (secondErr) {
         // Both attempts failed. This is a statutory-notice miss — escalate.
         this.logger.error(
-          { err: secondErr, applicationId, alert: true, sev: 'critical', control: 'ECOA-02' },
+          {
+            err: secondErr,
+            applicationId,
+            alert: true,
+            sev: 'critical',
+            signal: 'aan_generation_failed',
+            control: 'ECOA-02',
+          },
           'AAN GENERATION FAILED after retry — statutory Reg B notice missing; manual remediation required',
         );
         await this.recordAdverseActionFailure(
@@ -255,7 +294,14 @@ export class OrchestrationService {
       });
     } catch (auditErr) {
       this.logger.error(
-        { err: auditErr, applicationId, alert: true, sev: 'critical', control: 'ECOA-02' },
+        {
+          err: auditErr,
+          applicationId,
+          alert: true,
+          sev: 'critical',
+          signal: 'aan_generation_failed',
+          control: 'ECOA-02',
+        },
         'failed to write AAN-failure audit row',
       );
     }
@@ -319,6 +365,11 @@ export class OrchestrationService {
     applicationId: string,
     submitCtx: { ipAddress?: string; userAgent?: string; deviceFingerprint?: string } = {},
   ): Promise<void> {
+    // ADR-0037: wall-clock for the decision_latency_ms histogram. Captured at
+    // entry so the measured latency includes the credit pull + engine + the
+    // durable write — the full end-to-end the SLO cares about. Purely
+    // observational; never gates or alters the decision.
+    const decisionStartedAt = Date.now();
     const app = await this.prisma.application.findUnique({
       where: { id: applicationId },
       include: { user: { include: { consumerProfile: true } } },
@@ -458,8 +509,14 @@ export class OrchestrationService {
     // / timeout) outcome leaves `softPull` null and the engine reads the
     // EXISTING riskScore-derived signals, byte-identical to today.
     const softPull = await this.tryCreditPull(app.id, app.userId);
-    const creditPullPath: 'crs-softpull' | 'riskscore-fallback' =
-      softPull !== null ? 'crs-softpull' : 'riskscore-fallback';
+    const creditPullPath: DegradedPath = softPull !== null ? 'crs-softpull' : 'riskscore-fallback';
+    // ADR-0037: a real soft-pull drove the decision → no fallback. The
+    // `unconfigured` / `error` fallback reasons are emitted inside tryCreditPull
+    // where the distinction is known; this records the no-fallback case so the
+    // counter's three buckets sum to total decisions.
+    if (softPull !== null) {
+      this.emitMetric((m) => m.recordCreditPullFallback({ reason: 'none' }));
+    }
 
     // G1 / ADR-0035: the FCRA §615(a)(1) score disclosure for any AAN this run
     // may fire. Built once from the live soft-pull (undefined when no real pull
@@ -516,14 +573,33 @@ export class OrchestrationService {
           cipher: this.cipher,
           now: () => new Date(),
           newId: () => randomUUID(),
-          onCaptureError: (err, ctx) =>
+          // ADR-0037: count a successful encrypted dead-letter write as the
+          // `dlq_writes_total{outcome:"written"}` golden signal. Fires only when
+          // the best-effort DLQ insert landed; no PII.
+          onDeadLetter: () => this.emitMetric((m) => m.recordDlqWrite({ outcome: 'written' })),
+          onCaptureError: (err, ctx) => {
+            // ADR-0037: a fair-lending guard violation in best-effort capture is
+            // a critical, alert-tagged signal — count it AND emit the structured
+            // alert the documented Datadog monitor keys off (no PII in either).
+            this.emitMetric((m) => m.recordFailure({ stage: 'capture' }));
             this.logger.error(
-              { alert: true, err, ...ctx },
+              {
+                alert: true,
+                sev: 'critical',
+                signal: 'fair_lending_capture',
+                control: 'ECOA-04',
+                err,
+                ...ctx,
+              },
               'engine event capture failed — fair-lending guard violation requires review',
-            ),
+            );
+          },
         },
       );
     } catch (err) {
+      // ADR-0037: a durable-write failure is the decision-availability error
+      // signal (it rethrows for BullMQ retry + dead-letters via persistDecision).
+      this.emitMetric((m) => m.recordFailure({ stage: 'persist' }));
       // Write a durable audit row so evidence survives log rollover even
       // though we are about to rethrow. The application remains in
       // 'underwriting' — BullMQ will retry the job.
@@ -546,6 +622,18 @@ export class OrchestrationService {
       );
       throw err;
     }
+
+    // ADR-0037: the decision is now DURABLE — every disposition flows through
+    // this single seam after a successful persist. Emit the golden signals:
+    // `decisions_total{disposition,degraded_path}` (traffic) and
+    // `decision_latency_ms{disposition}` (latency). Bounded enum labels only —
+    // `aggregated.disposition` is the closed DecisionDisposition union and
+    // `creditPullPath` is the closed degraded-path enum; NO id / FICO / PII.
+    // Best-effort + outcome-neutral: this runs AFTER the decision is committed.
+    this.emitMetric((m) => {
+      m.recordDecision({ disposition: aggregated.disposition, degradedPath: creditPullPath });
+      m.recordLatency(Date.now() - decisionStartedAt, { disposition: aggregated.disposition });
+    });
 
     // Record which credit-data path produced this decision for replay +
     // governance: 'crs-softpull' (real bureau signals) vs
@@ -1048,7 +1136,12 @@ export class OrchestrationService {
    * consumer notification is fired here.
    */
   private async tryCreditPull(applicationId: string, userId: string): Promise<CrsSoftPull | null> {
-    if (!this.creditPull) return null;
+    if (!this.creditPull) {
+      // ADR-0037: the port is entirely unwired → byte-identical riskScore
+      // fallback. Emit the bounded `unconfigured` reason (no PII).
+      this.emitMetric((m) => m.recordCreditPullFallback({ reason: 'unconfigured' }));
+      return null;
+    }
     // ~5s hard timeout — same discipline as the lender-quote calls.
     const signal = AbortSignal.timeout(QUOTE_TIMEOUT_MS);
     try {
@@ -1063,10 +1156,23 @@ export class OrchestrationService {
         },
         { signal },
       );
-      return attempt.status === 'ok' ? attempt.pull : null;
+      if (attempt.status === 'ok') return attempt.pull;
+      // ADR-0037: a non-ok attempt falls back to riskScore. Map the adapter's
+      // throw-free discriminant onto the bounded fallback reason — never the
+      // raw reason/code string (it is a failure CLASS, not free-form).
+      this.emitMetric((m) =>
+        m.recordCreditPullFallback({
+          reason: attempt.status === 'not_configured' ? 'unconfigured' : 'error',
+        }),
+      );
+      return null;
     } catch (err) {
       // Defensive: attemptPull() is contractually throw-free, but never let
       // an unexpected throw abort evaluate() — fall back to riskScore.
+      this.emitMetric((m) => {
+        m.recordCreditPullFallback({ reason: 'error' });
+        m.recordFailure({ stage: 'credit_pull' });
+      });
       this.logger.error(
         { err, applicationId },
         'credit-pull attempt threw unexpectedly — falling back to riskScore path',

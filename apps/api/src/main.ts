@@ -36,7 +36,7 @@ const { AppModule } = await import('./app/app.module.js');
 // dynamic import keeps the module graph aligned with the rest of this file.
 const { default: helmet } = await import('@fastify/helmet');
 
-const bootstrap = async (): Promise<void> => {
+const bootstrap = async (): Promise<NestFastifyApplication> => {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({ trustProxy: true, bodyLimit: 1024 * 1024 }),
@@ -146,6 +146,17 @@ const bootstrap = async (): Promise<void> => {
     credentials: true,
   });
 
+  // ────────────────────────────────────────────────────────────────────
+  // Graceful shutdown (ADR-0037). enableShutdownHooks() makes Nest run every
+  // provider's onModuleDestroy / beforeApplicationShutdown on app.close(), so
+  // BullMQ workers (registered via @nestjs/bullmq) drain in-flight jobs and
+  // refuse new ones, and any other resource (DB pools, Redis) closes cleanly.
+  // The signal handler below races app.close() against a 30s deadline. Without
+  // this, the old `process.exit(0)` killed in-flight HTTP requests + queue jobs
+  // mid-flight on every ECS Fargate task replacement.
+  // ────────────────────────────────────────────────────────────────────
+  app.enableShutdownHooks();
+
   // SEC-046 — Swagger UI gating.
   //
   // Threat: every non-production environment used to mount `/docs` and
@@ -218,19 +229,55 @@ const bootstrap = async (): Promise<void> => {
 
   await app.listen(env.PORT, '0.0.0.0');
   Logger.log(`EazePay API listening on :${env.PORT} (${env.NODE_ENV})`, 'Bootstrap');
+  return app;
 };
 
-const shutdown = async (signal: string): Promise<void> => {
-  Logger.log(`Received ${signal}, shutting down`, 'Bootstrap');
+/** Hard ceiling on the drain (ADR-0037). A wedged in-flight job cannot hold the
+ *  task open past this — past it we log + exit non-zero so ECS records an
+ *  unclean stop rather than hanging until SIGKILL. */
+const SHUTDOWN_DEADLINE_MS = 30_000;
+
+/**
+ * Graceful shutdown (ADR-0037). Drain in-flight HTTP + BullMQ work via
+ * app.close() (which fires the shutdown hooks), bounded by a 30s deadline, then
+ * flush tracing and exit. Replaces the bare process.exit(0) that killed
+ * in-flight work on every task replacement.
+ */
+const shutdown = async (app: NestFastifyApplication | undefined, signal: string): Promise<void> => {
+  Logger.log(`Received ${signal}, draining (deadline ${SHUTDOWN_DEADLINE_MS}ms)`, 'Bootstrap');
+  let exitCode = 0;
+  if (app) {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<'deadline'>((resolve) => {
+      timer = setTimeout(() => resolve('deadline'), SHUTDOWN_DEADLINE_MS);
+    });
+    try {
+      const result = await Promise.race([app.close().then(() => 'closed' as const), deadline]);
+      if (result === 'deadline') {
+        exitCode = 1;
+        Logger.error(
+          { alert: true, sev: 'warning', signal: 'shutdown_drain_timeout' },
+          'shutdown drain exceeded 30s deadline — forcing exit (in-flight work may be lost)',
+        );
+      }
+    } catch (err) {
+      exitCode = 1;
+      Logger.error({ err }, 'error during graceful shutdown drain');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   await stopTracing();
-  process.exit(0);
+  process.exit(exitCode);
 };
 
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
-
-bootstrap().catch((err) => {
-  // eslint-disable-next-line no-console
-  console.error('Bootstrap failed', err);
-  process.exit(1);
-});
+bootstrap()
+  .then((app) => {
+    process.on('SIGTERM', () => void shutdown(app, 'SIGTERM'));
+    process.on('SIGINT', () => void shutdown(app, 'SIGINT'));
+  })
+  .catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error('Bootstrap failed', err);
+    process.exit(1);
+  });

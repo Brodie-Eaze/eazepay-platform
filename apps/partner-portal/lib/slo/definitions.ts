@@ -201,7 +201,13 @@ export const SLO_DEFINITIONS: ReadonlyArray<SloDefinition> = [
       category: 'availability',
       description:
         'Fraction of decision-engine evaluations that complete successfully (engine + fallback path), vs. total evaluations.',
-      source: 'decisions.computed / (decisions.computed + decisions.failed)',
+      // ADR-0037: aligned to the metrics the orchestration service actually
+      // emits (decision-metrics.port.ts / OtelDecisionMetrics). `decisions_total`
+      // counts every completed decision; a durable-write failure (the
+      // availability error) is `decisions_failed_total{stage="persist"}`. These
+      // names are the real OTel instruments, not the prior fictional
+      // `decisions.computed` / `decisions.failed`.
+      source: 'decisions_total / (decisions_total + decisions_failed_total{stage="persist"})',
     },
     target: 0.9995, // three-and-a-half nines
     window: '30d',
@@ -215,8 +221,15 @@ export const SLO_DEFINITIONS: ReadonlyArray<SloDefinition> = [
     sli: {
       category: 'latency',
       description:
-        '95th percentile of POST /api/v1/decision-engine latency under 250 ms. Engine is in-process; this gate catches scorer / filter regressions.',
-      source: 'http.server.duration{route="/api/v1/decision-engine"}',
+        '95th percentile of decision-engine evaluation latency under 250 ms. Engine is in-process; this gate catches scorer / filter regressions.',
+      // ADR-0037: keyed off the in-process `decision_latency_ms` histogram the
+      // orchestration service emits at the decision seam (end-to-end: credit
+      // pull + engine + durable write), NOT the HTTP-server span. The prior
+      // `http.server.duration{route="/api/v1/decision-engine"}` referenced a
+      // route string that does not exist — the real prequal route is `/v1/decide`
+      // (POST), surfaced via the decide-service. Naming the engine histogram is
+      // both correct and route-stable.
+      source: 'decision_latency_ms',
       latencyBudgetMs: 250,
     },
     target: 0.95,

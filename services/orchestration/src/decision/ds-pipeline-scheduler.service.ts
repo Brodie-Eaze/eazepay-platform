@@ -17,11 +17,26 @@ import { LOCK_ID_LABEL_BACKFILL } from './label-backfill.job.js';
  * that requires the shared lock.
  *
  * Registry: 41011 webhook dispatcher · 41012 audit drain · 41013 collection ·
- *           41014 decision-event label backfill · 41015 warehouse export (NEW).
+ *           41014 decision-event label backfill · 41015 warehouse export ·
+ *           41016 decision DLQ recovery (NEW, ADR-0037).
  */
 const LOCK_ID_WAREHOUSE_EXPORT = 41015;
+/**
+ * Distinct advisory-lock ID for the decision DLQ recovery cron (ADR-0037). A
+ * separate ID from the label-backfill / export locks so the 5-minute recovery
+ * tick can acquire leadership independently and overlap safely with the other
+ * DS/ML jobs (it touches `decision_dlq` only — no ordering dependency).
+ */
+const LOCK_ID_DLQ_RECOVERY = 41016;
 import type { LabelBackfillJob } from './label-backfill.job.js';
 import type { WarehouseExportJob } from './warehouse-export.job.js';
+import type { DecisionDlqRecoveryWorker } from './dlq-recovery.worker.js';
+
+/** DLQ recovery cadence — every 5 minutes. A dead-lettered decision should not
+ *  wait long for a re-attempt once the database recovers. Raw cron string
+ *  because @nestjs/schedule's CronExpression enum has no EVERY_5_MINUTES member
+ *  between EVERY_MINUTE and EVERY_10_MINUTES. */
+const DLQ_RECOVERY_CRON = '0 */5 * * * *';
 
 // Label-backfill cadence — every 15 minutes. A raw cron string is used because
 // @nestjs/schedule's CronExpression enum has no EVERY_15_MINUTES member (it
@@ -81,6 +96,7 @@ export class DsPipelineScheduler {
     private readonly labelBackfill: LabelBackfillJob,
     private readonly warehouseExport: WarehouseExportJob,
     private readonly cronLeader: CronLeaderService,
+    private readonly dlqRecovery: DecisionDlqRecoveryWorker,
   ) {}
 
   /**
@@ -130,6 +146,54 @@ export class DsPipelineScheduler {
       }
     } catch (err) {
       this.logger.error({ err }, 'scheduled warehouse export threw unexpectedly');
+    } finally {
+      await lock.releaseFn();
+    }
+  }
+
+  /**
+   * Decision DLQ recovery — every 5 minutes (ADR-0037). Re-attempts dead-lettered
+   * durable writes under their original idempotency key (idempotent: a
+   * double-recovery is a no-op replay, never a second decision). Leader-gated by
+   * its own advisory lock so exactly one replica drains the queue per tick.
+   *
+   * Emits a structured `{ alert: true, sev: 'warning', signal: 'dlq_backlog' }`
+   * line when an unresolved backlog remains AFTER a recovery pass — the
+   * documented Datadog metric monitor (ADR-0037) keys off that signal so a
+   * sustained backlog pages rather than rotting silently. The worker itself is
+   * throw-free; this handler still wraps it so an unexpected throw never leaks
+   * the advisory lock.
+   */
+  @Cron(DLQ_RECOVERY_CRON)
+  async runDlqRecovery(): Promise<void> {
+    const lock = await this.cronLeader.tryAcquireLock(LOCK_ID_DLQ_RECOVERY);
+    if (!lock.held) return;
+    try {
+      const result = await this.dlqRecovery.run();
+      if (result.recovered > 0 || result.failed > 0) {
+        this.logger.log(
+          { examined: result.examined, recovered: result.recovered, failed: result.failed },
+          'decision DLQ recovery pass complete',
+        );
+      }
+      // Backlog alert (ADR-0037): a non-zero unresolved depth after a pass is the
+      // page signal. Bounded structured context only — a COUNT, never any row PII.
+      if (result.backlog > 0) {
+        this.logger.error(
+          {
+            alert: true,
+            sev: 'warning',
+            signal: 'dlq_backlog',
+            control: 'REL-DLQ',
+            backlog: result.backlog,
+            recovered: result.recovered,
+            failed: result.failed,
+          },
+          'decision DLQ backlog non-empty after recovery pass — manual review may be required',
+        );
+      }
+    } catch (err) {
+      this.logger.error({ err }, 'scheduled decision DLQ recovery threw unexpectedly');
     } finally {
       await lock.releaseFn();
     }

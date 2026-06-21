@@ -10,3 +10,6 @@ export * from './decision/engine/index.js';
 export * from './decision/warehouse-export.job.js';
 export * from './decision/label-backfill.job.js';
 export * from './decision/ds-pipeline-scheduler.service.js';
+// Decision DLQ recovery worker (ADR-0037) — exported so the outer app can bind
+// the @Optional() DECISION_METRICS_PORT adapter and tests can invoke run().
+export * from './decision/dlq-recovery.worker.js';

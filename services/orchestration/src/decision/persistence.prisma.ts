@@ -8,6 +8,7 @@ import {
   type DecisionDlqWrite,
   type DecisionRecordRow,
   type DurableDecisionWrite,
+  type RecoverableDlqRow,
   type StoredDecision,
 } from './engine/persistence.port.js';
 import type { DecisionEventRow } from './engine/decision-event.js';
@@ -140,6 +141,95 @@ export class DecisionPrismaRepository {
         ${entry.retainUntil}
       )
     `;
+  }
+
+  /**
+   * DLQ recovery read (ADR-0037). Return unresolved dead-letters eligible for a
+   * re-attempt — `resolved_at IS NULL`, `attempts < maxAttempts`, and still
+   * inside the 25-month retention window — oldest first, capped at `limit`. The
+   * projection is PII-free: it carries the row id, the derived idempotency key,
+   * the (still-sealed) bundle ciphertext + fingerprint, and the attempt count.
+   * The basis inside the ciphertext stays encrypted; recovery decrypts only to
+   * re-attempt the persist, never to log. No RLS GUC is set here: the recovery
+   * worker runs as the system actor (leader-gated cron), the bundle re-attempt
+   * sets the GUC from the record's own merchant_id at persist time.
+   */
+  async listRecoverableDlq(opts: {
+    limit: number;
+    maxAttempts: number;
+  }): Promise<RecoverableDlqRow[]> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        idempotency_key: string;
+        application_id: string | null;
+        ciphertext: string;
+        fingerprint: string;
+        attempts: number;
+      }>
+    >(Prisma.sql`
+      SELECT id,
+             idempotency_key,
+             application_id,
+             ciphertext,
+             fingerprint,
+             attempts
+        FROM decision_dlq
+       WHERE resolved_at IS NULL
+         AND attempts < ${opts.maxAttempts}
+         AND retain_until > now()
+       ORDER BY created_at ASC
+       LIMIT ${opts.limit}
+    `);
+    return rows.map((r) => ({
+      id: r.id,
+      idempotencyKey: r.idempotency_key,
+      applicationId: r.application_id,
+      ciphertext: r.ciphertext,
+      fingerprint: r.fingerprint,
+      // pg returns INTEGER as a JS number; coerce defensively against bigint.
+      attempts: Number(r.attempts),
+    }));
+  }
+
+  /** Mark a dead-letter resolved after a successful recovery re-attempt (ADR-0037). */
+  async markDlqResolved(id: string): Promise<void> {
+    await this.prisma.$executeRaw`
+      UPDATE decision_dlq
+         SET resolved_at = now(),
+             last_attempt_at = now()
+       WHERE id = ${id}::uuid
+    `;
+  }
+
+  /**
+   * Bump a dead-letter's attempt count + stamp `last_attempt_at` after a FAILED
+   * recovery re-attempt. `failureReason` is a failure CLASS (never a raw error
+   * string / stack / PII) — the column documents that contract.
+   */
+  async bumpDlqAttempt(id: string, failureReason: string): Promise<void> {
+    await this.prisma.$executeRaw`
+      UPDATE decision_dlq
+         SET attempts = attempts + 1,
+             last_attempt_at = now(),
+             failure_reason = ${failureReason}
+       WHERE id = ${id}::uuid
+    `;
+  }
+
+  /**
+   * Count unresolved, in-window dead-letters — the DLQ-backlog alert signal
+   * (ADR-0037). A sustained non-zero count pages (the recovery worker emits the
+   * alert; see DecisionDlqRecoveryWorker).
+   */
+  async countUnresolvedDlq(): Promise<number> {
+    const rows = await this.prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+      SELECT COUNT(*)::bigint AS count
+        FROM decision_dlq
+       WHERE resolved_at IS NULL
+         AND retain_until > now()
+    `);
+    return Number(rows[0]?.count ?? 0);
   }
 
   /**

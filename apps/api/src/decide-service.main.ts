@@ -54,7 +54,7 @@ const { DecideServiceModule } = await import('./app/decide-service.module.js');
 // dynamic import keeps the module graph aligned with the rest of this file.
 const { default: helmet } = await import('@fastify/helmet');
 
-const bootstrap = async (): Promise<void> => {
+const bootstrap = async (): Promise<NestFastifyApplication> => {
   const app = await NestFactory.create<NestFastifyApplication>(
     DecideServiceModule,
     new FastifyAdapter({ trustProxy: true, bodyLimit: 1024 * 1024 }),
@@ -129,24 +129,67 @@ const bootstrap = async (): Promise<void> => {
     credentials: true,
   });
 
+  // Graceful shutdown (ADR-0037). Identical posture to apps/api/src/main.ts:
+  // enableShutdownHooks() so app.close() drains in-flight HTTP + BullMQ work and
+  // closes provider resources; the signal handler races that against a 30s
+  // deadline. Replaces the bare process.exit(0) that killed in-flight decisions
+  // mid-flight on every ECS task replacement.
+  app.enableShutdownHooks();
+
   await app.listen(env.PORT, '0.0.0.0');
   Logger.log(
     `EazePay decide-service listening on :${env.PORT} (${env.NODE_ENV})`,
     'DecideBootstrap',
   );
+  return app;
 };
 
-const shutdown = async (signal: string): Promise<void> => {
-  Logger.log(`Received ${signal}, shutting down`, 'DecideBootstrap');
+/** Hard ceiling on the drain (ADR-0037) — see apps/api/src/main.ts. */
+const SHUTDOWN_DEADLINE_MS = 30_000;
+
+/**
+ * Graceful shutdown (ADR-0037). Drain via app.close() (fires shutdown hooks),
+ * bounded by a 30s deadline, then flush tracing and exit. Mirrors main.ts so
+ * the two boot paths cannot drift in shutdown posture.
+ */
+const shutdown = async (app: NestFastifyApplication | undefined, signal: string): Promise<void> => {
+  Logger.log(
+    `Received ${signal}, draining (deadline ${SHUTDOWN_DEADLINE_MS}ms)`,
+    'DecideBootstrap',
+  );
+  let exitCode = 0;
+  if (app) {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<'deadline'>((resolve) => {
+      timer = setTimeout(() => resolve('deadline'), SHUTDOWN_DEADLINE_MS);
+    });
+    try {
+      const result = await Promise.race([app.close().then(() => 'closed' as const), deadline]);
+      if (result === 'deadline') {
+        exitCode = 1;
+        Logger.error(
+          { alert: true, sev: 'warning', signal: 'shutdown_drain_timeout' },
+          'decide-service shutdown drain exceeded 30s deadline — forcing exit',
+        );
+      }
+    } catch (err) {
+      exitCode = 1;
+      Logger.error({ err }, 'error during decide-service graceful shutdown drain');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   await stopTracing();
-  process.exit(0);
+  process.exit(exitCode);
 };
 
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
-
-bootstrap().catch((err) => {
-  // eslint-disable-next-line no-console
-  console.error('Decide-service bootstrap failed', err);
-  process.exit(1);
-});
+bootstrap()
+  .then((app) => {
+    process.on('SIGTERM', () => void shutdown(app, 'SIGTERM'));
+    process.on('SIGINT', () => void shutdown(app, 'SIGINT'));
+  })
+  .catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error('Decide-service bootstrap failed', err);
+    process.exit(1);
+  });
