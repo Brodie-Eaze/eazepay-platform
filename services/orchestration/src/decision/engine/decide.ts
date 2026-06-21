@@ -13,7 +13,9 @@ import {
   evaluateProgramEnvelope,
   type InternalReasonCode,
 } from './knockouts.js';
-import { scorePropensity } from './scorer.js';
+import { buildFeatureVector } from './feature-vector.js';
+import { propensityModelRegistry, type PropensityModelRegistry } from './model-registry.js';
+import type { PropensityFeatures } from './lender-propensity.port.js';
 import type { DecideResponse, ExcludedLender, IncludedLender } from './wire.js';
 import type { CatalogSourcePort } from './catalog-source.port.js';
 
@@ -45,7 +47,27 @@ export interface RunDecisionOpts {
   mlaCovered?: boolean;
   /** Config to pin the decision under; defaults to ENGINE_CONFIG_V1. */
   config?: EngineConfig;
+  /**
+   * The governed propensity-model registry (the version / env-flip axis,
+   * model-registry.ts). Defaults to the process-wide `propensityModelRegistry`
+   * singleton, pre-seeded with the heuristic. Injectable for tests + so the
+   * engine stays standalone-pure (ADR-0027). `decide()` scores the single,
+   * lender-independent propensity through `resolveActive()` (ADR-0036), so the
+   * `PROPENSITY_MODEL_VERSION` activation ladder governs the live decision.
+   */
+  propensityRegistry?: PropensityModelRegistry;
 }
+
+/**
+ * The lender-axis argument passed to the ACTIVE propensity model when scoring
+ * the SINGLE applicant-level propensity (ADR-0031: catalog-only propensity is
+ * lender-independent). The seeded heuristic IGNORES `lenderId` by design
+ * (lender-propensity.port.ts:91), so this sentinel never affects the score; it
+ * exists only to satisfy the `PerLenderPropensity.scoreFor` signature at the
+ * one call site that scores an applicant-level value. A per-lender model lands
+ * on the lenderId axis (`ModelBackedPropensityScorer`), NOT here (ADR-0036).
+ */
+const APPLICANT_LEVEL_LENDER_AXIS = '__applicant_level__';
 
 /** Total, deterministic catalog order — lender, then product. */
 function byCatalogOrder(a: CatalogProductFingerprint, b: CatalogProductFingerprint): number {
@@ -143,6 +165,7 @@ export function runDecision(
   opts: RunDecisionOpts = {},
 ): RunDecisionResult {
   const config = opts.config ?? ENGINE_CONFIG_V1;
+  const registry = opts.propensityRegistry ?? propensityModelRegistry;
 
   const enabled = products.filter((p) => p.enabled);
   const snapshot = buildSnapshot({ catalogFingerprint: fingerprintCatalog(enabled), config });
@@ -163,10 +186,20 @@ export function runDecision(
     return { response: { rankedLenders }, snapshot };
   }
 
-  // Propensity is lender-independent (ADR-0031): compute once. Included
-  // lenders are within their envelope (P2), so the scorer's amount-over
-  // penalty is 0 and no per-product productMaxAmountCents is passed.
-  const propensityScore = scorePropensity(prequal, config).propensityScore;
+  // Propensity is lender-independent (ADR-0031): compute once, through the
+  // GOVERNED registry seam (ADR-0036) rather than a direct scorer call, so the
+  // `PROPENSITY_MODEL_VERSION` activation ladder governs the live decision.
+  // The default ACTIVE model is the seeded heuristic, whose scoreFor returns
+  // `scorePropensity(prequal, config).propensityScore` verbatim — byte-
+  // identical to the old direct call (the resolveActive [0,100] clamp is a
+  // no-op on an already-integer-clamped heuristic score). Included lenders are
+  // within their envelope (P2), so no per-product productMaxAmountCents path.
+  const features: PropensityFeatures = {
+    prequal,
+    config,
+    featureVector: buildFeatureVector(prequal),
+  };
+  const propensityScore = registry.resolveActive().scoreFor(features, APPLICANT_LEVEL_LENDER_AXIS);
   const aprBps = estimatedAprBps(prequal, config);
 
   const candidates: RankCandidate[] = [];

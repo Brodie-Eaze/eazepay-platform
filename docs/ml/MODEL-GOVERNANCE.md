@@ -26,6 +26,24 @@ different things:
 | **Engine config**    | Scorer weights, tier bases, APR bands, the hard envelope, the MLA cap | `CONFIG_VERSION` / `configVersion` (config.ts)                 | Publishing a new frozen `EngineConfig` constant + selecting it in the decision path |
 | **Propensity model** | The per-lender `P(approve)` function and its weights                  | `version` on `PerLenderPropensity` (lender-propensity.port.ts) | `PROPENSITY_MODEL_VERSION` env via the model registry (model-registry.ts)           |
 
+> **The propensity model governs the live decision (ADR-0036).** The
+> catalog-only hot path (`decide()`, decide.ts) scores its single,
+> lender-independent propensity (ADR-0031) **through**
+> `propensityModelRegistry.resolveActive()` — NOT a direct `scorePropensity()`
+> call. So flipping `PROPENSITY_MODEL_VERSION` to a registered, fairness-gated
+> version actually moves the served decision; an unconfigured deploy resolves the
+> seeded heuristic and is byte-identical to today. (Before ADR-0036 the registry
+> was dead code — the hot path called the scorer directly and the env flip
+> governed nothing; M-1 in the elevation audit.)
+>
+> **Two registries, two axes.** `propensityModelRegistry` is the **version
+> axis** the env flip selects — "which ONE scoring mechanism is ACTIVE across
+> all lenders" — and is what `decide()` routes through. `lenderModelRegistry` +
+> `ModelBackedPropensityScorer` are the **lenderId axis** — "is there a TRAINED
+> model for THIS lender, else the byte-identical linear fallback" — the World-B
+> per-lender routing seam scored per-lender inside the orchestration descent, not
+> on the catalog-only single-compute path.
+
 > Why two? The **config** is the coefficient/threshold blob the _heuristic_
 > scorer is pure mechanism over (scorer.ts, ADR-0028). The **model** is the
 > pluggable per-lender propensity that can _replace_ the heuristic
@@ -63,13 +81,13 @@ is each pillar's concrete realisation.
 
 ### Pillar 3 — Governance, policies, and controls
 
-| SR 11-7 expectation                     | How this engine satisfies it                                                                                                                                                                                                                                    |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A model inventory                       | `propensityModelRegistry.versions()` (model-registry.ts:85) is the live inventory of registered models; the frozen `EngineConfig` constants are the config inventory (config.ts).                                                                               |
-| Controlled activation, not ad-hoc edits | Activation is a **config change, never a code edit to the hot path** — `PROPENSITY_MODEL_VERSION` env for models (model-registry.ts:37); a new frozen constant for configs. Rollback is a single env flip back to the heuristic.                                |
-| Fail closed on misconfiguration         | The registry **fails closed**: an unknown/duplicate version throws (model-registry.ts:70,94) — a misconfigured activation is loud, never a silent downgrade.                                                                                                    |
-| Change control & audit trail            | Every decision's version pins are persisted (`DecisionRecord`); the immutable audit chain (ADR-0011) transitively commits to the basis fingerprint (ADR-0033).                                                                                                  |
-| Clear roles                             | Registration = author + code review; validation (shadow + fairness) = the model-risk reviewer; activation = the operator. The registry **deliberately does not auto-wire** the gates — they are the operator's pre-activation checklist (model-registry.ts:41). |
+| SR 11-7 expectation                     | How this engine satisfies it                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A model inventory                       | `propensityModelRegistry.versions()` is the live inventory of registered models; the frozen `EngineConfig` constants are the config inventory (config.ts). The hot path (`decide()`) resolves the ACTIVE entry from this same registry (ADR-0036), so the inventory is load-bearing, not decorative. |
+| Controlled activation, not ad-hoc edits | Activation is a **config change, never a code edit to the hot path** — `PROPENSITY_MODEL_VERSION` env for models, resolved per-decision by `decide()` via `resolveActive()` (ADR-0036); a new frozen constant for configs. Rollback is a single env flip back to the heuristic.                      |
+| Fail closed on misconfiguration         | The registry **fails closed**: an unknown/duplicate version throws (model-registry.ts:70,94) — a misconfigured activation is loud, never a silent downgrade.                                                                                                                                         |
+| Change control & audit trail            | Every decision's version pins are persisted (`DecisionRecord`); the immutable audit chain (ADR-0011) transitively commits to the basis fingerprint (ADR-0033).                                                                                                                                       |
+| Clear roles                             | Registration = author + code review; validation (shadow + fairness) = the model-risk reviewer; activation = the operator. The registry **deliberately does not auto-wire** the gates — they are the operator's pre-activation checklist (model-registry.ts:41).                                      |
 
 ---
 
@@ -123,9 +141,12 @@ four-fifths disparate-impact test **cannot be activated** (ADR-0029 §5).
 
 ### Rung 4 — ACTIVATE (config flip, never a code edit)
 
-- **Model:** set `PROPENSITY_MODEL_VERSION` to the registered version
-  (model-registry.ts:48). Read at call time, so activation is an env flip, not a
-  restart. **Rollback = flip the env back to the heuristic** (or unset it).
+- **Model:** set `PROPENSITY_MODEL_VERSION` to the registered version. The hot
+  path scores via `propensityModelRegistry.resolveActive()` (decide.ts,
+  ADR-0036), which reads the env **at call time** — so activation is an env
+  flip, not a restart, and it **governs the live decision** (not a shadow or a
+  no-op). **Rollback = flip the env back to the heuristic** (or unset it →
+  byte-identical to today).
 - **Config:** select the new frozen constant in the decision path. Roll out
   **dual-write → reconcile / behind a flag**, never a hard cutover (ADR-0033,
   gap-audit §5).
