@@ -14,6 +14,7 @@ import { ComplianceDocModule } from '@eazepay/service-compliance-doc';
 import { LenderModule } from '@eazepay/service-lender';
 import { OrchestrationModule } from '@eazepay/service-orchestration';
 import { MerchantModule } from '@eazepay/service-merchant';
+import { OtelDecisionMetrics } from '../observability/decision-metrics.otel.js';
 import { NotificationModule } from '@eazepay/service-notification';
 import { PaymentModule } from '@eazepay/service-payment';
 import { RiskModule } from '@eazepay/service-risk';
@@ -162,6 +163,9 @@ const env = loadEnv();
       // module never imports service-user directly; this is the only place
       // the DI boundary crosses (ADR-0027).
       basisCipherToken: BasisCipherPiiVaultAdapter,
+      // OTel decision-metrics adapter (golden signals). apps/api owns the
+      // @opentelemetry/* SDK; bound to DECISION_METRICS_PORT via useExisting (ADR-0037).
+      metricsToken: OtelDecisionMetrics,
     }),
     ScheduleModule.forRoot(),
     // Global rate limiting — three tiers. Per-route decorators
@@ -289,6 +293,7 @@ const env = loadEnv();
   ],
   providers: [
     Reflector,
+    OtelDecisionMetrics,
     OrchestrationPostSubmitAdapter,
     PaymentContractedHookAdapter,
     // Bound to BASIS_CIPHER_PORT via OrchestrationModule.forRoot's

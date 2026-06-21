@@ -6,6 +6,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { AuthModule, JwtAuthGuard } from '@eazepay/service-auth';
 import { UserModule } from '@eazepay/service-user';
 import { OrchestrationModule } from '@eazepay/service-orchestration';
+import { OtelDecisionMetrics } from '../observability/decision-metrics.otel.js';
 import { HealthController } from '../health/health.controller.js';
 import { loadEnv } from '../config/env.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
@@ -91,6 +92,8 @@ const env = loadEnv();
       // The raw PiiVaultService cannot bind directly (its seal(userId, pii)
       // is the structured-PII path) — see the adapter docstring (ADR-0027).
       basisCipherToken: BasisCipherPiiVaultAdapter,
+      // OTel decision-metrics adapter (golden signals) — mirrors AppModule (ADR-0037).
+      metricsToken: OtelDecisionMetrics,
     }),
     // Global rate limiting — three tiers mirroring AppModule (SEC-throttle).
     // Counters live in Redis so the limit is enforced across the whole fleet,
@@ -168,6 +171,7 @@ const env = loadEnv();
   controllers: [HealthController],
   providers: [
     Reflector,
+    OtelDecisionMetrics,
     // Bound to BASIS_CIPHER_PORT via OrchestrationModule.forRoot's
     // basisCipherToken (useExisting). Registered here so the alias resolves;
     // delegates to PiiVaultService (UserModule is global). Mirrors AppModule.
