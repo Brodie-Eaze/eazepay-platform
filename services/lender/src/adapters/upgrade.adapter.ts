@@ -6,6 +6,9 @@ import type {
   LenderQuote,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * Upgrade, Inc. lender adapter — prime-tier personal loans (loans
@@ -129,6 +132,10 @@ const OFFER_TTL_MINUTES = 30;
 export class UpgradeLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(UpgradeLenderAdapter.name);
   readonly adapterKey = 'upgrade';
+  /** Per-instance resilience (ADR-0040): fast-fail a dead lender, shed a
+   *  saturated one. Each adapter owns its own breaker + bulkhead state. */
+  private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   constructor(
     @Optional()
@@ -153,6 +160,33 @@ export class UpgradeLenderAdapter implements LenderAdapter {
   }
 
   async quote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
+    // Resilience guard (ADR-0040): bulkhead sheds an over-capacity call
+    // (bulkhead_full); breaker fast-fails a dead lender (circuit_open) without
+    // a network call. On the happy path both are inert and runQuote runs as
+    // before. runQuote records breaker success/failure.
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'upgrade bulkhead full — shedding request',
+          ),
+        onCircuitOpen: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'upgrade circuit open — skipping request',
+          ),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
+
+  private async runQuote(
     ctx: LenderEvaluationContext,
     opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
@@ -203,6 +237,7 @@ export class UpgradeLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'upgrade request failed (network/abort)',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -211,6 +246,7 @@ export class UpgradeLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, status: response.status },
         'upgrade returned non-2xx',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -222,9 +258,13 @@ export class UpgradeLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'upgrade response was not valid JSON',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
+    // A clean, parseable response (approved OR a credit decline) closes the
+    // circuit: the lender API is healthy. A decline is NOT a breaker failure.
+    this.circuit.onSuccess();
     return this.mapResult(ctx, parsed);
   }
 

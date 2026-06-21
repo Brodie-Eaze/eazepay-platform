@@ -5,6 +5,9 @@ import type {
   LenderEvaluationContext,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * U.S. Bank lender adapter.
@@ -56,6 +59,13 @@ import type {
 export class UsBankLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(UsBankLenderAdapter.name);
   readonly adapterKey = 'us_bank';
+  /** Per-instance resilience (ADR-0040). This scaffold throws pending
+   *  credentials; the breaker counts those repeated throws and, after the
+   *  threshold, fast-fails with circuit_open WITHOUT re-throwing — so an
+   *  un-credentialed lender stops paying throw/catch on the hot path. The
+   *  first sub-threshold throws still propagate unchanged. */
+  private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   async isEligible(_ctx: LenderEvaluationContext): Promise<LenderEligibility> {
     // Returns eligible:true so the orchestrator proceeds to quote(),
@@ -66,22 +76,50 @@ export class UsBankLenderAdapter implements LenderAdapter {
   }
 
   async quote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
+    // Resilience guard (ADR-0040): bulkhead sheds an over-capacity call; the
+    // breaker, once open, fast-fails (circuit_open) so the orchestrator no
+    // longer pays this scaffold's throw/catch on every request once it has
+    // failed `threshold` times in a row.
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () => this.logger.warn('us_bank bulkhead full — shedding request'),
+        onCircuitOpen: () => this.logger.warn('us_bank circuit open — skipping request'),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
+
+  private async runQuote(
     _ctx: LenderEvaluationContext,
     _opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
-    const baseUrl = process.env.US_BANK_BASE_URL;
-    const apiKey = process.env.US_BANK_API_KEY;
-    if (!baseUrl || !apiKey) {
-      // Per-lender failure rather than a process-wide crash. The
-      // orchestrator records this as a LenderRoute(outcome='error')
-      // and continues with offers from configured lenders.
-      this.logger.warn('us_bank adapter invoked but credentials missing — returning error');
-      throw new Error('us_bank_adapter_pending_api_credentials');
-    }
+    try {
+      const baseUrl = process.env.US_BANK_BASE_URL;
+      const apiKey = process.env.US_BANK_API_KEY;
+      if (!baseUrl || !apiKey) {
+        // Per-lender failure rather than a process-wide crash. The
+        // orchestrator records this as a LenderRoute(outcome='error')
+        // and continues with offers from configured lenders.
+        this.logger.warn('us_bank adapter invoked but credentials missing — returning error');
+        throw new Error('us_bank_adapter_pending_api_credentials');
+      }
 
-    // TODO us_bank: replace the throw above with a real fetch() call
-    // to `${baseUrl}/v1/personal-loans/quote` once API credentials are
-    // available. See module docstring §1-§5.
-    throw new Error('us_bank_adapter_not_implemented');
+      // TODO us_bank: replace the throw above with a real fetch() call
+      // to `${baseUrl}/v1/personal-loans/quote` once API credentials are
+      // available. See module docstring §1-§5.
+      throw new Error('us_bank_adapter_not_implemented');
+    } catch (err) {
+      // Record the failure so a persistently-unconfigured lender eventually
+      // trips the breaker, then re-throw so the existing per-lender-throw
+      // contract (orchestrator catch → outcome='error') is unchanged below
+      // threshold.
+      this.circuit.onFailure();
+      throw err;
+    }
   }
 }

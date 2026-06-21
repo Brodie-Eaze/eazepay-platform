@@ -6,6 +6,9 @@ import type {
   LenderQuote,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * LightStream (a division of Truist Bank) lender adapter — prime-tier
@@ -123,47 +126,6 @@ interface LightStreamQuoteResponse {
   offers?: LightStreamOffer[] | null;
 }
 
-/**
- * Per-instance circuit breaker for the LightStream adapter (Fix P5).
- *
- * Prevents a dead or slow LightStream API from consuming an AbortSignal
- * timeout slot on every `/v1/decide` request while the lender is down.
- * After `threshold` consecutive failures the circuit opens and `quote()`
- * returns `{ outcome: 'error', reasonCodes: ['circuit_open'] }` immediately
- * without a network call. After `resetAfterMs` the circuit half-opens
- * (failures counter reset to 0) and allows one request through; if that
- * request succeeds the circuit stays closed, if it fails it re-opens.
- *
- * Scope: per ECS task instance (not shared via Redis). At current scale
- * (< 5 req/s checkout, 2 prime adapters) this is sufficient — a tripped
- * circuit on one replica does not affect others, and a rolling restart
- * resets all breakers cleanly.
- */
-class AdapterCircuitBreaker {
-  private failures = 0;
-  private lastFailureAt = 0;
-  private readonly threshold = 5; // open after 5 consecutive failures
-  private readonly resetAfterMs = 30_000; // half-open after 30 s
-
-  isOpen(): boolean {
-    if (this.failures < this.threshold) return false;
-    if (Date.now() - this.lastFailureAt > this.resetAfterMs) {
-      this.failures = 0; // half-open — allow one request through
-      return false;
-    }
-    return true;
-  }
-
-  onSuccess(): void {
-    this.failures = 0;
-  }
-
-  onFailure(): void {
-    this.failures++;
-    this.lastFailureAt = Date.now();
-  }
-}
-
 const LENDER_PRODUCT_ID = 'lightstream_personal';
 const LENDER_OF_RECORD = 'Truist Bank (LightStream)';
 /** Indicative envelope; the LenderProduct row is the authoritative gate. */
@@ -178,7 +140,10 @@ const OFFER_TTL_MINUTES = 30;
 export class LightStreamLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(LightStreamLenderAdapter.name);
   readonly adapterKey = 'lightstream';
+  /** Per-instance resilience (ADR-0040): fast-fail a dead lender, shed a
+   *  saturated one. Each adapter owns its own breaker + bulkhead state. */
   private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   /** Optional so the adapter can be DI-constructed before the PII layer is
    *  wired; quote() returns a clean per-lender error if it is absent. */
@@ -211,16 +176,33 @@ export class LightStreamLenderAdapter implements LenderAdapter {
     ctx: LenderEvaluationContext,
     opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
-    // Circuit breaker: skip the network call entirely when the lender API
-    // has failed consecutively above threshold. Resets after resetAfterMs.
-    if (this.circuit.isOpen()) {
-      this.logger.warn(
-        { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
-        'lightstream circuit open — skipping request',
-      );
-      return { outcome: 'error', reasonCodes: ['circuit_open'] };
-    }
+    // Resilience guard (ADR-0040): bulkhead sheds an over-capacity call
+    // (bulkhead_full); breaker fast-fails a dead lender (circuit_open) without
+    // a network call. On the happy path both are inert and runQuote runs as
+    // before. The body itself records breaker success/failure.
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'lightstream bulkhead full — shedding request',
+          ),
+        onCircuitOpen: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'lightstream circuit open — skipping request',
+          ),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
 
+  private async runQuote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
     const baseUrl = process.env.LIGHTSTREAM_BASE_URL;
     const apiKey = process.env.LIGHTSTREAM_API_KEY;
     if (!baseUrl || !apiKey) {

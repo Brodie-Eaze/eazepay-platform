@@ -6,6 +6,9 @@ import type {
   LenderQuote,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * SoFi (SoFi Bank, N.A. / SoFi Lending Corp.) lender adapter — prime-tier
@@ -116,39 +119,6 @@ interface SoFiQuoteResponse {
   offers?: SoFiOffer[] | null;
 }
 
-/**
- * Per-instance circuit breaker for the SoFi adapter (Fix P5).
- *
- * Identical policy to LightStreamLenderAdapter: opens after 5 consecutive
- * failures, half-opens after 30 s. See lightstream.adapter.ts for full
- * rationale. Defined locally so each adapter carries its own independent
- * breaker state — a SoFi outage does not trip the LightStream breaker.
- */
-class AdapterCircuitBreaker {
-  private failures = 0;
-  private lastFailureAt = 0;
-  private readonly threshold = 5;
-  private readonly resetAfterMs = 30_000;
-
-  isOpen(): boolean {
-    if (this.failures < this.threshold) return false;
-    if (Date.now() - this.lastFailureAt > this.resetAfterMs) {
-      this.failures = 0;
-      return false;
-    }
-    return true;
-  }
-
-  onSuccess(): void {
-    this.failures = 0;
-  }
-
-  onFailure(): void {
-    this.failures++;
-    this.lastFailureAt = Date.now();
-  }
-}
-
 const LENDER_PRODUCT_ID = 'sofi_personal';
 const LENDER_OF_RECORD = 'SoFi Bank, N.A.';
 /** Indicative envelope; the LenderProduct row is the authoritative gate. */
@@ -162,7 +132,10 @@ const OFFER_TTL_MINUTES = 30;
 export class SoFiLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(SoFiLenderAdapter.name);
   readonly adapterKey = 'sofi';
+  /** Per-instance resilience (ADR-0040): fast-fail a dead lender, shed a
+   *  saturated one. Each adapter owns its own breaker + bulkhead state. */
   private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   constructor(
     @Optional()
@@ -190,16 +163,33 @@ export class SoFiLenderAdapter implements LenderAdapter {
     ctx: LenderEvaluationContext,
     opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
-    // Circuit breaker: skip the network call entirely when the lender API
-    // has failed consecutively above threshold. Resets after resetAfterMs.
-    if (this.circuit.isOpen()) {
-      this.logger.warn(
-        { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
-        'sofi circuit open — skipping request',
-      );
-      return { outcome: 'error', reasonCodes: ['circuit_open'] };
-    }
+    // Resilience guard (ADR-0040): bulkhead sheds an over-capacity call
+    // (bulkhead_full); breaker fast-fails a dead lender (circuit_open) without
+    // a network call. On the happy path both are inert and runQuote runs as
+    // before. The body itself records breaker success/failure.
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'sofi bulkhead full — shedding request',
+          ),
+        onCircuitOpen: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'sofi circuit open — skipping request',
+          ),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
 
+  private async runQuote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
     const baseUrl = process.env.SOFI_BASE_URL;
     const apiKey = process.env.SOFI_API_KEY;
     if (!baseUrl || !apiKey) {

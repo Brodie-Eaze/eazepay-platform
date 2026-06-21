@@ -18,6 +18,11 @@ const OFFER_TTL_MINUTES = 30;
  * eligibility window so orchestration's "consumer-best" sort surfaces it
  * first. This is the test that rules out internal-favouritism: when this
  * adapter quotes, BuzzPay should rank below it on the offers screen.
+ *
+ * Resilience (ADR-0040): deliberately NO circuit breaker / bulkhead. This is
+ * a deterministic in-process lender — it does zero I/O, cannot time out, and
+ * cannot fail operationally, so a breaker/bulkhead would be permanently-inert
+ * dead code. An explicit no-op by design (see ADR-0040 §1).
  */
 @Injectable()
 export class MockPrimeAdapter implements LenderAdapter {

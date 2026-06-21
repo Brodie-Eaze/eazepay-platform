@@ -23,6 +23,12 @@ const OFFER_TTL_MINUTES = 30;
  * IMPORTANT: This adapter must NOT receive preferential routing for
  * EazePay revenue. Orchestration ranks by consumer cost, not by tier
  * label. BuzzPay only goes first when its quote is also the best.
+ *
+ * Resilience (ADR-0040): deliberately NO circuit breaker / bulkhead. This is
+ * a deterministic in-process lender — it does zero I/O, cannot time out, and
+ * cannot fail operationally, so a breaker/bulkhead would be permanently-inert
+ * dead code. The 11 lenders that CAN fail (HTTP + scaffold-throw) carry the
+ * resilience guard; this one is an explicit no-op by design.
  */
 @Injectable()
 export class BuzzPayAdapter implements LenderAdapter {

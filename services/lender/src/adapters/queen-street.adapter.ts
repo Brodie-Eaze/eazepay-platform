@@ -5,6 +5,9 @@ import type {
   LenderEvaluationContext,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * Queen Street Capital lender adapter (prime+ tier).
@@ -53,24 +56,50 @@ import type {
 export class QueenStreetLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(QueenStreetLenderAdapter.name);
   readonly adapterKey = 'queen_street';
+  /** Per-instance resilience (ADR-0040). This scaffold throws pending
+   *  credentials; the breaker counts those repeated throws and, after the
+   *  threshold, fast-fails with circuit_open WITHOUT re-throwing. The first
+   *  sub-threshold throws still propagate unchanged. */
+  private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   async isEligible(_ctx: LenderEvaluationContext): Promise<LenderEligibility> {
     return { eligible: true };
   }
 
   async quote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () => this.logger.warn('queen_street bulkhead full — shedding request'),
+        onCircuitOpen: () => this.logger.warn('queen_street circuit open — skipping request'),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
+
+  private async runQuote(
     _ctx: LenderEvaluationContext,
     _opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
-    const baseUrl = process.env.QUEEN_STREET_BASE_URL;
-    const token = process.env.QUEEN_STREET_API_TOKEN;
-    if (!baseUrl || !token) {
-      this.logger.warn('queen_street adapter invoked but credentials missing — returning error');
-      throw new Error('queen_street_adapter_pending_api_credentials');
-    }
+    try {
+      const baseUrl = process.env.QUEEN_STREET_BASE_URL;
+      const token = process.env.QUEEN_STREET_API_TOKEN;
+      if (!baseUrl || !token) {
+        this.logger.warn('queen_street adapter invoked but credentials missing — returning error');
+        throw new Error('queen_street_adapter_pending_api_credentials');
+      }
 
-    // TODO queen_street: replace the throw with the bearer-token
-    // quote flow described in §1-§5 of the file header.
-    throw new Error('queen_street_adapter_not_implemented');
+      // TODO queen_street: replace the throw with the bearer-token
+      // quote flow described in §1-§5 of the file header.
+      throw new Error('queen_street_adapter_not_implemented');
+    } catch (err) {
+      this.circuit.onFailure();
+      throw err;
+    }
   }
 }

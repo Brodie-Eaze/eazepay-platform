@@ -8,6 +8,9 @@ import type {
   LenderQuote,
   LenderQuoteResult,
 } from '../lender.types.js';
+import { AdapterCircuitBreaker } from './_shared/circuit-breaker.js';
+import { AdapterBulkhead } from './_shared/bulkhead.js';
+import { runResilientQuote } from './_shared/resilient-quote.js';
 
 /**
  * Covered Care (CoveredCare.Aggregator.Api) lender adapter — point-of-care
@@ -132,6 +135,12 @@ const LOAN_TYPE = 'Installment';
 export class CoveredCareLenderAdapter implements LenderAdapter {
   private readonly logger = new Logger(CoveredCareLenderAdapter.name);
   readonly adapterKey = 'covered_care';
+  /** Per-instance resilience (ADR-0040): fast-fail a dead lender, shed a
+   *  saturated one. Each adapter owns its own breaker + bulkhead state. Wraps
+   *  the quote() hot path only; book() (ADR-0034) is out of scope (low-volume,
+   *  gated, off the fan-out path). */
+  private readonly circuit = new AdapterCircuitBreaker();
+  private readonly bulkhead = new AdapterBulkhead();
 
   /** Optional so the adapter can be DI-constructed before the PII layer is
    *  wired; quote() returns a clean per-lender error if it is absent. */
@@ -150,6 +159,33 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
   }
 
   async quote(
+    ctx: LenderEvaluationContext,
+    opts: { signal: AbortSignal },
+  ): Promise<LenderQuoteResult> {
+    // Resilience guard (ADR-0040): bulkhead sheds an over-capacity call
+    // (bulkhead_full); breaker fast-fails a dead lender (circuit_open) without
+    // a network call. On the happy path both are inert and runQuote runs as
+    // before. runQuote records breaker success/failure.
+    return runResilientQuote(
+      {
+        bulkhead: this.bulkhead,
+        circuit: this.circuit,
+        onBulkheadFull: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'covered_care bulkhead full — shedding request',
+          ),
+        onCircuitOpen: () =>
+          this.logger.warn(
+            { applicationId: ctx.applicationId, adapterKey: this.adapterKey },
+            'covered_care circuit open — skipping request',
+          ),
+      },
+      () => this.runQuote(ctx, opts),
+    );
+  }
+
+  private async runQuote(
     ctx: LenderEvaluationContext,
     opts: { signal: AbortSignal },
   ): Promise<LenderQuoteResult> {
@@ -207,6 +243,7 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'covered_care request failed (network/abort)',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -215,6 +252,7 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, status: response.status },
         'covered_care returned non-2xx',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
@@ -226,9 +264,13 @@ export class CoveredCareLenderAdapter implements LenderAdapter {
         { applicationId: ctx.applicationId, adapterKey: this.adapterKey, err },
         'covered_care response was not valid JSON',
       );
+      this.circuit.onFailure();
       return { outcome: 'error', reasonCodes: ['adapter_exception'] };
     }
 
+    // A clean, parseable response (approved OR a credit decline) closes the
+    // circuit: the lender API is healthy. A decline is NOT a breaker failure.
+    this.circuit.onSuccess();
     return this.mapResult(ctx, parsed);
   }
 
