@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  BadRequestException,
   Body,
   Controller,
   HttpCode,
   Inject,
-  InternalServerErrorException,
   Logger,
   NotFoundException,
   Post,
@@ -16,6 +14,7 @@ import type { Request } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '@eazepay/service-auth';
+import { ProblemError } from '@eazepay/shared-utils';
 import type { SessionContext } from '@eazepay/service-auth';
 import { PRISMA } from './internal/tokens.js';
 import {
@@ -37,6 +36,37 @@ import {
   CATALOG_SOURCE_PORT,
   type CatalogSourcePort,
 } from './decision/engine/catalog-source.port.js';
+
+/**
+ * `/v1/decide` wire-contract constants (ADR-0041, GAP-2).
+ *
+ * The `/v1/` version segment is applied by the bootstrap
+ * (`app.setGlobalPrefix('v1')`), NOT by this controller's path. That makes
+ * the version a partner depends on an invisible bootstrap side-effect. We pin
+ * it here as a NAMED contract constant so the version is owned by the route's
+ * own file and a drift (e.g. a bootstrap refactor that re-versions the route)
+ * is caught by the contract test (`decide-contract.spec.ts`) instead of
+ * silently shipping. INVARIANT: the bootstrap global prefix MUST equal
+ * `DECIDE_API_VERSION`.
+ */
+export const DECIDE_API_VERSION = 'v1' as const;
+/** The controller-relative path; full route = `/${DECIDE_API_VERSION}/${DECIDE_ROUTE}`. */
+export const DECIDE_ROUTE = 'decide' as const;
+
+/**
+ * Stable RFC-7807 machine codes for `/v1/decide` (ADR-0014 / ADR-0041). These
+ * are part of the wire contract: a partner branches on `code`, never on
+ * `title`/`detail`. New codes are added here AND to the contract test; an
+ * existing code is never silently changed once shipped.
+ */
+export const DECIDE_PROBLEM_CODES = {
+  /** 422 — request body failed Zod validation. Carries field-level `errors`. */
+  requestInvalid: 'decide_request_invalid',
+  /** 503 — the lender catalog could not be loaded. Transient, retryable. */
+  catalogUnavailable: 'catalog_unavailable',
+  /** 500 — the decision could not be persisted (basis dead-lettered). */
+  persistFailed: 'decision_persist_failed',
+} as const;
 
 /**
  * POST /v1/decide — World A catalog-only prequal endpoint (P7b, ADR-0027).
@@ -70,6 +100,8 @@ import {
  */
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+// Route = `/${DECIDE_API_VERSION}/${DECIDE_ROUTE}` (ADR-0041). The version
+// segment is supplied by the bootstrap global prefix; see DECIDE_API_VERSION.
 @Controller()
 export class DecideController {
   private readonly logger = new Logger(DecideController.name);
@@ -84,7 +116,7 @@ export class DecideController {
     @Inject(PRISMA) private readonly prisma: PrismaClient,
   ) {}
 
-  @Post('decide')
+  @Post(DECIDE_ROUTE)
   @HttpCode(200)
   async decide(
     @Body() body: unknown,
@@ -93,9 +125,21 @@ export class DecideController {
     // ── 1. Parse ──────────────────────────────────────────────────────────
     const parsed = decideRequestSchema.safeParse(body);
     if (!parsed.success) {
-      throw new BadRequestException({
-        message: 'Invalid decide request',
-        errors: parsed.error.flatten().fieldErrors,
+      // ADR-0041 (GAP-2): RFC-7807 problem+json with a stable `code` and the
+      // ADR-0014 `errors: [{ path, message, code }]` shape — NOT the ad-hoc
+      // `{ message, fieldErrors }` body. PII-safe: only field paths + Zod
+      // codes are echoed, never the submitted values.
+      throw new ProblemError({
+        type: 'about:blank',
+        title: 'Unprocessable Entity',
+        status: 422,
+        code: DECIDE_PROBLEM_CODES.requestInvalid,
+        detail: 'The decide request body failed validation.',
+        errors: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+          code: issue.code,
+        })),
       });
     }
     const request = parsed.data;
@@ -133,16 +177,30 @@ export class DecideController {
     }
 
     // ── 2. Load catalog ───────────────────────────────────────────────────
+    // ADR-0041 (GAP-1): pass the RESERVED tenant scope. Today `merchantId` may
+    // be null (single global catalog) and the source ignores scope, so the
+    // rows + fingerprint are byte-identical. The seam is wired so a future
+    // per-merchant catalog selects here without re-meaning any prior id.
     let products;
     try {
       const catalogSignal = AbortSignal.timeout(8_000); // 8s ceiling; catalog query should be << 100ms
-      products = await this.catalog.listEnabled({ signal: catalogSignal });
+      products = await this.catalog.listEnabled({
+        signal: catalogSignal,
+        scope: { merchantId },
+      });
     } catch (err) {
       this.logger.error(
         { err, applicationId: request.applicationId },
         'catalog.listEnabled failed',
       );
-      throw new InternalServerErrorException('catalog_unavailable');
+      // ADR-0041 (GAP-2): retryable 503 problem+json with a stable code.
+      throw new ProblemError({
+        type: 'about:blank',
+        title: 'Service Unavailable',
+        status: 503,
+        code: DECIDE_PROBLEM_CODES.catalogUnavailable,
+        detail: 'The lender catalog is temporarily unavailable. Retry shortly.',
+      });
     }
 
     // ── 3. Run engine ─────────────────────────────────────────────────────
@@ -206,7 +264,15 @@ export class DecideController {
           },
           'decision persist failed — basis dead-lettered',
         );
-        throw new InternalServerErrorException('decision_persist_failed');
+        // ADR-0041 (GAP-2): opaque 500 problem+json with a stable code; the
+        // full cause is logged above, never echoed to the caller (PII-safe).
+        throw new ProblemError({
+          type: 'about:blank',
+          title: 'Internal Server Error',
+          status: 500,
+          code: DECIDE_PROBLEM_CODES.persistFailed,
+          detail: 'The decision could not be recorded. No decision was returned.',
+        });
       }
       throw err;
     }

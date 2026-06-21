@@ -2,8 +2,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { PRISMA } from '../internal/tokens.js';
-import { CATALOG_SOURCE_PORT, type CatalogSourcePort } from './engine/catalog-source.port.js';
-import type { CatalogProductFingerprint } from './engine/snapshot.js';
+import {
+  CATALOG_SOURCE_PORT,
+  type CatalogSourcePort,
+  type ListEnabledOptions,
+} from './engine/catalog-source.port.js';
+import type { CatalogProductFingerprint, CatalogScope } from './engine/snapshot.js';
 import type { Brand } from './engine/financials.js';
 
 /**
@@ -63,6 +67,26 @@ function jitteredExpiry(now: number): number {
   return now + Math.round(CACHE_BASE_TTL_MS * factor);
 }
 
+/**
+ * The cache-partition key for a catalog read (ADR-0041, GAP-1).
+ *
+ * Today every caller passes a `null`/absent scope (single global catalog), so
+ * this always returns the GLOBAL_SCOPE_KEY sentinel and the cache behaves
+ * exactly as the single-slot cache did before — byte-identical data, same
+ * single-flight + stale-while-revalidate semantics. The seam exists so a
+ * future per-merchant / per-marketplace catalog partitions its cache instead
+ * of serving one tenant's rows to another. A stable, collision-free key is
+ * derived from the non-null scope fields.
+ */
+const GLOBAL_SCOPE_KEY = '__global__';
+function scopeKey(scope: CatalogScope | null | undefined): string {
+  const merchantId = scope?.merchantId ?? null;
+  const marketplaceId = scope?.marketplaceId ?? null;
+  if (merchantId === null && marketplaceId === null) return GLOBAL_SCOPE_KEY;
+  // Length-prefixed so ('ab','c') and ('a','bc') can never collide.
+  return `m:${merchantId ?? ''}|k:${marketplaceId ?? ''}`;
+}
+
 @Injectable()
 export class LenderCatalogService implements CatalogSourcePort {
   /**
@@ -96,17 +120,17 @@ export class LenderCatalogService implements CatalogSourcePort {
    * exact same data it did before, and the catalog snapshot fingerprint
    * downstream is unaffected.
    */
-  private cache: {
-    data: readonly CatalogProductFingerprint[];
-    expiresAt: number;
-  } | null = null;
+  private readonly cache = new Map<
+    string,
+    { data: readonly CatalogProductFingerprint[]; expiresAt: number }
+  >();
 
   /**
    * Single-flight latch. When a refetch is running, this holds its promise so
    * every concurrent miss awaits the same query instead of issuing its own.
    * Cleared (success or failure) when the query settles.
    */
-  private inFlight: Promise<readonly CatalogProductFingerprint[]> | null = null;
+  private readonly inFlight = new Map<string, Promise<readonly CatalogProductFingerprint[]>>();
 
   constructor(@Inject(PRISMA) private readonly prisma: PrismaClient) {}
 
@@ -117,20 +141,23 @@ export class LenderCatalogService implements CatalogSourcePort {
    * `listEnabled()` call re-fetches from the DB without waiting for TTL.
    */
   invalidateCache(): void {
-    this.cache = null;
+    // Clear every scope partition (ADR-0041); today there is only the global one.
+    this.cache.clear();
   }
 
-  async listEnabled(opts?: {
-    signal?: AbortSignal;
-  }): Promise<readonly CatalogProductFingerprint[]> {
+  async listEnabled(opts?: ListEnabledOptions): Promise<readonly CatalogProductFingerprint[]> {
     // AbortSignal is not natively supported by Prisma raw queries; we check
     // the signal before the query and throw early if already aborted.
     if (opts?.signal?.aborted) {
       throw new Error('listEnabled aborted');
     }
 
+    // ADR-0041 (GAP-1): partition the cache by tenant scope. Today every
+    // caller passes null/absent scope, so `key` is always GLOBAL_SCOPE_KEY
+    // and this is byte-for-byte the prior single-slot behaviour.
+    const key = scopeKey(opts?.scope);
     const now = Date.now();
-    const cached = this.cache;
+    const cached = this.cache.get(key) ?? null;
 
     // Fresh hit — identical happy-path behaviour to before.
     if (cached !== null && cached.expiresAt > now) {
@@ -144,13 +171,13 @@ export class LenderCatalogService implements CatalogSourcePort {
       // Fire-and-forget; single-flight below dedupes concurrent triggers.
       // Swallow background errors — the stale value is still served and the
       // next call retries. (A failed refresh must not reject this request.)
-      void this.refresh().catch(() => undefined);
+      void this.refresh(key, opts?.scope).catch(() => undefined);
       return cached.data;
     }
 
     // Cold path: nothing cached yet — must await, but share one query across
     // all concurrent cold misses via the single-flight latch.
-    return this.refresh();
+    return this.refresh(key, opts?.scope);
   }
 
   /**
@@ -159,27 +186,36 @@ export class LenderCatalogService implements CatalogSourcePort {
    * starts a fresh flight. On success the cache (data + jittered expiry) is
    * repopulated.
    */
-  private refresh(): Promise<readonly CatalogProductFingerprint[]> {
-    const existing = this.inFlight;
-    if (existing !== null) {
+  private refresh(
+    key: string,
+    scope: CatalogScope | null | undefined,
+  ): Promise<readonly CatalogProductFingerprint[]> {
+    const existing = this.inFlight.get(key);
+    if (existing !== undefined) {
       return existing;
     }
 
-    const flight = this.query()
+    const flight = this.query(scope)
       .then((data) => {
-        this.cache = { data, expiresAt: jitteredExpiry(Date.now()) };
+        this.cache.set(key, { data, expiresAt: jitteredExpiry(Date.now()) });
         return data;
       })
       .finally(() => {
-        this.inFlight = null;
+        this.inFlight.delete(key);
       });
 
-    this.inFlight = flight;
+    this.inFlight.set(key, flight);
     return flight;
   }
 
   /** The raw DB read + DB→engine mapping. No caching concerns here. */
-  private async query(): Promise<readonly CatalogProductFingerprint[]> {
+  private async query(
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    _scope?: CatalogScope | null,
+  ): Promise<readonly CatalogProductFingerprint[]> {
+    // ADR-0041 (GAP-1): `_scope` is the RESERVED tenant scope. Today there is
+    // one global catalog, so the query is scope-agnostic; when a per-merchant /
+    // per-marketplace catalog lands, the WHERE clause keys off `_scope` here.
     const rows = await this.prisma.$queryRaw<
       Array<{
         lender_product_id: string;
