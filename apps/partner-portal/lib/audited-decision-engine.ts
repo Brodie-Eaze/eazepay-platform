@@ -41,29 +41,100 @@
  * mapping its `DecideHttpResponse` into `DecisionResult` when it is wired.
  */
 
+import { z } from 'zod';
 import type { DecisionResult, PrequalInputs } from './decision-engine';
 import { safeLog } from './safe-log';
 
 /**
- * Default-ON-in-non-prod / default-OFF-in-prod feature flag (ADR-0048).
+ * P1-2 (fail-loud seam) — runtime guard on the audited binding's result.
  *
- * Truthy/ falsy parsed with the insecure-flag idiom from
+ * The audited engine is reached through an injectable PORT whose configured
+ * implementation will be a JWT/S2S HTTP call to `/v1/decide` returning JSON.
+ * A misconfigured binding (wrong endpoint, schema drift, partial payload)
+ * could hand back malformed JSON that TypeScript's compile-time `DecisionResult`
+ * type cannot catch at runtime. Without this guard the route would serve that
+ * malformed shape straight to the consumer. Parsing it against the
+ * `DecisionResult` contract makes a bad binding fail LOUDLY (throw → 5xx)
+ * instead of silently serving garbage.
+ *
+ * The schema mirrors `lib/decision-engine.ts`'s `DecisionResult` discriminated
+ * union field-for-field; it is intentionally strict on the discriminants
+ * (`decisionMode` / `status` / `included`) so an arm mismatch is rejected.
+ */
+const rankedLenderSchema = z.discriminatedUnion('included', [
+  z.object({
+    included: z.literal(true),
+    lenderId: z.string(),
+    displayName: z.string(),
+    propensityScore: z.number(),
+    rank: z.number(),
+    estimatedAprBps: z.number(),
+    estimatedMaxCents: z.number(),
+  }),
+  z.object({
+    included: z.literal(false),
+    lenderId: z.string(),
+    displayName: z.string(),
+    reasonCode: z.string(),
+    regBReasonCode: z.string(),
+    principalReasonText: z.string(),
+  }),
+]);
+
+const decisionResultBaseShape = {
+  decisionId: z.string(),
+  engine: z.enum(['trutopia', 'internal', 'fallback']),
+  engineVersion: z.string(),
+  engineFallback: z.boolean(),
+  latencyMs: z.number(),
+  rankedLenders: z.array(rankedLenderSchema),
+  eligibleCount: z.number(),
+  excludedCount: z.number(),
+  topPropensityScore: z.number().nullable(),
+};
+
+const decisionResultSchema: z.ZodType<DecisionResult> = z.discriminatedUnion('decisionMode', [
+  z.object({
+    ...decisionResultBaseShape,
+    decisionMode: z.literal('normal'),
+    status: z.literal('ok'),
+    detail: z.null(),
+  }),
+  z.object({
+    ...decisionResultBaseShape,
+    decisionMode: z.literal('fallback_internal'),
+    status: z.literal('ok'),
+    detail: z.null(),
+    engineFallback: z.literal(true),
+  }),
+  z.object({
+    ...decisionResultBaseShape,
+    decisionMode: z.literal('failed_persisted_to_dlq'),
+    status: z.literal('failed'),
+    detail: z.string(),
+  }),
+]) as z.ZodType<DecisionResult>;
+
+/**
+ * Default-OFF feature flag (ADR-0048). P0-3 (log/safety).
+ *
+ * Truthy/falsy parsed with the insecure-flag idiom from
  * `decision-engine-shadow.ts` / `env.ts` (`1|true|yes|on` truthy,
- * `0|false|no|off` falsy, case-insensitive). The DEFAULT differs by environment:
+ * `0|false|no|off` falsy, case-insensitive); anything else — including unset —
+ * is OFF, matching `isShadowEnabled()` in `decision-engine-shadow.ts`.
  *
- *   - NON-production: ON (audited) — CI + local dev exercise the converged path.
- *   - production: OFF (legacy) — the live consumer surface does not change until
- *     Brodie's explicit prod go (this branch is HELD pre-merge).
- *
- * An explicit env value ALWAYS wins over the env-derived default, so the prod
- * cutover is `DECISION_ROUTE_USE_AUDITED_ENGINE=1` and a non-prod opt-out is `=0`.
+ * P0-3: the previous default was ON in non-prod (NODE_ENV !== 'production').
+ * But `resolveAuditedDecisionEngine()` is permanently `notConfigured` (the real
+ * JWT/S2S binding is a control change HELD for human approval), so a default-ON
+ * non-prod fired `decision_engine.audited.not_configured` (a warn) on EVERY
+ * request — log noise that drowns real signal and masks a premature prod flag.
+ * The converged path is exercised by the unit + route specs that set the flag
+ * explicitly, so it does not need to default ON. Enabling it anywhere is now an
+ * explicit opt-in: `DECISION_ROUTE_USE_AUDITED_ENGINE=1`.
  */
 export function isAuditedDecisionRouteEnabled(): boolean {
   const v = process.env.DECISION_ROUTE_USE_AUDITED_ENGINE;
-  if (v != null && /^(1|true|yes|on)$/i.test(v)) return true;
-  if (v != null && /^(0|false|no|off)$/i.test(v)) return false;
-  // Unset (or an unrecognised value): default by environment.
-  return process.env.NODE_ENV !== 'production';
+  return v != null && /^(1|true|yes|on)$/i.test(v);
 }
 
 /**
@@ -140,12 +211,27 @@ export async function runAuditedDecision(args: {
     return null;
   }
 
+  // P1-2 (fail-loud seam): validate the binding's result against the
+  // DecisionResult contract BEFORE serving it. A misconfigured binding that
+  // returns malformed JSON now throws here (→ route 5xx) instead of serving a
+  // bad shape to the consumer.
+  const parsed = decisionResultSchema.safeParse(outcome.result);
+  if (!parsed.success) {
+    safeLog.error({
+      event: 'decision_engine.audited.malformed_result',
+      applicationId: args.applicationId,
+      // Zod issue paths/messages are schema metadata, never consumer PII.
+      issues: parsed.error.issues.map((i) => ({ path: i.path.join('.'), code: i.code })),
+    });
+    throw new Error('audited_engine_malformed_result');
+  }
+
   safeLog.info({
     event: 'decision_engine.audited.served',
     applicationId: args.applicationId,
-    decisionId: outcome.result.decisionId,
-    engine: outcome.result.engine,
-    decisionMode: outcome.result.decisionMode,
+    decisionId: parsed.data.decisionId,
+    engine: parsed.data.engine,
+    decisionMode: parsed.data.decisionMode,
   });
-  return outcome.result;
+  return parsed.data;
 }

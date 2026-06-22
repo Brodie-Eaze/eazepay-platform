@@ -9,8 +9,9 @@ import type * as AuditedEngineModule from '@/lib/audited-decision-engine';
  *
  * This route persists decisions + the §615(a) basis. ADR-0048 routes that
  * persistence through the AUDITED writer behind `DECISION_ROUTE_USE_AUDITED_ENGINE`
- * (default ON in non-prod, OFF in prod), keeping the LEGACY `evaluateDecision`
- * path selectable for rollback. This spec pins the selection contract:
+ * (default OFF everywhere — explicit opt-in, P0-3), keeping the LEGACY
+ * `evaluateDecision` path selectable for rollback. This spec sets the flag
+ * explicitly in every case and pins the selection contract:
  *
  *   (a) flag ON + audited binding CONFIGURED → the route serves the AUDITED
  *       result (basis persisted by the audited writer) and the LEGACY

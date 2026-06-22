@@ -59,15 +59,20 @@ describe('isAuditedDecisionRouteEnabled (ADR-0048 flag)', () => {
     }
   });
 
-  it('explicit truthy values win regardless of env', () => {
+  it('explicit truthy values enable regardless of env', () => {
     setNodeEnv('production');
+    for (const v of ['1', 'true', 'YES', 'On']) {
+      process.env.DECISION_ROUTE_USE_AUDITED_ENGINE = v;
+      expect(isAuditedDecisionRouteEnabled()).toBe(true);
+    }
+    setNodeEnv('development');
     for (const v of ['1', 'true', 'YES', 'On']) {
       process.env.DECISION_ROUTE_USE_AUDITED_ENGINE = v;
       expect(isAuditedDecisionRouteEnabled()).toBe(true);
     }
   });
 
-  it('explicit falsy values win regardless of env', () => {
+  it('explicit falsy values disable regardless of env', () => {
     setNodeEnv('development');
     for (const v of ['0', 'false', 'NO', 'Off']) {
       process.env.DECISION_ROUTE_USE_AUDITED_ENGINE = v;
@@ -75,20 +80,22 @@ describe('isAuditedDecisionRouteEnabled (ADR-0048 flag)', () => {
     }
   });
 
-  it('unset → ON in non-prod, OFF in prod', () => {
+  it('P0-3: unset → OFF in EVERY env (no per-request not_configured warn)', () => {
     delete process.env.DECISION_ROUTE_USE_AUDITED_ENGINE;
     setNodeEnv('development');
-    expect(isAuditedDecisionRouteEnabled()).toBe(true);
+    expect(isAuditedDecisionRouteEnabled()).toBe(false);
     setNodeEnv('production');
+    expect(isAuditedDecisionRouteEnabled()).toBe(false);
+    setNodeEnv('test');
     expect(isAuditedDecisionRouteEnabled()).toBe(false);
   });
 
-  it('unrecognised value falls back to the env-derived default', () => {
+  it('P0-3: unrecognised value → OFF (explicit opt-in only)', () => {
     process.env.DECISION_ROUTE_USE_AUDITED_ENGINE = 'maybe';
     setNodeEnv('production');
     expect(isAuditedDecisionRouteEnabled()).toBe(false);
     setNodeEnv('development');
-    expect(isAuditedDecisionRouteEnabled()).toBe(true);
+    expect(isAuditedDecisionRouteEnabled()).toBe(false);
   });
 });
 
@@ -131,5 +138,53 @@ describe('runAuditedDecision', () => {
       engine: notConfiguredAuditedEngine,
     });
     expect(result).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // P1-2 (fail-loud seam): the binding's result is parsed against the
+  // DecisionResult contract; a misconfigured binding fails LOUDLY (throw →
+  // route 5xx) instead of serving malformed JSON to the consumer.
+  // -------------------------------------------------------------------------
+
+  it('P1-2: malformed result (missing required fields) THROWS, never served', async () => {
+    const engine: AuditedDecisionEngine = {
+      async decide() {
+        // A misconfigured HTTP binding returns a partial/garbage shape.
+        return {
+          configured: true,
+          result: { decisionId: 'x', engine: 'internal' } as unknown as DecisionResult,
+        };
+      },
+    };
+    await expect(
+      runAuditedDecision({ applicationId: 'app-1', prequal: PREQUAL, engine }),
+    ).rejects.toThrow('audited_engine_malformed_result');
+  });
+
+  it('P1-2: arm-mismatch (status/decisionMode disagree) THROWS', async () => {
+    const engine: AuditedDecisionEngine = {
+      async decide() {
+        const bad = { ...auditedResult(), decisionMode: 'normal', status: 'failed' };
+        return { configured: true, result: bad as unknown as DecisionResult };
+      },
+    };
+    await expect(
+      runAuditedDecision({ applicationId: 'app-1', prequal: PREQUAL, engine }),
+    ).rejects.toThrow('audited_engine_malformed_result');
+  });
+
+  it('P1-2: a well-formed result passes the parse and is served', async () => {
+    const engine: AuditedDecisionEngine = {
+      async decide() {
+        return { configured: true, result: auditedResult() };
+      },
+    };
+    const result = await runAuditedDecision({
+      applicationId: 'app-1',
+      prequal: PREQUAL,
+      engine,
+    });
+    expect(result?.decisionId).toBe('dec_audited_unit');
+    expect(result?.decisionMode).toBe('normal');
   });
 });

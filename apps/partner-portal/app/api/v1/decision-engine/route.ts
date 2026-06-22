@@ -33,7 +33,9 @@ import { safeLog } from '@/lib/safe-log';
  * `services/orchestration` — one engine, one AUDITED §615(a) basis writer.
  *
  * ADR-0048 introduces that convergence behind `DECISION_ROUTE_USE_AUDITED_ENGINE`
- * (default ON in non-prod, OFF in prod). When the flag is ON and the audited
+ * (default OFF everywhere, explicit opt-in — P0-3; matches the shadow flag's
+ * default-OFF so a flag-ON-but-unbound env doesn't warn on every request). When
+ * the flag is ON and the audited
  * engine binding is configured, this route routes its PERSISTENCE through the
  * audited writer (`auditedEngine.decide`). Otherwise it keeps the LEGACY,
  * persisting `evaluateDecision` scorer as the rollback path (NOT deleted —
