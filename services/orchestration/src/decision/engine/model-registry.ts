@@ -51,6 +51,67 @@ export * from './lender-propensity.port.js';
 export const PROPENSITY_MODEL_VERSION_ENV = 'PROPENSITY_MODEL_VERSION';
 
 /**
+ * The `kind` discriminator for a PROPENSITY-axis activation in
+ * `model_activations` (ADR-0042). The table is reusable for the config /
+ * per-lender axes, keyed by this column; the latest row per kind names the
+ * ACTIVE version for that axis.
+ */
+export const PROPENSITY_ACTIVATION_KIND = 'PROPENSITY';
+
+/**
+ * The engine-pure projection of one persisted `model_activations` row (ADR-0042).
+ *
+ * The engine MUST NOT import `@prisma/client` (ADR-0027), so the persistence
+ * adapter maps the DB row to this plain type and the resolver below consumes it.
+ * Carries NO PII — versions, actor ids, the fairness verdict, and a PII-free
+ * reason string (operator contract, mirrors `decision_dlq.failure_reason`).
+ */
+export interface ModelActivationRecord {
+  readonly kind: string;
+  readonly modelVersion: string;
+  readonly activatedByType: string;
+  readonly activatedById: string;
+  readonly fairnessGatePassed: boolean;
+  /** adverse-impact ratio ×10000 (integer fixed point, no floats persisted). */
+  readonly fairnessRatioBps: number;
+  /** four-fifths threshold ×10000 (integer fixed point). */
+  readonly fairnessThresholdBps: number;
+  readonly fairnessFlaggedGroups: readonly string[];
+  readonly reason: string;
+  readonly activatedAt: Date;
+}
+
+/**
+ * Resolve the ACTIVE propensity model version (ADR-0042), as a PURE function so
+ * it is byte-deterministic and unit-testable with no IO. The persisted record
+ * is the AUTHORITATIVE source of truth; the env var is retained only as a
+ * break-glass override (incident-time rollback that needs no DB write).
+ *
+ * Resolution order (highest precedence first):
+ *   1. `explicitVersion` — an explicit caller arg (tests, pinned replay).
+ *   2. `envVersion`      — `PROPENSITY_MODEL_VERSION` break-glass override.
+ *   3. `persistedActiveVersion` — the latest `model_activations` row (the
+ *      steady-state source of truth, supplied by the service layer).
+ *   4. `undefined`       — unconfigured; the caller (`resolveActive`) falls back
+ *      to the heuristic, so a fresh deploy is byte-identical to today.
+ *
+ * Empty strings are treated as unset (an empty env var or an empty persisted
+ * version is "not configured", never a version named ''), so a cleared override
+ * transparently falls through to the next source.
+ */
+export function resolveActiveVersion(sources: {
+  explicitVersion?: string;
+  envVersion?: string;
+  persistedActiveVersion?: string;
+}): string | undefined {
+  const candidates = [sources.explicitVersion, sources.envVersion, sources.persistedActiveVersion];
+  for (const c of candidates) {
+    if (c !== undefined && c !== '') return c;
+  }
+  return undefined;
+}
+
+/**
  * The registry. Pre-seeded with ONLY the default heuristic so an unconfigured
  * deploy serves today's applicant-level behaviour. A DS model is added with
  * `register()` once it has cleared review; it is not active until the env var
@@ -118,14 +179,22 @@ export class PropensityModelRegistry {
   }
 
   /**
-   * Resolve the ACTIVE model. The version comes from the explicit `version`
-   * arg, else `PROPENSITY_MODEL_VERSION` env, else the default heuristic — so
-   * an unconfigured deploy is byte-identical to today. Read at call time
-   * (mirror HighSaleClient): activation is an env flip, not a restart.
+   * Resolve the ACTIVE model. The version is resolved by `resolveActiveVersion`
+   * (ADR-0042): the explicit `version` arg, else `PROPENSITY_MODEL_VERSION` env
+   * (break-glass override), else the `persistedActiveVersion` from the latest
+   * `model_activations` row (the AUTHORITATIVE source of truth, supplied by the
+   * service layer), else the default heuristic — so an unconfigured deploy is
+   * byte-identical to today. Read at call time (mirror HighSaleClient):
+   * activation is a config change, not a restart.
    *
-   * Fails CLOSED: if the env names a version that is NOT registered, this
-   * throws rather than silently serving the heuristic — a misconfigured
-   * activation must be loud, not a silent downgrade to a different model.
+   * Backward-compatible: a bare string arg is the explicit version (existing
+   * standalone / replay call sites are unchanged). The options form lets the
+   * service feed the persisted active version without the engine touching Prisma
+   * (ADR-0027 standalone-purity is preserved).
+   *
+   * Fails CLOSED: if the resolved version is NOT registered, this throws rather
+   * than silently serving the heuristic — a misconfigured activation must be
+   * loud, not a silent downgrade to a different model.
    *
    * The returned model's `scoreFor` is wrapped with a runtime clamp to
    * [0, 100] (integer). The contract says MUST return an integer 0..100, but
@@ -134,12 +203,17 @@ export class PropensityModelRegistry {
    * would corrupt the consumer-best ordering. The clamp is the call site's
    * last line of defence — it does not excuse a non-conforming implementation.
    */
-  resolveActive(version?: string): PerLenderPropensity {
-    const selected = version ?? process.env[PROPENSITY_MODEL_VERSION_ENV];
+  resolveActive(versionOrOpts?: string | { persistedActiveVersion?: string }): PerLenderPropensity {
+    const explicitVersion = typeof versionOrOpts === 'string' ? versionOrOpts : undefined;
+    const persistedActiveVersion =
+      typeof versionOrOpts === 'string' ? undefined : versionOrOpts?.persistedActiveVersion;
+    const selected = resolveActiveVersion({
+      explicitVersion,
+      envVersion: process.env[PROPENSITY_MODEL_VERSION_ENV],
+      persistedActiveVersion,
+    });
     const model =
-      selected === undefined || selected === ''
-        ? this.get(HEURISTIC_PROPENSITY_VERSION)
-        : this.get(selected);
+      selected === undefined ? this.get(HEURISTIC_PROPENSITY_VERSION) : this.get(selected);
 
     // Wrap scoreFor with the [0,100] integer clamp at the call site so the
     // routing layer always receives a value within the wire contract range,

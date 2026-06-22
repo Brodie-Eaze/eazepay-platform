@@ -1,0 +1,93 @@
+name: Model-change release gate
+
+# ADR-0042 Part B — the enforced model/scorecard release gate.
+#
+# When a PR touches the propensity-model / scorecard surface (the propensity
+# port, the scorer, the engine config, the fairness / disparate-impact math, the
+# model registry, or the governance docs), this job runs the composed release
+# gate and FAILS THE BUILD on a regression:
+#
+#   • FAIRNESS  — evaluateFairnessGate must pass the four-fifths rule (ADR-0029).
+#   • SHADOW    — compareConfigShadow must keep the SERVED outcome stable.
+#   • REPLAY    — replayDecision must reproduce each fixture byte-identically.
+#
+# The gate logic is the engine-pure runModelChangeReleaseGate, enforced by the
+# engine-model-change-gate.spec.ts spec — green locally == green here. The
+# fairness gate spec is run alongside so the in-code register() throw
+# (model-registry.ts:80-86) is surfaced as an enforced build gate, not just a
+# unit invariant.
+#
+# Mirrors the conditional, paths-filtered pattern of partner-portal-smoke in
+# ci.yml: when no model/scorecard file changed the job no-ops (cheap).
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  model-change-gate:
+    name: Fairness + shadow + replay gate (on model/scorecard change)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect model / scorecard changes
+        id: detect
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            model:
+              - 'services/orchestration/src/decision/engine/lender-propensity.port.ts'
+              - 'services/orchestration/src/decision/engine/propensity-scorer.ts'
+              - 'services/orchestration/src/decision/engine/scorer.ts'
+              - 'services/orchestration/src/decision/engine/config.ts'
+              - 'services/orchestration/src/decision/engine/model-registry.ts'
+              - 'services/orchestration/src/decision/engine/model-change-gate.ts'
+              - 'services/orchestration/src/decision/engine/fairness-gate.ts'
+              - 'services/orchestration/src/decision/engine/disparate-impact.ts'
+              - 'services/orchestration/src/decision/model-activation.service.ts'
+              - 'docs/ml/MODEL-GOVERNANCE.md'
+
+      - name: Setup pnpm
+        if: steps.detect.outputs.model == 'true'
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        if: steps.detect.outputs.model == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.detect.outputs.model == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck orchestration
+        if: steps.detect.outputs.model == 'true'
+        run: pnpm exec nx run service-orchestration:typecheck
+
+      # The release gate. A model/scorecard change that regresses fairness,
+      # perturbs the served outcome, or breaks replay determinism fails one of
+      # these specs and fails the build (ADR-0042).
+      - name: Run release gate (fairness + shadow + replay)
+        if: steps.detect.outputs.model == 'true'
+        run: >
+          pnpm exec vitest run --root services/orchestration
+          test/engine-model-change-gate.spec.ts
+          test/engine-fairness-gate.spec.ts
+          test/engine-replay.spec.ts
+          test/engine-model-registry.spec.ts
+          test/engine-model-activation.spec.ts

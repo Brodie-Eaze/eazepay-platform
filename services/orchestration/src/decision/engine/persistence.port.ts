@@ -27,6 +27,46 @@ export const DECISION_REPOSITORY_PORT = Symbol.for('eazepay.decision.repository'
 /** DI token — bind to a PiiVaultService-backed cipher in P7. */
 export const BASIS_CIPHER_PORT = Symbol.for('eazepay.decision.basisCipher');
 
+/** DI token — bind to the Prisma-backed model-activation repository (ADR-0042). */
+export const MODEL_ACTIVATION_WRITER_PORT = Symbol.for('eazepay.decision.modelActivationWriter');
+
+/**
+ * One auditable model-activation write (ADR-0042). The payload the service hands
+ * the repository to append a `model_activations` row: the activated version, the
+ * actor (who/what), the fairness-gate verdict it cleared, and a PII-free reason.
+ * Carries NO PII — versions, codes, ratios (integer fixed point), group labels,
+ * actor ids, and a reason the operator must keep PII-free.
+ */
+export interface ModelActivationWrite {
+  kind: string;
+  modelVersion: string;
+  activatedByType: string;
+  activatedById: string;
+  fairnessGatePassed: boolean;
+  /** adverse-impact ratio ×10000 (integer fixed point, no floats persisted). */
+  fairnessRatioBps: number;
+  /** four-fifths threshold ×10000 (integer fixed point). */
+  fairnessThresholdBps: number;
+  fairnessFlaggedGroups: readonly string[];
+  reason: string;
+}
+
+/**
+ * The model-activation persistence seam (ADR-0042). Keeps the engine standalone
+ * (ADR-0027): the Prisma binding lives in the adapter, the service speaks this
+ * port. Append-only — `activate` writes a new row; `latestActiveVersion` reads
+ * the latest row's version for a kind (the AUTHORITATIVE active version).
+ */
+export interface ModelActivationWriterPort {
+  /** Append one activation event. Append-only: never updates a prior row. */
+  activate(write: ModelActivationWrite): Promise<void>;
+  /**
+   * The latest-activated model version for `kind`, or null when none has ever
+   * been activated (a fresh deploy → null → caller falls back to env/heuristic).
+   */
+  latestActiveVersion(kind: string): Promise<string | null>;
+}
+
 /** Additional-authenticated-data context, mirroring PiiVaultService.sealOpaque. */
 export type AadContext = Record<string, string>;
 

@@ -1832,6 +1832,57 @@ model ExportCursor {
   @@map("export_cursors")
 }
 
+/// SR 11-7 model-ACTIVATION trail (ADR-0042). One APPEND-ONLY row per
+/// activation event: the operator action that promoted a model version to
+/// ACTIVE. This is the persisted, AUTHORITATIVE source of truth for "which
+/// version is active" (the `PROPENSITY_MODEL_VERSION` env var is retained only
+/// as a break-glass override / incident rollback). It answers the examiner's
+/// first question — who activated which version, when, on what fairness-gate
+/// evidence, and why.
+///
+/// Append-only: a deactivation / rollback is a NEW row (a later `activatedAt`
+/// for the same `kind`), never an UPDATE — the row history IS the change-control
+/// trail. The latest row per `kind` names the ACTIVE version.
+///
+/// Carries NO PII: model versions, the fairness-gate verdict (pass flag + ratio
+/// + threshold + flagged GROUP labels, never applicant data), the actor ids, and
+/// a free-text `reason` the operator MUST keep PII-free (same contract as
+/// `decision_dlq.failure_reason`).
+model ModelActivation {
+  id              String   @id @default(uuid()) @db.Uuid
+  /// Which governance axis this activation is for. PROPENSITY today; the column
+  /// makes the table reusable for the config / per-lender axes without a schema
+  /// change. The latest row per `kind` is the ACTIVE version for that axis.
+  kind            String
+  /// The activated model version (content-addressed artefact id). Resolves
+  /// through `propensityModelRegistry.get()` — fail-closed if unregistered.
+  modelVersion    String   @map("model_version")
+  /// Actor who/what performed the activation (SR 11-7 change control).
+  activatedByType String   @map("activated_by_type")
+  activatedById   String   @map("activated_by_id")
+  /// Did the activated version clear the four-fifths disparate-impact gate?
+  /// FALSE can never be written — `activateModel()` fails closed (ADR-0042),
+  /// the same invariant `PropensityModelRegistry.register()` enforces.
+  fairnessGatePassed     Boolean @map("fairness_gate_passed")
+  /// The adverse-impact ratio (minRate/maxRate) the verdict carried, ×10000 as
+  /// an INTEGER basis-point-style fixed point (no floats persisted; e.g. 0.83 →
+  /// 8300). Mirrors the APR-as-bps convention (ADR-0012-adjacent).
+  fairnessRatioBps       Int     @map("fairness_ratio_bps")
+  /// The four-fifths threshold actually applied, same ×10000 fixed point.
+  fairnessThresholdBps   Int     @map("fairness_threshold_bps")
+  /// Group labels (proxy buckets) flagged sub-threshold; empty on a clean pass.
+  /// Labels are monitoring dimensions, never applicant data (ADR-0029).
+  fairnessFlaggedGroups  String[] @default([]) @map("fairness_flagged_groups")
+  /// Human-readable activation rationale. MUST be PII-free (operator contract).
+  reason          String
+  activatedAt     DateTime @default(now()) @map("activated_at") @db.Timestamptz(6)
+
+  /// Resolve the ACTIVE version per kind = the latest activatedAt; this index
+  /// serves that ORDER BY activated_at DESC LIMIT 1 read on the hot entry path.
+  @@index([kind, activatedAt(sort: Desc)])
+  @@map("model_activations")
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Billing — platform-fee invoicing.
 // ─────────────────────────────────────────────────────────────────────

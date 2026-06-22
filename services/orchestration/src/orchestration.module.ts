@@ -28,6 +28,11 @@ import { SampleProxyReferenceData } from './decision/engine/bisg-sample-referenc
 import { LenderCatalogService, CATALOG_SOURCE_PORT } from './decision/catalog.service.js';
 import { BASIS_CIPHER_PORT } from './decision/engine/persistence.port.js';
 import {
+  ModelActivationPrismaRepository,
+  MODEL_ACTIVATION_WRITER_PORT,
+} from './decision/model-activation.prisma.js';
+import { ModelActivationService } from './decision/model-activation.service.js';
+import {
   CREDIT_PULL_PORT,
   CrsCreditPullAdapter,
   DECISION_METRICS_PORT,
@@ -138,6 +143,15 @@ export class OrchestrationModule {
       useExisting: LenderCatalogService,
     };
 
+    // Persisted model-activation trail (ADR-0042). The Prisma adapter binds the
+    // writer port; ModelActivationService is the auditable, fail-closed
+    // activation control + the authoritative active-version read. Mirrors the
+    // decision-repository alias above.
+    const modelActivationWriter: Provider = {
+      provide: MODEL_ACTIVATION_WRITER_PORT,
+      useExisting: ModelActivationPrismaRepository,
+    };
+
     // CRS soft-pull credit port (ADR-0030). Bound to the concrete CRS
     // adapter; OrchestrationService injects it @Optional(), and the adapter
     // self-gates on CRS_BASE_URL / CRS_API_KEY (and the vault subject
@@ -198,10 +212,15 @@ export class OrchestrationModule {
       DecisionPrismaRepository,
       LenderCatalogService,
       CrsCreditPullAdapter,
+      ModelActivationPrismaRepository,
       // Port→implementation aliases
       decisionRepository,
       catalogSource,
       creditPull,
+      modelActivationWriter,
+      // Model-activation control (ADR-0042). Auditable, fail-closed activation +
+      // the authoritative active-version read for the request path.
+      ModelActivationService,
       // DS/ML warehouse pipeline (Wave 1). The export is dormant until a bucket
       // is bound; the label backfill only writes the DB label columns and is
       // always safe (idempotent + bounded). Both jobs are registered
