@@ -1883,6 +1883,45 @@ model ModelActivation {
   @@map("model_activations")
 }
 
+/// Live champion-challenger shadow run (ADR-0047). One row per `/v1/decide`
+/// request for which a CHALLENGER config was registered and shadow-run alongside
+/// the served (champion) config. Written best-effort AFTER the served decision
+/// is durable, fully off the response path — a shadow row is ANALYTICS, never the
+/// system of record. The decisionId join key is unique so a retried/double
+/// shadow run writes at most one row per decision (idempotent).
+///
+/// Carries NO PII: the join key + champion's tenant, the challenger config
+/// version, the three stability booleans, the largest absolute propensity move,
+/// and the per-lender INTEGER score deltas as JSONB. References no applicant
+/// datum — no surname/ZIP/FICO/DTI/income. Same allow-listed surface as
+/// decision_events. RLS-scoped to the champion's merchant_id (ADR-0034).
+model DecisionShadowRun {
+  id                      String   @id @default(uuid()) @db.Uuid
+  /// FK → decision_records.id — the champion decision this run shadowed. Unique:
+  /// idempotent on decisionId (ON CONFLICT DO NOTHING at the writer).
+  decisionId              String   @unique @map("decision_id") @db.Uuid
+  /// Champion's resolved tenant (RLS scope); null on the World-A path.
+  merchantId              String?  @map("merchant_id") @db.Uuid
+  /// The challenger config the candidate ran under (content digest version).
+  challengerConfigVersion String   @map("challenger_config_version")
+  /// Same SET of included lender ids under champion + challenger.
+  includedSetStable       Boolean  @map("included_set_stable")
+  /// Identical consumer-visible ranking SEQUENCE under both.
+  orderStable             Boolean  @map("order_stable")
+  /// The #1 presented offer is unchanged under both.
+  topOfferStable          Boolean  @map("top_offer_stable")
+  /// Largest absolute propensity move across included lenders (0 if none moved).
+  maxAbsScoreDelta        Int      @map("max_abs_score_delta")
+  /// Per-lender propensity movement (champion → challenger), sorted by lender.
+  scoreDeltasJson         Json     @map("score_deltas_json")
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // Operator reads: per-challenger soak windows, instability triage.
+  @@index([challengerConfigVersion, createdAt])
+  @@index([createdAt])
+  @@map("decision_shadow_runs")
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Billing — platform-fee invoicing.
 // ─────────────────────────────────────────────────────────────────────

@@ -38,6 +38,11 @@ import {
   CrsCreditPullAdapter,
   DECISION_METRICS_PORT,
 } from './decision/engine/index.js';
+import {
+  ShadowRunPrismaRepository,
+  SHADOW_RUN_REPOSITORY_PORT,
+} from './decision/shadow-run.prisma.js';
+import { ShadowRunnerService } from './decision/shadow-runner.service.js';
 import { PRISMA } from './internal/tokens.js';
 
 /**
@@ -138,6 +143,17 @@ export interface OrchestrationModuleOptions {
    * `@opentelemetry/*`, preserving the standalone boundary (ADR-0027/0037).
    */
   metricsToken?: symbol | string | (abstract new (...args: never[]) => unknown);
+  /**
+   * Live champion-challenger shadow runner (ADR-0047, lane B9). When `true`,
+   * registers {@link ShadowRunnerService} + its Prisma-backed repository, and the
+   * DecideController fires it per `/v1/decide` request (fire-and-forget, AFTER
+   * the served response). When false (the DEFAULT — off in prod), neither is
+   * registered: the controller injects the runner @Optional() and the call site
+   * is a no-op, so the shadow path adds zero work. Mirrors the `dsPipelineCron`
+   * provider-registration gate. Even when on, the runner stays inert until a
+   * challenger config is nominated in `challengerConfigRegistry` (empty default).
+   */
+  shadowRunner?: boolean;
 }
 
 @Module({})
@@ -274,6 +290,22 @@ export class OrchestrationModule {
 
     // Bind the metrics port alias only when the outer app supplied a token.
     if (metricsPort) providers.push(metricsPort);
+
+    // Live champion-challenger shadow runner (ADR-0047, lane B9). Provider-
+    // registration gate (mirrors the DS-pipeline-cron gate): registered ONLY
+    // when the caller opts in — default OFF in prod. The DecideController injects
+    // ShadowRunnerService @Optional(), so when this block is skipped the
+    // controller's shadow call site is a no-op. The Prisma repository is aliased
+    // to SHADOW_RUN_REPOSITORY_PORT so the runner persists deltas; the runner
+    // itself injects that port @Optional() too (computes + logs even if unbound).
+    if (options.shadowRunner === true) {
+      providers.push(ShadowRunPrismaRepository);
+      providers.push({
+        provide: SHADOW_RUN_REPOSITORY_PORT,
+        useExisting: ShadowRunPrismaRepository,
+      });
+      providers.push(ShadowRunnerService);
+    }
     // Bind the sealed-path proxy resolver only when the outer app supplied a
     // token (ADR-0043) — this is what flips the monitor to `bisg_full`.
     if (proxyInputResolver) providers.push(proxyInputResolver);

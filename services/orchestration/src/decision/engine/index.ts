@@ -23,6 +23,8 @@ export * from './decision-metrics.port.js';
 export * from './replay.js';
 export * from './shadow-comparator.js';
 export * from './config-shadow.js';
+export * from './challenger-registry.js';
+export * from './shadow-run.port.js';
 export * from './routing-plan.js';
 export * from './disparate-impact.js';
 export * from './fairness-gate.js';

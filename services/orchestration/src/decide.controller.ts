@@ -6,6 +6,7 @@ import {
   Inject,
   Logger,
   NotFoundException,
+  Optional,
   Post,
   Req,
   UseGuards,
@@ -19,12 +20,19 @@ import { PRISMA } from './internal/tokens.js';
 import {
   aggregateDecision,
   decideRequestSchema,
+  ENGINE_CONFIG_V1,
   persistDecision,
   runDecision,
   toWireRankedLender,
   type DecisionDisposition,
   type RankedLenderWire,
 } from './decision/engine/index.js';
+// Value import (NOT `import type`): the class is the DI token the constructor's
+// @Optional() parameter resolves on via emitDecoratorMetadata. A type-only import
+// would erase the runtime metadata and break injection. Same reason the
+// basis-cipher / sealed-proxy adapters disable this rule for their DI imports.
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+import { ShadowRunnerService } from './decision/shadow-runner.service.js';
 import {
   BASIS_CIPHER_PORT,
   DECISION_REPOSITORY_PORT,
@@ -117,6 +125,12 @@ export class DecideController {
     @Inject(CATALOG_SOURCE_PORT)
     private readonly catalog: CatalogSourcePort,
     @Inject(PRISMA) private readonly prisma: PrismaClient,
+    // Live champion-challenger shadow runner (ADR-0047, lane B9). @Optional():
+    // the service is only registered when OrchestrationModule.forRoot({
+    // shadowRunner: true }) — default OFF in prod. When unbound this is
+    // undefined and the fire-and-forget call site is skipped.
+    @Optional()
+    private readonly shadowRunner?: ShadowRunnerService,
   ) {}
 
   @Post(DECIDE_ROUTE)
@@ -282,16 +296,47 @@ export class DecideController {
       throw err;
     }
 
-    // ── 5. Return wire response ───────────────────────────────────────────
+    // ── 5. Build wire response ────────────────────────────────────────────
     // Serialise money to string-of-integer cents at the boundary (ADR-0044):
     // the engine holds `estimatedMaxCents` as `number`; the wire is string.
-    return {
+    const response: DecideHttpResponse = {
       decisionId: persisted.decisionId,
       idempotencyKey: persisted.idempotencyKey,
       disposition: persisted.disposition,
       replayed: persisted.replayed,
       rankedLenders: persisted.response.rankedLenders.map(toWireRankedLender),
     };
+
+    // ── 6. Live champion-challenger shadow run (ADR-0047, lane B9) ─────────
+    // FIRE-AND-FORGET, AFTER the response is built and BEFORE we return. We do
+    // NOT await it: a slow or throwing challenger can never delay or alter the
+    // served response, which is returned on the synchronous path below before
+    // this promise settles. The runner is throw-free by contract, but we also
+    // attach a .catch() as a last line of defence against an unhandled rejection
+    // (the runner only runs when the module flag bound it + a challenger is
+    // registered; otherwise this whole block is skipped or an immediate no-op).
+    // We reuse the champion's prequal (`request`) + already-loaded `products`;
+    // championConfig is ENGINE_CONFIG_V1 — the exact config the served decision
+    // ran under (step 3 passes no explicit config → runDecision's default).
+    // Skipped entirely on a replayed decision: a replay re-serves a prior
+    // decision and does not re-run the engine, so there is no fresh champion run
+    // to shadow.
+    if (this.shadowRunner && !persisted.replayed) {
+      void this.shadowRunner
+        .run({
+          decisionId: persisted.decisionId,
+          merchantId,
+          prequal: request,
+          products,
+          championConfig: ENGINE_CONFIG_V1,
+          mlaCovered,
+        })
+        .catch(() => {
+          /* unreachable: run() is throw-free; belt-and-braces for the void path */
+        });
+    }
+
+    return response;
   }
 }
 
