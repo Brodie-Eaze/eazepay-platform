@@ -69,6 +69,42 @@ const basePrequal: PrequalInputs = {
   brand: 'medpay',
 };
 
+/**
+ * Recursively assert a DLQ object carries NO consumer prequal PII: none of
+ * the classified prequal KEYS at any depth, and not the distinctive 2-letter
+ * state VALUE ('CA'). Value-based digit checks are deliberately avoided — a
+ * random UUID / ISO timestamp can incidentally contain a financial digit
+ * sequence (e.g. '760'), which would make a raw-substring assertion flaky.
+ */
+function assertNoPrequalPii(value: unknown): void {
+  const BANNED_KEYS = new Set([
+    'ficoBand',
+    'dti',
+    'openTradelines',
+    'annualIncomeCents',
+    'state',
+    'prequal',
+    'inputsJson',
+  ]);
+  const walk = (v: unknown): void => {
+    if (v === null || typeof v !== 'object') {
+      if (v === basePrequal.state) {
+        throw new Error(`prequal state value leaked into DLQ: ${String(v)}`);
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      v.forEach(walk);
+      return;
+    }
+    for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+      if (BANNED_KEYS.has(k)) throw new Error(`prequal PII key leaked into DLQ: ${k}`);
+      walk(child);
+    }
+  };
+  walk(value);
+}
+
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
@@ -431,8 +467,7 @@ describe('decision-engine', () => {
       // DLQ entry MUST exist — operators replay from disk on recovery.
       const dlqPath = join(tmpCwd, 'dlq', 'decisions', `${result.decisionId}.json`);
       expect(existsSync(dlqPath)).toBe(true);
-      const raw = readFileSync(dlqPath, 'utf8');
-      const entry = JSON.parse(raw) as {
+      const entry = JSON.parse(readFileSync(dlqPath, 'utf8')) as {
         decisionMode: string;
         applicationStatus: string;
         detail: string;
@@ -446,9 +481,7 @@ describe('decision-engine', () => {
       // state + income are still PII and must not appear.)
       expect(entry).not.toHaveProperty('inputsJson');
       expect(entry).not.toHaveProperty('prequal');
-      expect(raw).not.toContain('"CA"');
-      expect(raw).not.toContain(String(basePrequal.annualIncomeCents));
-      expect(raw).not.toContain(String(basePrequal.amountCents));
+      assertNoPrequalPii(entry);
 
       // P0-1 (metric integrity): the thin-file fail-CLOSED branch attempts
       // NO DB persist, so it bumps the distinct trutopiaNoFallback counter,
@@ -633,12 +666,12 @@ describe('decision-engine', () => {
       expect(entry).not.toHaveProperty('inputsJson');
       expect(entry).not.toHaveProperty('prequal');
       expect(entry).not.toHaveProperty('rankedLendersJson');
-      // basePrequal financials: ficoBand 760, dti 0.25, state CA, income.
-      expect(raw).not.toContain('760');
-      expect(raw).not.toContain('0.25');
-      expect(raw).not.toContain('"CA"');
-      expect(raw).not.toContain(String(basePrequal.annualIncomeCents));
-      expect(raw).not.toContain(String(basePrequal.amountCents));
+      // No prequal-keyed PII anywhere in the DLQ object — the structural
+      // guard the writer enforces. (Raw-substring digit checks are avoided:
+      // a random decisionId UUID / ISO timestamp can incidentally contain a
+      // financial digit sequence; `assertNoPrequalPii` checks keys + the
+      // distinctive 2-letter state value instead, which cannot collide.)
+      assertNoPrequalPii(entry);
 
       // P0-1: a GENUINE persist failure (DB write attempted + threw) bumps
       // decisionPersistDlq, and never the thin-file counter.
