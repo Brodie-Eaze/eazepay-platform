@@ -171,6 +171,17 @@ describe('evaluate() — AAN §615(a)(1) score disclosure threading (G1)', () =>
         mlaCovered: false,
         permissiblePurpose: 'consumer_initiated_credit_transaction',
         snapshotId: 'crs-snap-low',
+        bureauName: 'crs',
+        score: 580,
+        scoreModel: 'fico',
+        scoreRangeLow: 300,
+        scoreRangeHigh: 850,
+        keyFactors: [
+          'Serious delinquency on accounts',
+          'Too many accounts with balances',
+          'Length of time accounts have been established',
+          'Proportion of balances to credit limits is too high',
+        ],
       },
     });
 
@@ -184,6 +195,42 @@ describe('evaluate() — AAN §615(a)(1) score disclosure threading (G1)', () =>
     expect(opts.disclosure?.score).toBe(580);
     expect(opts.disclosure?.scoreRangeLow).toBe(300);
     expect(opts.disclosure?.scoreRangeHigh).toBe(850);
+    // ADR-0045: the ≤4 §609(f) key factors now reach the generator (and the
+    // rendered notice) — the first-loan compliance blocker is closed.
+    expect(opts.disclosure?.keyFactors).toEqual([
+      'Serious delinquency on accounts',
+      'Too many accounts with balances',
+      'Length of time accounts have been established',
+      'Proportion of balances to credit limits is too high',
+    ]);
+  });
+
+  it('caps the key factors at 4 (FCRA §609(f)) when the bureau returns more', async () => {
+    const { prisma } = makeFakePrisma(/* riskScore */ null);
+    const { spy, calls } = complianceDocSpy();
+    const creditPull = creditPullStub({
+      status: 'ok',
+      pull: {
+        fico: 580,
+        vantage: 600,
+        dti: 0.4,
+        openTradelines: 3,
+        mlaCovered: false,
+        permissiblePurpose: 'consumer_initiated_credit_transaction',
+        snapshotId: 'crs-snap-cap',
+        bureauName: 'crs',
+        score: 580,
+        scoreModel: 'fico',
+        scoreRangeLow: 300,
+        scoreRangeHigh: 850,
+        keyFactors: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'],
+      },
+    });
+
+    await makeService(prisma, spy, creditPull).evaluate(APPLICATION_ID);
+
+    const opts = calls[0]!.opts as { disclosure?: { keyFactors?: string[] } };
+    expect(opts.disclosure?.keyFactors).toEqual(['f1', 'f2', 'f3', 'f4']);
   });
 
   it('the riskScore-fallback decline fires the AAN WITHOUT a disclosure (no bureau score used)', async () => {
@@ -214,6 +261,12 @@ describe('evaluate() — AAN §615(a)(1) score disclosure threading (G1)', () =>
         mlaCovered: false,
         permissiblePurpose: 'consumer_initiated_credit_transaction',
         snapshotId: 'crs-snap-thin',
+        bureauName: 'crs',
+        score: null,
+        scoreModel: null,
+        scoreRangeLow: null,
+        scoreRangeHigh: null,
+        keyFactors: [],
       },
     });
 
@@ -240,6 +293,12 @@ describe('evaluate() — AAN §615(a)(1) score disclosure threading (G1)', () =>
         mlaCovered: false,
         permissiblePurpose: 'consumer_initiated_credit_transaction',
         snapshotId: 'crs-snap-low',
+        bureauName: 'crs',
+        score: 580,
+        scoreModel: 'fico',
+        scoreRangeLow: 300,
+        scoreRangeHigh: 850,
+        keyFactors: ['Serious delinquency on accounts', 'Too many accounts with balances'],
       },
     });
 
@@ -250,5 +309,9 @@ describe('evaluate() — AAN §615(a)(1) score disclosure threading (G1)', () =>
     expect(serialized).not.toContain('580');
     expect(serialized.toLowerCase()).not.toContain('fico');
     expect(serialized).not.toContain('"score"');
+    // ADR-0045: the §609(f) key factors are consumer credit data — they ride
+    // only the in-process notice path and must never reach an audit row either.
+    expect(serialized).not.toContain('Serious delinquency on accounts');
+    expect(serialized.toLowerCase()).not.toContain('keyfactors');
   });
 });

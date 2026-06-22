@@ -90,10 +90,18 @@ export const CREDIT_PULL_SUBJECT_PROVIDER = Symbol('CREDIT_PULL_SUBJECT_PROVIDER
 /**
  * The normalised, engine-facing projection of a CRS soft pull, plus the
  * FCRA permissible-purpose audit field. This is what the orchestrator reads
- * to build the CanonicalPrequal and derive the engine tier. The richer
- * `CreditPullResult` (§615(a) disclosure inputs) is also surfaced for the
- * compliance/persistence layer, but the orchestrator only needs these five
- * signals + the recorded permissible purpose.
+ * to build the CanonicalPrequal and derive the engine tier. It ALSO carries
+ * the FCRA §615(a)(1) disclosure inputs (score, model range, ≤4 key factors,
+ * bureau identity) so a score-driven decline can thread the statutory
+ * credit-score disclosure into the adverse-action notice without an unmask
+ * (ADR-0035 "Preferred" path / ADR-0045).
+ *
+ * NOTE the layering: `fico` is the engine-facing alias of `score` — the tier
+ * derivation reads `pull.fico`. The §615(a) fields below are the consumer-
+ * facing DISCLOSURE inputs; they are distinct from both the engine signals
+ * and the Reg B principal-reason codes (ADR-0030). PII-first: these ride only
+ * the in-process notice path; they are never logged or persisted to the
+ * queryable spine (ADR-0035).
  */
 export interface CrsSoftPull {
   fico: number | null;
@@ -106,6 +114,19 @@ export interface CrsSoftPull {
   permissiblePurpose: PermissiblePurpose;
   /** De-identified CRS/internal snapshot id for audit correlation. */
   snapshotId: string;
+
+  // ── FCRA §615(a)(1)/§1100F disclosure inputs (ADR-0045) ──────────────────
+  /** Stable bureau/aggregator identity of record for the score ('crs'). */
+  bureauName: string | null;
+  /** The numerical score the decision used (same value as `fico` for FICO). */
+  score: number | null;
+  /** e.g. 'fico'; null on a thin file. */
+  scoreModel: string | null;
+  /** Low/high of the score model's range (FICO = 300/850); null on thin file. */
+  scoreRangeLow: number | null;
+  scoreRangeHigh: number | null;
+  /** ≤4 impact-ordered key factors (FCRA §609(f)); the adapter caps at 4. */
+  keyFactors: string[];
 }
 
 /**
@@ -175,6 +196,15 @@ export class CrsCreditPullAdapter implements CreditPullPort {
           mlaCovered: result.mlaCovered,
           permissiblePurpose: result.permissiblePurpose,
           snapshotId: result.snapshotId,
+          // §615(a)(1) disclosure inputs (ADR-0045). `mapResult()` already
+          // computed and ≤4-capped these; surface them so a score-driven
+          // decline can disclose the score, range, and key factors in the AAN.
+          bureauName: result.bureauName,
+          score: result.score,
+          scoreModel: result.scoreModel,
+          scoreRangeLow: result.scoreRangeLow,
+          scoreRangeHigh: result.scoreRangeHigh,
+          keyFactors: result.keyFactors,
         },
       };
     } catch (err) {

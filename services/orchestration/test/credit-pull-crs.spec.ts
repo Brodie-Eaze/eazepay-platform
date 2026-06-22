@@ -114,6 +114,16 @@ describe('CrsCreditPullAdapter — successful pull mapping', () => {
     expect(out.pull.permissiblePurpose).toBe('consumer_initiated_credit_transaction');
     expect(out.pull.snapshotId).toBe('crs-req-abc');
 
+    // ADR-0045: the §615(a)(1) disclosure inputs now survive the attemptPull()
+    // narrowing — score, model range, bureau identity, and the ≤4-capped key
+    // factors all reach the projection the orchestrator threads into the AAN.
+    expect(out.pull.bureauName).toBe('crs');
+    expect(out.pull.score).toBe(742);
+    expect(out.pull.scoreModel).toBe('fico');
+    expect(out.pull.scoreRangeLow).toBe(300);
+    expect(out.pull.scoreRangeHigh).toBe(850);
+    expect(out.pull.keyFactors).toEqual(['a', 'b', 'c', 'd']); // capped at 4 (§609(f))
+
     // Exactly one POST to /v2/softpull with the API-key auth header.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
@@ -136,6 +146,13 @@ describe('CrsCreditPullAdapter — successful pull mapping', () => {
     expect(out.pull.dti).toBeNull();
     expect(out.pull.openTradelines).toBeNull();
     expect(out.pull.mlaCovered).toBe(false);
+    // ADR-0045: a thin file discloses no score — the disclosure inputs are
+    // null/empty so the AAN call site marks scoreWasUsed=false (no fabrication).
+    expect(out.pull.score).toBeNull();
+    expect(out.pull.scoreModel).toBeNull();
+    expect(out.pull.scoreRangeLow).toBeNull();
+    expect(out.pull.scoreRangeHigh).toBeNull();
+    expect(out.pull.keyFactors).toEqual([]);
   });
 });
 

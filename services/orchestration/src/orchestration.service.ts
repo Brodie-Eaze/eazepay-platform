@@ -1208,14 +1208,14 @@ export class OrchestrationService {
    * is disclosed (`scoreWasUsed: false`) — inventing one would itself be an FCRA
    * defect.
    *
-   * SEAM (ADR-0035): the §609(f) KEY FACTORS and a bureau-specific attribution
-   * are computed by the read-only CRS adapter (`mapResult`) but dropped at the
-   * `attemptPull()` narrowing into `CrsSoftPull`, which this call site cannot
-   * widen. They are therefore omitted here today; the moment the projection
-   * surfaces them they flow straight through `keyFactors` with no further change.
-   * Nothing is fabricated — only the genuinely-available FICO + its range are
-   * disclosed. The bureau key is the aggregator of record ('crs'); its consumer
-   * contact is resolved in compliance-doc's CRA registry.
+   * SEAM CLOSED (ADR-0045): the §609(f) KEY FACTORS, score range, and bureau
+   * identity are computed by the read-only CRS adapter (`mapResult`) and now
+   * surfaced through the widened `CrsSoftPull` projection. This call site reads
+   * them straight off the projection and forwards them into the disclosure.
+   * Nothing is fabricated — only the genuinely-available bureau values are
+   * disclosed; a thin-file pull (null FICO) discloses no score. The bureau key
+   * is the aggregator of record ('crs'); its consumer contact is resolved in
+   * compliance-doc's CRA registry.
    */
   private toAanDisclosure(pull: CrsSoftPull | null): AanBureauDisclosure | undefined {
     // No real pull → no bureau report contributed → no §615(a)(1) disclosure
@@ -1223,11 +1223,25 @@ export class OrchestrationService {
     if (pull === null) return undefined;
     const fico = pull.fico;
     const scoreWasUsed = typeof fico === 'number' && Number.isFinite(fico);
+    // ≤4 impact-ordered key factors (FCRA §609(f)). Forwarded whenever the pull
+    // returned any — they describe the score even where the bureau supplied
+    // them; the renderer prints them in their own labelled sub-block. Distinct
+    // from the Reg B principal-reason codes (ADR-0030): never mixed.
+    const keyFactors =
+      Array.isArray(pull.keyFactors) && pull.keyFactors.length > 0
+        ? pull.keyFactors.slice(0, 4)
+        : undefined;
     return {
-      bureauKey: 'crs',
+      bureauKey: pull.bureauName ?? 'crs',
       scoreWasUsed,
-      ...(scoreWasUsed ? { score: fico, scoreRangeLow: 300, scoreRangeHigh: 850 } : {}),
-      // keyFactors intentionally omitted — see SEAM note above.
+      ...(scoreWasUsed
+        ? {
+            score: fico,
+            scoreRangeLow: pull.scoreRangeLow ?? 300,
+            scoreRangeHigh: pull.scoreRangeHigh ?? 850,
+          }
+        : {}),
+      ...(keyFactors ? { keyFactors } : {}),
     };
   }
 

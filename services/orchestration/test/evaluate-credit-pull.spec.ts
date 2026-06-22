@@ -167,6 +167,12 @@ describe('evaluate() — CRS soft-pull drives the engine tier', () => {
         mlaCovered: false,
         permissiblePurpose: 'consumer_initiated_credit_transaction',
         snapshotId: 'crs-snap-1',
+        bureauName: 'crs',
+        score: 760,
+        scoreModel: 'fico',
+        scoreRangeLow: 300,
+        scoreRangeHigh: 850,
+        keyFactors: [],
       },
     });
 
@@ -235,6 +241,12 @@ describe('evaluate() — CRS soft-pull drives the engine tier', () => {
         mlaCovered: true, // covered servicemember
         permissiblePurpose: 'consumer_initiated_credit_transaction',
         snapshotId: 'crs-snap-2',
+        bureauName: 'crs',
+        score: 760,
+        scoreModel: 'fico',
+        scoreRangeLow: 300,
+        scoreRangeHigh: 850,
+        keyFactors: [],
       },
     });
 
