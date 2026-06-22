@@ -13,7 +13,7 @@ import {
   InMemoryDecisionRepository,
   type CatalogProductFingerprint,
   type CatalogSourcePort,
-  type DecideRequest,
+  type DecideRequestWire,
 } from '../src/decision/engine/index.js';
 import type { SessionContext } from '@eazepay/service-auth';
 
@@ -35,17 +35,18 @@ const OWNER_USER_ID = '11111111-1111-4111-8111-111111111111';
 const APPLICATION_ID = '33333333-3333-4333-8333-333333333333';
 const MERCHANT_ID = '44444444-4444-4444-8444-444444444444';
 
+// Wire body: money fields are string-of-integer cents (ADR-0044).
 const PREQUAL = {
   tier: 'B' as const,
   ficoBand: 720,
   dti: 0.32,
   openTradelines: 6,
-  amountCents: 1_000_000,
-  annualIncomeCents: 9_600_000,
+  amountCents: '1000000',
+  annualIncomeCents: '9600000',
   state: 'TX' as const,
   brand: 'direct' as const,
 };
-const VALID_BODY: DecideRequest = { applicationId: APPLICATION_ID, ...PREQUAL };
+const VALID_BODY: DecideRequestWire = { applicationId: APPLICATION_ID, ...PREQUAL };
 
 const PRODUCT: CatalogProductFingerprint = {
   lenderProductId: 'lp_1',
@@ -188,5 +189,21 @@ describe('ADR-0041 GAP-2 — success response envelope is pinned', () => {
     expect(typeof result.disposition).toBe('string');
     expect(typeof result.replayed).toBe('boolean');
     expect(Array.isArray(result.rankedLenders)).toBe(true);
+  });
+
+  it('serialises included-lender estimatedMaxCents as string-of-integer cents (ADR-0044)', async () => {
+    const { decide } = build({});
+    const result = (await decide(VALID_BODY, makeRequest(OWNER_USER_ID, MERCHANT_ID))) as {
+      rankedLenders: Array<Record<string, unknown>>;
+    };
+    const included = result.rankedLenders.filter((r) => r.included === true);
+    expect(included.length).toBeGreaterThan(0);
+    for (const lender of included) {
+      // Wire money is a string of an integer (never a JSON number).
+      expect(typeof lender.estimatedMaxCents).toBe('string');
+      expect(lender.estimatedMaxCents as string).toMatch(/^-?\d+$/);
+    }
+    // The requested $10,000 (1_000_000 cents) is within the product max → echoed.
+    expect(included[0].estimatedMaxCents).toBe('1000000');
   });
 });

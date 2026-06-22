@@ -8,9 +8,10 @@ import {
   IdentityBasisCipher,
   InMemoryCatalogSource,
   InMemoryDecisionRepository,
+  decideRequestSchema,
   deriveIdempotencyKey,
   type CatalogProductFingerprint,
-  type DecideRequest,
+  type DecideRequestWire,
 } from '../src/decision/engine/index.js';
 
 /**
@@ -67,18 +68,21 @@ const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
 const APPLICATION_ID = '33333333-3333-4333-8333-333333333333';
 const MERCHANT_ID = '44444444-4444-4444-8444-444444444444';
 
+// Wire body: money fields are string-of-integer cents (ADR-0044).
 const PREQUAL = {
   tier: 'B' as const,
   ficoBand: 720,
   dti: 0.32,
   openTradelines: 6,
-  amountCents: 1_000_000,
-  annualIncomeCents: 9_600_000,
+  amountCents: '1000000',
+  annualIncomeCents: '9600000',
   state: 'TX' as const,
   brand: 'direct' as const,
 };
 
-const VALID_BODY: DecideRequest = { applicationId: APPLICATION_ID, ...PREQUAL };
+const VALID_BODY: DecideRequestWire = { applicationId: APPLICATION_ID, ...PREQUAL };
+/** The controller derives the idempotency key from the PARSED (numeric) request. */
+const PARSED_BODY = decideRequestSchema.parse(VALID_BODY);
 
 /** A single enabled product so the OFFERS path runs end-to-end. */
 const PRODUCT: CatalogProductFingerprint = {
@@ -235,7 +239,7 @@ describe('F-001 — IDOR ownership check on POST /v1/decide', () => {
 
     // The durable record carries the real tenant, and F-003's idempotency key
     // is merchant-bound (merchant:<mid>:<appId>:<hash>).
-    const { idempotencyKey } = deriveIdempotencyKey(VALID_BODY, MERCHANT_ID);
+    const { idempotencyKey } = deriveIdempotencyKey(PARSED_BODY, MERCHANT_ID);
     expect(idempotencyKey.startsWith(`merchant:${MERCHANT_ID}:`)).toBe(true);
     const stored = await repo.findByIdempotencyKey(idempotencyKey);
     expect(stored).not.toBeNull();

@@ -1,8 +1,17 @@
 # EazePay BFF — Frontend Contract
 
+**Contract version: 2026-06-22 (`/v1/decide` money fields are now
+string-of-integer cents — ADR-0044).**
+
 Single-page reference for the endpoints the partner portal (and the
 Lovable preview) calls. Every route lives at `${NEXT_PUBLIC_API_URL}/v1`
 (default `http://localhost:3300/v1` in dev).
+
+> **Money encoding (ADR-0012):** every monetary JSON field is the
+> **string of an integer number of cents** (e.g. `"1000000"` = $10,000),
+> never a JSON number. Parse to your language's integer/Decimal, never to
+> a float you compute on. This applies to `/v1/decide` request +
+> response money fields (see below).
 
 ## Auth model
 
@@ -216,6 +225,70 @@ Body (mutually exclusive):
 
 Returns either the upserted access row or `{ inherited: true }` when
 the row was cleared.
+
+---
+
+## Decision engine — catalog-only prequal
+
+### `POST /v1/decide`
+
+**Authenticated.** Runs the World A catalog-only lender waterfall for an
+application the caller owns (ADR-0031). Idempotent: a retry with the same
+`applicationId` + inputs replays the stored decision.
+
+Money fields are **string-of-integer cents** (ADR-0012/ADR-0044) — a JSON
+number is rejected with `422 decide_request_invalid`.
+
+```
+Body:
+{
+  "applicationId":     "uuid",
+  "tier":              "A" | "B" | "C" | "D",
+  "ficoBand":          720 | null,          // integer 300..850, or null (thin file)
+  "dti":               0.32 | null,         // 0..1, or null
+  "openTradelines":    6 | null,            // integer >= 0, or null
+  "amountCents":       "1000000",           // string-of-integer cents, 1..10000000
+  "annualIncomeCents": "9600000",           // string-of-integer cents, >= 0
+  "state":             "TX",                // 2-letter uppercase
+  "brand":             "tradepay" | "medpay" | "coachpay" | "direct"
+}
+
+Response: 200
+{
+  "decisionId":     "uuid",
+  "idempotencyKey": "merchant:<mid>:<appId>:<hash>",
+  "disposition":    "offers" | "adverse_action" | "incomplete" | ...,
+  "replayed":       false,
+  "rankedLenders": [
+    {
+      "included":          true,
+      "lenderId":          "string",
+      "displayName":       "string",
+      "propensityScore":   81,             // 0..100
+      "rank":              1,
+      "estimatedAprBps":   1499,           // basis points
+      "estimatedMaxCents": "1000000"       // string-of-integer cents
+    },
+    {
+      "included":            false,
+      "lenderId":            "string",
+      "displayName":         "string",
+      "reasonCode":          "string",     // internal — never shown to consumer
+      "regBReasonCode":      "CREDIT_PROFILE_NEGATIVE",
+      "principalReasonText": "string"      // CFPB Model Form C-1 text
+    }
+  ]
+}
+```
+
+Failure modes (RFC-7807 problem+json, stable `code`):
+
+| Status | `code`                    | Meaning                                        |
+| ------ | ------------------------- | ---------------------------------------------- |
+| 422    | `decide_request_invalid`  | Body failed validation. Carries `errors[]`.    |
+| 404    | `not_found`               | Application missing or not the caller's.       |
+| 503    | `catalog_unavailable`     | Catalog load failed. Transient, retryable.     |
+| 500    | `decision_persist_failed` | Decision could not be recorded. None returned. |
 
 ---
 

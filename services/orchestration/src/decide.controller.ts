@@ -21,8 +21,9 @@ import {
   decideRequestSchema,
   persistDecision,
   runDecision,
+  toWireRankedLender,
   type DecisionDisposition,
-  type RankedLender,
+  type RankedLenderWire,
 } from './decision/engine/index.js';
 import {
   BASIS_CIPHER_PORT,
@@ -277,22 +278,24 @@ export class DecideController {
     }
 
     // ── 5. Return wire response ───────────────────────────────────────────
+    // Serialise money to string-of-integer cents at the boundary (ADR-0044):
+    // the engine holds `estimatedMaxCents` as `number`; the wire is string.
     return {
       decisionId: persisted.decisionId,
       idempotencyKey: persisted.idempotencyKey,
       disposition: persisted.disposition,
       replayed: persisted.replayed,
-      rankedLenders: persisted.response.rankedLenders,
+      rankedLenders: persisted.response.rankedLenders.map(toWireRankedLender),
     };
   }
 }
 
-/** HTTP response shape for POST /v1/decide. */
+/** HTTP response shape for POST /v1/decide. Money is string cents (ADR-0044). */
 export interface DecideHttpResponse {
   decisionId: string;
   idempotencyKey: string;
   disposition: DecisionDisposition;
   /** True when the response was replayed from a prior identical request. */
   replayed: boolean;
-  rankedLenders: RankedLender[];
+  rankedLenders: RankedLenderWire[];
 }
