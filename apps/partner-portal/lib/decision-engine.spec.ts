@@ -43,6 +43,7 @@ import {
   internalReasonToRegB,
   getMetricsSnapshot,
   isProfileTooThinForInternalScorer,
+  assertDlqPiiSafe,
   _resetMetricsForTest,
   type PrequalInputs,
   type RankedLender,
@@ -430,7 +431,8 @@ describe('decision-engine', () => {
       // DLQ entry MUST exist — operators replay from disk on recovery.
       const dlqPath = join(tmpCwd, 'dlq', 'decisions', `${result.decisionId}.json`);
       expect(existsSync(dlqPath)).toBe(true);
-      const entry = JSON.parse(readFileSync(dlqPath, 'utf8')) as {
+      const raw = readFileSync(dlqPath, 'utf8');
+      const entry = JSON.parse(raw) as {
         decisionMode: string;
         applicationStatus: string;
         detail: string;
@@ -438,6 +440,21 @@ describe('decision-engine', () => {
       expect(entry.decisionMode).toBe('failed_persisted_to_dlq');
       expect(entry.applicationStatus).toBe('failed_decisioning');
       expect(entry.detail).toBe('thin_file_no_fallback');
+
+      // P0-2 (PII at rest): even on the thin-file path no prequal PII hits
+      // the unencrypted DLQ. (This profile nulls fico/dti/tradelines, but
+      // state + income are still PII and must not appear.)
+      expect(entry).not.toHaveProperty('inputsJson');
+      expect(entry).not.toHaveProperty('prequal');
+      expect(raw).not.toContain('"CA"');
+      expect(raw).not.toContain(String(basePrequal.annualIncomeCents));
+      expect(raw).not.toContain(String(basePrequal.amountCents));
+
+      // P0-1 (metric integrity): the thin-file fail-CLOSED branch attempts
+      // NO DB persist, so it bumps the distinct trutopiaNoFallback counter,
+      // NOT decisionPersistDlq (which backs the persistence-outage alert).
+      expect(getMetricsSnapshot().trutopiaNoFallback).toBe(1);
+      expect(getMetricsSnapshot().decisionPersistDlq).toBe(0);
     });
 
     it('non-2xx response → fallback labelled as failure, not timeout', async () => {
@@ -461,6 +478,38 @@ describe('decision-engine', () => {
   });
 
   // -------------------------------------------------------------------------
+  // P0-2: DLQ PII-banned-key guard
+  // -------------------------------------------------------------------------
+
+  describe('assertDlqPiiSafe (P0-2)', () => {
+    it('accepts a non-PII metadata payload', () => {
+      expect(() =>
+        assertDlqPiiSafe({
+          decisionId: 'd1',
+          applicationId: APP_ID,
+          engine: 'internal',
+          detail: 'persist_failed',
+          eligibleLenderCount: 2,
+          topPropensityScore: 88,
+        }),
+      ).not.toThrow();
+    });
+
+    it.each([
+      ['inputsJson', { inputsJson: JSON.stringify(basePrequal) }],
+      ['prequal nested', { meta: { prequal: basePrequal } }],
+      ['ficoBand', { ficoBand: 760 }],
+      ['dti', { dti: 0.25 }],
+      ['openTradelines', { openTradelines: 6 }],
+      ['annualIncomeCents', { annualIncomeCents: 1 }],
+      ['state', { state: 'CA' }],
+      ['rankedLenders array of prequal', [{ ssn: '000' }]],
+    ])('throws on PII field: %s', (_label, payload) => {
+      expect(() => assertDlqPiiSafe(payload)).toThrow(/dlq_forbidden_pii_field/);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Persistence: transaction success + DLQ on failure (Task #44a)
   // -------------------------------------------------------------------------
 
@@ -468,6 +517,7 @@ describe('decision-engine', () => {
     it('wraps both inserts in a single db.transaction()', async () => {
       hasDbMock.mockReturnValue(true);
       let txInserts = 0;
+      const insertedValues: Array<Record<string, unknown>> = [];
       transactionMock.mockImplementation(async (fn) => {
         const tx = {
           insert: () => ({
@@ -498,8 +548,9 @@ describe('decision-engine', () => {
         // applicationEvents).
         const combinedTx = {
           insert: () => ({
-            values: (_v: unknown) => {
+            values: (v: Record<string, unknown>) => {
               txInserts += 1;
+              insertedValues.push(v);
               const builder = {
                 returning: async () => [{ id: 'dec_persisted_uuid' }],
               };
@@ -526,6 +577,17 @@ describe('decision-engine', () => {
       expect(result.decisionMode).toBe('normal');
       expect(result.status).toBe('ok');
       expect(getMetricsSnapshot().decisionPersistDlq).toBe(0);
+
+      // P0-2 (PII at rest): the decisions-table insert must NOT serialize the
+      // consumer prequal into the plaintext `inputs_json` column. The audited
+      // basis (encrypted, in services/) is the only durable PII home.
+      const decisionInsert = insertedValues.find((v) => 'inputsJson' in v);
+      expect(decisionInsert).toBeDefined();
+      expect(decisionInsert!.inputsJson).toBeNull();
+      // The whole insert payload must be free of plaintext consumer financials.
+      const serialized = JSON.stringify(insertedValues);
+      expect(serialized).not.toContain(String(basePrequal.annualIncomeCents));
+      expect(serialized).not.toContain('"CA"');
     });
 
     it('transaction failure does NOT throw, lands in DLQ', async () => {
@@ -551,21 +613,37 @@ describe('decision-engine', () => {
       const dlqPath = join(tmpCwd, 'dlq', 'decisions', `${result.decisionId}.json`);
       expect(existsSync(dlqPath)).toBe(true);
 
-      const entry = JSON.parse(readFileSync(dlqPath, 'utf8')) as {
+      const raw = readFileSync(dlqPath, 'utf8');
+      const entry = JSON.parse(raw) as {
         decisionId: string;
         applicationId: string;
         engine: string;
         error: { name: string; message: string };
-        rankedLendersJson: string;
       };
+      // Non-PII routing/diagnostic metadata IS retained for replay.
       expect(entry.decisionId).toBe(result.decisionId);
       expect(entry.applicationId).toBe(APP_ID);
       expect(entry.engine).toBe('internal');
       expect(entry.error.message).toBe('connection terminated');
-      expect(JSON.parse(entry.rankedLendersJson)).toHaveLength(result.rankedLenders.length);
 
-      // Metric counter bumped.
+      // P0-2 (PII at rest): NO consumer prequal PII and NO ranked-lender
+      // list (which echoes the requested amount) may hit the unencrypted
+      // DLQ file. Assert both the typed keys are gone AND the literal
+      // financial values never appear anywhere in the serialized bytes.
+      expect(entry).not.toHaveProperty('inputsJson');
+      expect(entry).not.toHaveProperty('prequal');
+      expect(entry).not.toHaveProperty('rankedLendersJson');
+      // basePrequal financials: ficoBand 760, dti 0.25, state CA, income.
+      expect(raw).not.toContain('760');
+      expect(raw).not.toContain('0.25');
+      expect(raw).not.toContain('"CA"');
+      expect(raw).not.toContain(String(basePrequal.annualIncomeCents));
+      expect(raw).not.toContain(String(basePrequal.amountCents));
+
+      // P0-1: a GENUINE persist failure (DB write attempted + threw) bumps
+      // decisionPersistDlq, and never the thin-file counter.
       expect(getMetricsSnapshot().decisionPersistDlq).toBe(1);
+      expect(getMetricsSnapshot().trutopiaNoFallback).toBe(0);
     });
 
     it('transaction rollback on second insert failure still hits DLQ', async () => {

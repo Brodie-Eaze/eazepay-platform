@@ -319,8 +319,15 @@ export function internalReasonToRegB(
 /* ---------- metrics (in-memory; surfaced via getMetricsSnapshot) ---------- */
 
 interface MetricsCounters {
-  /** DB transaction failures that landed in the DLQ. */
+  /** DB transaction failures that landed in the DLQ. P0-1: bumped ONLY on
+   * a genuine persist failure (a DB write was attempted and threw), never
+   * on the thin-file fail-CLOSED short-circuit where no DB write is tried. */
   decisionPersistDlq: number;
+  /** P0-1: Trutopia down AND profile too thin to score internally — the
+   * fail-CLOSED short-circuit. No DB persist is attempted on this path, so
+   * it gets its own counter instead of inflating `decisionPersistDlq` (which
+   * fronts the runbook's persistence-outage alert). */
+  trutopiaNoFallback: number;
   /** Trutopia fetch timeouts (AbortError) that triggered fallback. */
   trutopiaTimeout: number;
   /** Trutopia non-timeout failures (network / non-2xx). */
@@ -329,6 +336,7 @@ interface MetricsCounters {
 
 const metrics: MetricsCounters = {
   decisionPersistDlq: 0,
+  trutopiaNoFallback: 0,
   trutopiaTimeout: 0,
   trutopiaFailure: 0,
 };
@@ -341,6 +349,7 @@ export function getMetricsSnapshot(): Readonly<MetricsCounters> {
 /** Test-only: reset counters between specs. */
 export function _resetMetricsForTest(): void {
   metrics.decisionPersistDlq = 0;
+  metrics.trutopiaNoFallback = 0;
   metrics.trutopiaTimeout = 0;
   metrics.trutopiaFailure = 0;
 }
@@ -643,7 +652,18 @@ async function evaluateDecisionInner(opts: EvaluateOpts): Promise<DecisionResult
             engine,
             engineVersion,
             engineFallback,
-            inputsJson: JSON.stringify(opts.prequal),
+            // P0-2 (PII at rest, GLBA/FCRA): `decisions.inputs_json` is a
+            // PLAINTEXT text column. The legacy engine used to serialize the
+            // consumer prequal (ficoBand / dti / openTradelines /
+            // annualIncomeCents / state) into it — unencrypted consumer
+            // financial data at rest. The audited writer (persistence.ts)
+            // keeps the prequal echo ONLY as ciphertext in the encrypted
+            // §615(a) basis; apps/ cannot import that cipher, so the legacy
+            // row no longer stores the prequal at all. It is recoverable
+            // from the encrypted basis keyed by applicationId. Nothing in
+            // the portal reads inputs_json (verified), and replay re-renders
+            // from ranked_lenders_json, so dropping the plaintext is safe.
+            inputsJson: null,
             rankedLendersJson: JSON.stringify(rankedLenders),
             eligibleLenderCount: included.length,
             excludedLenderCount: excluded.length,
@@ -691,32 +711,30 @@ async function evaluateDecisionInner(opts: EvaluateOpts): Promise<DecisionResult
       });
 
       try {
-        const dlqDir = join(process.cwd(), 'dlq', 'decisions');
-        mkdirSync(dlqDir, { recursive: true });
-        const dlqPath = join(dlqDir, `${decisionId}.json`);
-        writeFileSync(
-          dlqPath,
-          JSON.stringify(
-            {
-              decisionId,
-              applicationId: opts.applicationId,
-              engine,
-              engineVersion,
-              engineFallback,
-              decisionMode,
-              inputsJson: JSON.stringify(opts.prequal),
-              rankedLendersJson: JSON.stringify(rankedLenders),
-              eligibleLenderCount: included.length,
-              excludedLenderCount: excluded.length,
-              topPropensityScore: topScore,
-              latencyMs,
-              error: { name: errName, message: errMessage },
-              timestamp: new Date().toISOString(),
-            },
-            null,
-            2,
-          ),
-        );
+        // P0-2 (PII at rest, GLBA/FCRA): the file-backed DLQ is an
+        // UNENCRYPTED recovery artifact written when Postgres is down. It
+        // MUST NOT carry consumer prequal PII (ficoBand / dti /
+        // openTradelines / annualIncomeCents / state) or the ranked
+        // lender list (which echoes the requested amount). We write only
+        // the applicationId + non-PII routing metadata; on Postgres
+        // recovery the replay worker re-fetches the prequal from the
+        // encrypted basis keyed by applicationId and re-runs persistence.
+        // The audited engine's persistence.ts encrypts-before-write for
+        // the same reason; apps/ cannot import that cipher, so here we
+        // keep plaintext consumer financial data off disk entirely.
+        writeDlqMetadata({
+          decisionId,
+          applicationId: opts.applicationId,
+          engine,
+          engineVersion,
+          engineFallback,
+          decisionMode,
+          eligibleLenderCount: included.length,
+          excludedLenderCount: excluded.length,
+          topPropensityScore: topScore,
+          latencyMs,
+          error: { name: errName, message: errMessage },
+        });
       } catch (dlqErr) {
         // DLQ write itself failed — disk full, perms, etc. Log loudly;
         // there is no further fallback. The structured log line is the
@@ -801,6 +819,84 @@ async function evaluateDecisionInner(opts: EvaluateOpts): Promise<DecisionResult
   return normal;
 }
 
+/* ---------- DLQ writer (PII-safe) ---------- */
+
+/**
+ * P0-2 (PII at rest, GLBA/FCRA) — banned-key guard for the file-backed DLQ.
+ *
+ * The DLQ file is an UNENCRYPTED on-disk recovery artifact. Mirrors the
+ * audited engine's `assertAuditSafe` (services/.../persistence.ts) and the
+ * SEC-040 banned-key idiom: any consumer-financial / identity field name at
+ * any depth is a programmer error here, because the only PII-safe DLQ payload
+ * is ids + non-PII routing metadata. The replay worker re-fetches the prequal
+ * from the encrypted basis on Postgres recovery.
+ *
+ * Keys are matched as WHOLE field names (anchored). The banned set is the
+ * consumer prequal's classified fields (the PII the audit names) plus any
+ * container that would carry them (`prequal`, `inputsJson`) and the obvious
+ * direct-identity keys. It is deliberately scoped to the prequal shape so a
+ * diagnostic envelope key like `error.name`/`error.message` is not a false
+ * positive — the prequal has no name/address/phone/email/ssn/dob field, so
+ * those identity keys are caught by the `prequal`/`inputsJson` container guard
+ * even though they aren't enumerated individually here.
+ */
+const BANNED_DLQ_KEY = new RegExp(
+  '^(?:' +
+    [
+      'ficoBand',
+      'dti',
+      'openTradelines',
+      'annualIncome\\w*',
+      'income\\w*',
+      'state',
+      'ssn',
+      'prequal',
+      'inputsJson',
+    ].join('|') +
+    ')$',
+  'i',
+);
+
+export function assertDlqPiiSafe(payload: unknown, path = ''): void {
+  if (payload === null || typeof payload !== 'object') return;
+  if (Array.isArray(payload)) {
+    payload.forEach((v, i) => assertDlqPiiSafe(v, `${path}[${i}]`));
+    return;
+  }
+  for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
+    if (BANNED_DLQ_KEY.test(key)) {
+      throw new Error(
+        `dlq_forbidden_pii_field: '${path ? `${path}.${key}` : key}' is consumer PII and must not be written to the unencrypted DLQ; reference the application by id and re-fetch from the encrypted basis on recovery`,
+      );
+    }
+    assertDlqPiiSafe(value, path ? `${path}.${key}` : key);
+  }
+}
+
+/**
+ * Write a PII-safe DLQ recovery record to `${cwd}/dlq/decisions/<id>.json`.
+ *
+ * P0-2: NEVER serializes consumer prequal PII or the ranked-lender list
+ * (which echoes the requested amount). The record carries only the
+ * applicationId + non-PII routing/diagnostic metadata; the `assertDlqPiiSafe`
+ * guard fails loudly if a future caller tries to add a PII field. On Postgres
+ * recovery the replay worker re-fetches the prequal from the encrypted basis
+ * keyed by applicationId and re-runs persistence.
+ *
+ * `decisionId` keys the filename; a `timestamp` is stamped here so callers
+ * don't have to.
+ */
+function writeDlqMetadata(
+  record: { decisionId: string; applicationId: string } & Record<string, unknown>,
+): void {
+  const payload = { ...record, timestamp: new Date().toISOString() };
+  assertDlqPiiSafe(payload);
+  const dlqDir = join(process.cwd(), 'dlq', 'decisions');
+  mkdirSync(dlqDir, { recursive: true });
+  const dlqPath = join(dlqDir, `${record.decisionId}.json`);
+  writeFileSync(dlqPath, JSON.stringify(payload, null, 2));
+}
+
 /* ---------- fail-CLOSED helpers ---------- */
 
 /**
@@ -821,7 +917,11 @@ async function failClosed(input: {
   const { opts, t0, decisionId, detail, underlyingDetail, applicationStatus } = input;
   const latencyMs = Date.now() - t0;
 
-  metrics.decisionPersistDlq += 1;
+  // P0-1 (metric integrity): this is the Trutopia-down + thin-file branch.
+  // NO DB persist is attempted here, so bumping `decisionPersistDlq` (which
+  // backs the persistence-outage runbook alert) would page on-call for a
+  // non-event. Use the distinct `trutopiaNoFallback` counter instead.
+  metrics.trutopiaNoFallback += 1;
   safeLog.error({
     event: 'decision.fail_closed',
     decisionId,
@@ -832,32 +932,27 @@ async function failClosed(input: {
   });
 
   try {
-    const dlqDir = join(process.cwd(), 'dlq', 'decisions');
-    mkdirSync(dlqDir, { recursive: true });
-    const dlqPath = join(dlqDir, `${decisionId}.json`);
-    writeFileSync(
-      dlqPath,
-      JSON.stringify(
-        {
-          decisionId,
-          applicationId: opts.applicationId,
-          engine: 'trutopia',
-          engineVersion: 'trutopia_cloud_v1',
-          engineFallback: false,
-          decisionMode: 'failed_persisted_to_dlq',
-          status: 'failed',
-          detail,
-          underlyingDetail,
-          applicationStatus,
-          inputsJson: JSON.stringify(opts.prequal),
-          rankedLendersJson: JSON.stringify([]),
-          latencyMs,
-          timestamp: new Date().toISOString(),
-        },
-        null,
-        2,
-      ),
-    );
+    // P0-2 (PII at rest, GLBA/FCRA): same posture as the persist-failure
+    // path — no plaintext consumer financial data (prequal) on disk. This
+    // is the thin-file fail-CLOSED branch, so there is no ranked list to
+    // retain anyway; we write only the applicationId + non-PII metadata so
+    // the replay worker can drive the status transition on recovery.
+    writeDlqMetadata({
+      decisionId,
+      applicationId: opts.applicationId,
+      engine: 'trutopia',
+      engineVersion: 'trutopia_cloud_v1',
+      engineFallback: false,
+      decisionMode: 'failed_persisted_to_dlq',
+      status: 'failed',
+      detail,
+      underlyingDetail,
+      applicationStatus,
+      eligibleLenderCount: 0,
+      excludedLenderCount: 0,
+      topPropensityScore: null,
+      latencyMs,
+    });
   } catch (dlqErr) {
     safeLog.error({
       event: 'decision.fail_closed.dlq_write_failed',
