@@ -55,7 +55,58 @@ interface CrsSoftPullResponse {
   requestId?: string | null;
   /** Up to four §615(a) key factors, ordered by impact, if supplied. */
   keyFactors?: string[] | null;
+
+  // ── §615(a)(1) score-disclosure metadata, as returned by CRS ──────────────
+  // These describe WHICH score model CRS actually scored against. FCRA
+  // §615(a)(1) requires the disclosed model + range to be the model ACTUALLY
+  // used — so we read them from the response and only fall back to a
+  // documented default when CRS omits them. CRS / StitchCredit may return a
+  // FICO (300–850) or a VantageScore (3.0/4.0 = 300–850; 2.0 = 501–990);
+  // disclosing 'fico' + 300/850 for a VantageScore pull is a §615(a)(1)
+  // accuracy defect (the algorithm IS the policy).
+  /** e.g. 'fico', 'fico8', 'vantage', 'vantage4'. */
+  scoreModel?: string | null;
+  /** Bureau/aggregator of record for the score, if CRS names it. */
+  bureauName?: string | null;
+  /** Score model range, if CRS returns it explicitly. */
+  scoreRange?: { low?: number | null; high?: number | null } | null;
 }
+
+/**
+ * Documented default score-model metadata, applied ONLY when CRS omits the
+ * field. Soft-pull prequal contracts with CRS/StitchCredit default to FICO on
+ * the 300–850 scale (ADR-0045). If the response NAMES a different model, that
+ * always wins — the disclosure must match the model actually used.
+ */
+const DEFAULT_SCORE_MODEL = 'fico';
+const DEFAULT_SCORE_RANGE_LOW = 300;
+const DEFAULT_SCORE_RANGE_HIGH = 850;
+const DEFAULT_BUREAU_NAME = 'crs';
+
+/**
+ * Known score-model ranges, used to (a) fill a range CRS omitted for a named
+ * model and (b) assert model-vs-range CONSISTENCY: if CRS hands us both a model
+ * and a range that contradict each other, we must NOT silently disclose a
+ * mismatched pair. Keys are lowercased model identifiers; aliases included.
+ */
+const KNOWN_MODEL_RANGES: Readonly<Record<string, { low: number; high: number }>> = {
+  fico: { low: 300, high: 850 },
+  fico8: { low: 300, high: 850 },
+  fico9: { low: 300, high: 850 },
+  'fico-8': { low: 300, high: 850 },
+  'fico-9': { low: 300, high: 850 },
+  vantage: { low: 300, high: 850 },
+  vantage3: { low: 300, high: 850 },
+  vantage4: { low: 300, high: 850 },
+  vantagescore: { low: 300, high: 850 },
+  vantagescore3: { low: 300, high: 850 },
+  vantagescore4: { low: 300, high: 850 },
+  'vantage-3': { low: 300, high: 850 },
+  'vantage-4': { low: 300, high: 850 },
+  vantage2: { low: 501, high: 990 },
+  vantagescore2: { low: 501, high: 990 },
+  'vantage-2': { low: 501, high: 990 },
+};
 
 /**
  * The decrypted consumer identity required to perform the pull, resolved
@@ -349,6 +400,13 @@ export class CrsCreditPullAdapter implements CreditPullPort {
         ? parsed.requestId
         : `crs:${input.applicationId}`;
 
+    // §615(a)(1): the disclosed model/range/bureau must describe the score
+    // actually used. `score` is the engine-facing FICO slot; resolve its
+    // disclosure metadata from the RESPONSE, falling back to documented
+    // defaults only when CRS omits a field. On a thin file (no score) there is
+    // nothing to disclose, so all four fields stay null.
+    const disclosure = this.resolveScoreDisclosure(fico, parsed);
+
     this.logger.log(
       {
         applicationId: input.applicationId,
@@ -358,6 +416,9 @@ export class CrsCreditPullAdapter implements CreditPullPort {
         // De-identified shape signal only — never the scores/PII themselves.
         hasFico: fico !== null,
         hasDti: dti !== null,
+        // The MODEL identity is not PII and is load-bearing for §615(a)(1)
+        // accuracy auditing (which model did we actually disclose?).
+        scoreModel: disclosure.scoreModel,
       },
       'crs soft-pull complete',
     );
@@ -367,11 +428,11 @@ export class CrsCreditPullAdapter implements CreditPullPort {
       provider: this.provider,
       pulledAt: new Date().toISOString(),
       permissiblePurpose: input.permissiblePurpose,
-      bureauName: 'crs',
+      bureauName: disclosure.bureauName,
       score: fico,
-      scoreModel: fico !== null ? 'fico' : null,
-      scoreRangeLow: fico !== null ? 300 : null,
-      scoreRangeHigh: fico !== null ? 850 : null,
+      scoreModel: disclosure.scoreModel,
+      scoreRangeLow: disclosure.scoreRangeLow,
+      scoreRangeHigh: disclosure.scoreRangeHigh,
       keyFactors,
       dti,
       openTradelines,
@@ -379,6 +440,87 @@ export class CrsCreditPullAdapter implements CreditPullPort {
       vantage,
       mlaCovered,
     };
+  }
+
+  /**
+   * Resolve the FCRA §615(a)(1) score-disclosure metadata (model, range,
+   * bureau) for the score that was actually used, reading from the CRS
+   * response and falling back to documented defaults ONLY when CRS omits a
+   * field.
+   *
+   * Guarantees:
+   *   - Thin file (score === null) → all four disclosure fields null; nothing
+   *     to disclose, nothing fabricated.
+   *   - Model is whatever CRS named (e.g. a VantageScore), NOT a hardcoded
+   *     'fico'. Disclosing the wrong model is a §615(a)(1) accuracy defect.
+   *   - The range matches the model: a CRS-supplied range wins; otherwise a
+   *     known-model range fills it; otherwise the documented default range.
+   *   - MODEL-vs-RANGE CONSISTENCY is asserted: if CRS supplies BOTH a known
+   *     model AND a range that contradicts that model's range, we throw
+   *     ('crs_score_model_range_mismatch') rather than disclose a self-
+   *     contradictory pair. Fail-closed beats an inaccurate disclosure.
+   */
+  private resolveScoreDisclosure(
+    score: number | null,
+    parsed: CrsSoftPullResponse,
+  ): {
+    bureauName: string | null;
+    scoreModel: string | null;
+    scoreRangeLow: number | null;
+    scoreRangeHigh: number | null;
+  } {
+    // Bureau identity is independent of whether a score is present (the report
+    // still came from this aggregator). Read it, fall back to the default.
+    const bureauName = nonEmptyString(parsed.bureauName) ?? DEFAULT_BUREAU_NAME;
+
+    if (score === null) {
+      // No score → no §615(a)(1) score disclosure. Bureau identity is still
+      // recorded; model + range are null (nothing was scored).
+      return {
+        bureauName,
+        scoreModel: null,
+        scoreRangeLow: null,
+        scoreRangeHigh: null,
+      };
+    }
+
+    const scoreModel = nonEmptyString(parsed.scoreModel) ?? DEFAULT_SCORE_MODEL;
+    const known = KNOWN_MODEL_RANGES[scoreModel.toLowerCase()];
+
+    const respLow = numberOrNull(parsed.scoreRange?.low);
+    const respHigh = numberOrNull(parsed.scoreRange?.high);
+    const hasRespRange = respLow !== null && respHigh !== null;
+
+    // Consistency assertion: if CRS gives us BOTH an explicit range and a model
+    // whose canonical range we know, they must agree. A mismatch means the
+    // payload itself is internally inconsistent — disclosing either half would
+    // be guessing which is correct. Fail-closed (port contract).
+    if (hasRespRange && known && (respLow !== known.low || respHigh !== known.high)) {
+      throw new CrsPullError('crs_score_model_range_mismatch');
+    }
+
+    // Range precedence: explicit CRS range → known-model range → documented
+    // default. (Defaults only apply when CRS omitted both.)
+    let scoreRangeLow: number;
+    let scoreRangeHigh: number;
+    if (hasRespRange) {
+      scoreRangeLow = respLow;
+      scoreRangeHigh = respHigh;
+    } else if (known) {
+      scoreRangeLow = known.low;
+      scoreRangeHigh = known.high;
+    } else {
+      scoreRangeLow = DEFAULT_SCORE_RANGE_LOW;
+      scoreRangeHigh = DEFAULT_SCORE_RANGE_HIGH;
+    }
+
+    // A range must be well-ordered to be a valid disclosure. A backwards or
+    // degenerate range (low >= high) cannot describe any score truthfully.
+    if (scoreRangeLow >= scoreRangeHigh) {
+      throw new CrsPullError('crs_score_range_invalid');
+    }
+
+    return { bureauName, scoreModel, scoreRangeLow, scoreRangeHigh };
   }
 }
 
@@ -400,4 +542,11 @@ function intOrNull(v: unknown): number | null {
   const n = numberOrNull(v);
   if (n === null) return null;
   return Math.trunc(n);
+}
+
+/** Return a trimmed string only if it is a non-empty string, else null. */
+function nonEmptyString(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  return trimmed === '' ? null : trimmed;
 }

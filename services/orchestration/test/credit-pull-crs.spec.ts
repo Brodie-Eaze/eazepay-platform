@@ -156,6 +156,148 @@ describe('CrsCreditPullAdapter — successful pull mapping', () => {
   });
 });
 
+describe('CrsCreditPullAdapter — §615(a)(1) score-disclosure fidelity', () => {
+  beforeEach(() => {
+    process.env.CRS_BASE_URL = 'https://api.crscredit.test';
+    process.env.CRS_API_KEY = 'k_test';
+  });
+
+  it('discloses the model CRS actually returned, not a hardcoded fico (VantageScore)', async () => {
+    // CRS scored against VantageScore 4.0 (300–850). The disclosure MUST say so;
+    // claiming "fico" would be a §615(a)(1) accuracy defect even though the
+    // range happens to coincide.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(200, {
+          fico: 690,
+          scoreModel: 'vantage4',
+          bureauName: 'experian',
+          dti: 0.3,
+        }),
+      ),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('ok');
+    if (out.status !== 'ok') throw new Error('unreachable');
+    expect(out.pull.scoreModel).toBe('vantage4');
+    expect(out.pull.bureauName).toBe('experian');
+    expect(out.pull.scoreRangeLow).toBe(300);
+    expect(out.pull.scoreRangeHigh).toBe(850);
+    expect(out.pull.score).toBe(690);
+  });
+
+  it('uses the documented FICO 300/850 default only when CRS omits model + range', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(200, { fico: 742, dti: 0.28 })),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('ok');
+    if (out.status !== 'ok') throw new Error('unreachable');
+    expect(out.pull.scoreModel).toBe('fico');
+    expect(out.pull.bureauName).toBe('crs');
+    expect(out.pull.scoreRangeLow).toBe(300);
+    expect(out.pull.scoreRangeHigh).toBe(850);
+  });
+
+  it('honours a model whose range differs from FICO (VantageScore 2.0 = 501/990)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(200, { fico: 720, scoreModel: 'vantage2', dti: 0.25 })),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('ok');
+    if (out.status !== 'ok') throw new Error('unreachable');
+    expect(out.pull.scoreModel).toBe('vantage2');
+    expect(out.pull.scoreRangeLow).toBe(501);
+    expect(out.pull.scoreRangeHigh).toBe(990);
+  });
+
+  it('honours an explicit CRS range for an unknown model name', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(200, {
+          fico: 55,
+          scoreModel: 'custom-internal-v1',
+          scoreRange: { low: 0, high: 100 },
+        }),
+      ),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('ok');
+    if (out.status !== 'ok') throw new Error('unreachable');
+    expect(out.pull.scoreModel).toBe('custom-internal-v1');
+    expect(out.pull.scoreRangeLow).toBe(0);
+    expect(out.pull.scoreRangeHigh).toBe(100);
+  });
+
+  it('fails closed when CRS returns a model + range that contradict each other', async () => {
+    // CRS says "fico" (canonically 300–850) but hands us a 501–990 range. We
+    // must NOT disclose a self-contradictory pair — fail-closed instead.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(200, {
+          fico: 720,
+          scoreModel: 'fico',
+          scoreRange: { low: 501, high: 990 },
+        }),
+      ),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('error');
+    if (out.status === 'error') expect(out.code).toBe('crs_score_model_range_mismatch');
+  });
+
+  it('fails closed on a backwards/degenerate range', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(200, {
+          fico: 700,
+          scoreModel: 'custom',
+          scoreRange: { low: 850, high: 300 },
+        }),
+      ),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('error');
+    if (out.status === 'error') expect(out.code).toBe('crs_score_range_invalid');
+  });
+
+  it('records the bureau identity but no model/range on a thin file', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(200, { bureauName: 'transunion', dti: 0.4 })),
+    );
+    const adapter = new CrsCreditPullAdapter(subjectProvider(SUBJECT));
+    const out = await adapter.attemptPull(INPUT, { signal: AbortSignal.timeout(5_000) });
+
+    expect(out.status).toBe('ok');
+    if (out.status !== 'ok') throw new Error('unreachable');
+    expect(out.pull.score).toBeNull();
+    expect(out.pull.scoreModel).toBeNull();
+    expect(out.pull.scoreRangeLow).toBeNull();
+    expect(out.pull.scoreRangeHigh).toBeNull();
+    // Bureau of record is still captured even on a thin file.
+    expect(out.pull.bureauName).toBe('transunion');
+  });
+});
+
 describe('CrsCreditPullAdapter — clean fallback on failure (never throws)', () => {
   beforeEach(() => {
     process.env.CRS_BASE_URL = 'https://api.crscredit.test';
