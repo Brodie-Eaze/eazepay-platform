@@ -10,7 +10,6 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '@eazepay/service-auth';
@@ -120,7 +119,7 @@ export class DecideController {
   @HttpCode(200)
   async decide(
     @Body() body: unknown,
-    @Req() httpRequest: Request & { user?: SessionContext },
+    @Req() httpRequest: { user?: SessionContext },
   ): Promise<DecideHttpResponse> {
     // ── 1. Parse ──────────────────────────────────────────────────────────
     const parsed = decideRequestSchema.safeParse(body);

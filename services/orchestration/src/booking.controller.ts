@@ -13,7 +13,6 @@ import {
   UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
@@ -67,7 +66,7 @@ export class BookingController {
   @HttpCode(200)
   async select(
     @Body() body: unknown,
-    @Req() request: Request & { user?: SessionContext },
+    @Req() request: { user?: SessionContext },
     @Headers('idempotency-key') idemKey: string | undefined,
   ): Promise<SelectOfferHttpResponse> {
     const parsed = selectOfferSchema.safeParse(body);
