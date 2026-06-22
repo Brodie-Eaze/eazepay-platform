@@ -89,6 +89,58 @@ resolver is provided so prod flips to `bisg_full` by binding it. This keeps the
 catalog-only `eazepay-decide` service (ADR-0027/0031) free of the PII vault it
 does not need.
 
+### ZIP → ZCTA crosswalk (the geo-key fix)
+
+A follow-on defect found in the sealed resolver: it set the BISG geo key to the
+consumer's `address.zip` — a **USPS 5-digit ZIP**. But `CensusProxyReferenceData.
+geoPrior()` (and the production tract/ZCTA reference) is keyed by **ZCTA / tract
+GEOID**, not by ZIP. A USPS ZIP is an operational delivery-route id; a ZCTA is the
+Census's _areal_ approximation of it — they are **different key spaces** (PO-box /
+point / military ZIPs have no ZCTA at all, and the numeric strings differ even
+where they overlap). Handing a raw ZIP to `geoPrior(zip)` therefore **misses for a
+large fraction of ZIPs and returns `null`**, which makes BISG silently drop the
+geographic prior and degrade `bisg_full` toward **surname-only** — biasing the
+disparate-impact verdict. That is the exact silent degradation this ADR + ADR-0039
+forbid.
+
+The fix adds a **public-domain ZIP→ZCTA crosswalk**, split by the standalone-pure
+boundary, mirroring the surname/geo reference pattern:
+
+- **`engine/zip-zcta-crosswalk.ts` (pure).** A `ZipZctaCrosswalk` adapter holding
+  one in-memory `Map<zip5, zcta>`, built from parsed records. Pure: no IO. Exposes
+  `zctaForZip(rawZip)` (normalises a ZIP+4 down to its 5-digit key; `null` on a
+  miss) and `size()`. A miss is a real signal, not a silent degradation.
+- **`zip-zcta-crosswalk-loader.ts` (IO, NOT pure).** Reads the crosswalk from a
+  configured path (`ZIP_ZCTA_CROSSWALK_PATH`), parses the documented `zip,zcta`
+  columns, and **throws on a 0-row load** (a wrong path would otherwise make every
+  ZIP miss). The ~40k-row table is **public-domain (Census/HUD) and NOT committed**;
+  a provisioning step (`scripts/provision-census-bisg.sh`) documents the fetch +
+  column-map, and only a tiny fixture (`test/fixtures/zip-zcta-sample.csv`) ships.
+- **`SealedProxyInputResolver`** now takes the crosswalk `@Optional()` and maps
+  `address.zip` → ZCTA BEFORE handing the geo key to the monitor, so the key
+  matches the reference. When **no crosswalk is bound** it falls back to passing
+  the raw ZIP (no worse than before) but raises a **loud `geo_match_rate` alert**
+  (`crosswalkBound:false`) — never silent. The apps/api composition root binds the
+  crosswalk when `ZIP_ZCTA_CROSSWALK_PATH` is set (with the Census BISG paths).
+
+### Geo-match-rate gauge + alert
+
+The resolver tracks, per pass, how many profiles that **carried a ZIP** mapped to a
+ZCTA (`matched / attempted`) and:
+
+- emits a **geo-match-rate gauge** through a new optional `DecisionMetricsPort`
+  method `recordGeoMatchRate(ratio)` (OTel instrument `decision_bisg_geo_match_rate`,
+  no label, no PII — an aggregate over the pass); and
+- raises a `{ alert: true, signal: 'geo_match_rate' }` line (the same alert shape
+  as the disparate-impact + capture-coverage signals) when the rate drops below a
+  threshold (default **0.90** — the crosswalk is inherently lossy, so a lower floor
+  than capture-coverage's 0.99 is correct, but a drop below 90% means the geo prior
+  is materially gone), OR immediately when no crosswalk is bound.
+
+It never alerts on a zero-ZIP pass (no false zero): the denominator is profiles
+that actually carried a ZIP. This makes a low ZCTA hit-rate — and the resulting
+quiet degradation toward surname-only — **visible** instead of silent.
+
 ## B6 — Decision-capture coverage metric + alert
 
 The monitor cannot see dropped events through its own (inner-join) window read,
@@ -139,12 +191,25 @@ instrument `decision_capture_coverage`.
   right fix is to ALERT on aggregate capture loss, not to couple the two.
 - **Commit the Census dataset** — rejected (clean-repo rail + it is large). Loader
   - provisioning script + small fixture is the documented pattern.
+- **Treat ZIP as ZCTA (key the geo reference by raw ZIP)** — rejected: they are
+  different key spaces; a raw ZIP misses the ZCTA-keyed Census demographics for a
+  large fraction of ZIPs, silently dropping the geographic prior. The crosswalk is
+  the correct bridge; the geo-match gauge makes the residual (lossy) misses visible.
+- **Fail the resolver when the crosswalk is unbound** — rejected: that would crash
+  the daily fair-lending pass over a provisioning gap. Instead the resolver runs,
+  passes the raw ZIP (no worse than before), and raises a loud `geo_match_rate`
+  alert so an operator provisions the crosswalk — degrade visibly, never crash.
 
 ## Consequences
 
 - Production can now run a real BISG (`bisg_full`) by binding the Census-backed
   reference + the sealed-path resolver; the worktree stays `state_only` (no PII
   vault in this standalone service) and says so on every log line.
+- The sealed resolver maps the consumer's USPS ZIP to its Census ZCTA via a
+  provisioned public-domain crosswalk, so the BISG geo key matches the ZCTA-keyed
+  reference instead of silently missing it. A low ZCTA hit-rate (or an unbound
+  crosswalk) now produces a `geo_match_rate` gauge + alert rather than a quiet
+  degradation toward surname-only — closing the fair-lending blind spot.
 - A non-random capture-loss that would otherwise hide disparate impact now
   produces a daily, alertable `capture_coverage` signal + a coverage gauge, keyed
   off the authoritative record count.

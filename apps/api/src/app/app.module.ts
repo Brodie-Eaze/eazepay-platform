@@ -46,6 +46,8 @@ import {
   SealedProxyInputResolver,
   censusReferenceProvider,
   isCensusBisgConfigured,
+  isZipZctaCrosswalkConfigured,
+  zipZctaCrosswalkProvider,
 } from './fair-lending-bisg.providers.js';
 
 const env = loadEnv();
@@ -54,6 +56,13 @@ const env = loadEnv();
 // when the public-domain Census reference files are provisioned. Otherwise the
 // monitor keeps the bundled sample reference + stays `state_only`.
 const censusBisgEnabled = isCensusBisgConfigured(env);
+
+// ZIP→ZCTA crosswalk (ADR-0043): bound only when both BISG is enabled AND the
+// crosswalk path is provisioned. It makes the sealed-path resolver map a USPS ZIP
+// to its Census ZCTA so the BISG geo key matches the ZCTA-keyed reference. When
+// BISG is on but this is unset, the resolver runs WITHOUT a crosswalk and raises a
+// loud `geo_match_rate` alert (the raw ZIP misses the ZCTA reference) — never silent.
+const zipZctaCrosswalkEnabled = censusBisgEnabled && isZipZctaCrosswalkConfigured(env);
 
 @Module({
   imports: [
@@ -345,6 +354,10 @@ const censusBisgEnabled = isCensusBisgConfigured(env);
     // + geocode from ConsumerProfile for `bisg_full`. Bound to the orchestration
     // tokens via OrchestrationModule.forRoot's proxy*Token (useExisting) above.
     ...(censusBisgEnabled ? [censusReferenceProvider(env), SealedProxyInputResolver] : []),
+    // ZIP→ZCTA crosswalk (ADR-0043) — bound when provisioned so the sealed-path
+    // resolver hands the monitor a ZCTA geo key (matching the ZCTA-keyed Census
+    // reference) instead of a raw ZIP that would silently miss it.
+    ...(zipZctaCrosswalkEnabled ? [zipZctaCrosswalkProvider(env)] : []),
   ],
 })
 export class AppModule implements NestModule {

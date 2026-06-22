@@ -1,10 +1,15 @@
 import type { Provider } from '@nestjs/common';
 import {
   loadCensusProxyReferenceData,
+  loadZipZctaCrosswalk,
   type ProxyReferenceDataPort,
+  type ZipZctaCrosswalk,
 } from '@eazepay/service-orchestration';
 import type { Env } from '../config/env.js';
-import { SealedProxyInputResolver } from './sealed-proxy-input-resolver.js';
+import {
+  SealedProxyInputResolver,
+  ZIP_ZCTA_CROSSWALK_TOKEN,
+} from './sealed-proxy-input-resolver.js';
 
 /**
  * Production BISG wiring (ADR-0043) — apps/api composition root.
@@ -51,4 +56,30 @@ export function censusReferenceProvider(env: Env): Provider {
   };
 }
 
-export { SealedProxyInputResolver };
+/** True iff the ZIP→ZCTA crosswalk path is configured (the geo-key-fix switch). */
+export function isZipZctaCrosswalkConfigured(env: Env): boolean {
+  return Boolean(env.ZIP_ZCTA_CROSSWALK_PATH);
+}
+
+/**
+ * Async factory for the ZIP→ZCTA crosswalk (ADR-0043). Loads + parses the
+ * public-domain (NOT committed) crosswalk once at module init and caches the
+ * in-memory adapter, bound to `ZIP_ZCTA_CROSSWALK_TOKEN` so the sealed-path
+ * resolver maps a consumer's USPS ZIP to its Census ZCTA before handing the geo
+ * key to the monitor — making the BISG geo key match the ZCTA-keyed reference.
+ *
+ * Only registered when `isZipZctaCrosswalkConfigured(env)`, so the factory always
+ * has the path defined when it runs. A bad path FAILS the load
+ * (`loadZipZctaCrosswalk` throws on a 0-row read) rather than silently degrading
+ * — without the crosswalk the resolver still runs but raises a loud
+ * `geo_match_rate` alert (crosswalkBound:false).
+ */
+export function zipZctaCrosswalkProvider(env: Env): Provider {
+  return {
+    provide: ZIP_ZCTA_CROSSWALK_TOKEN,
+    useFactory: async (): Promise<ZipZctaCrosswalk> =>
+      loadZipZctaCrosswalk({ crosswalkPath: env.ZIP_ZCTA_CROSSWALK_PATH as string }),
+  };
+}
+
+export { SealedProxyInputResolver, ZIP_ZCTA_CROSSWALK_TOKEN };

@@ -31,6 +31,7 @@ export * from './fairness-gate.js';
 export * from './bisg.js';
 export * from './bisg-sample-reference.js';
 export * from './census-proxy-reference.js';
+export * from './zip-zcta-crosswalk.js';
 export * from './model-registry.js';
 export * from './model-change-gate.js';
 export * from './propensity-scorer.js';

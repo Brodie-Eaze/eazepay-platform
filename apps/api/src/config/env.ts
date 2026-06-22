@@ -322,6 +322,14 @@ const EnvSchema = z
     // stays `state_only` on the sample reference. See ADR-0039/0043.
     CENSUS_SURNAME_PATH: z.string().min(1).optional(),
     CENSUS_GEO_PATH: z.string().min(1).optional(),
+    // ZIP→ZCTA crosswalk (ADR-0043). Public-domain Census/HUD table, NOT committed
+    // — provisioned to this path by scripts/provision-census-bisg.sh. When set (and
+    // Census BISG is configured) apps/api loads a ZipZctaCrosswalk + binds it to the
+    // sealed-path resolver so the BISG geo key is the consumer's ZCTA (matching the
+    // ZCTA-keyed geo reference) instead of a raw USPS ZIP that would silently miss.
+    // Unset → the resolver passes the raw ZIP AND logs a loud `geo_match_rate` alert
+    // (crosswalkBound:false) — never a silent degradation. See ADR-0043.
+    ZIP_ZCTA_CROSSWALK_PATH: z.string().min(1).optional(),
   })
   // ────────────────────────────────────────────────────────────────────
   // Production safety rails (SEC-031, SEC-047). Composed at the schema

@@ -64,6 +64,7 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
   private readonly creditPullFallback: Counter;
   private readonly dlqWrites: Counter;
   private readonly captureCoverage: Gauge;
+  private readonly geoMatchRate: Gauge;
 
   constructor() {
     // getMeter is a no-op-safe call even when no MeterProvider is registered —
@@ -90,6 +91,10 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
     this.captureCoverage = this.meter.createGauge('decision_capture_coverage', {
       description:
         'Fair-lending decision-capture coverage (captured/decisions) over the monitor window, by proxy mode.',
+    });
+    this.geoMatchRate = this.meter.createGauge('decision_bisg_geo_match_rate', {
+      description:
+        'Fair-lending BISG ZIP→ZCTA geo-match rate (matched/attempted) over the sealed-path resolution pass. A low rate means the geographic prior silently dropped out and bisg_full degraded toward surname-only.',
     });
   }
 
@@ -120,5 +125,12 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
     // A synchronous gauge: each daily monitor pass records the latest coverage
     // ratio in [0,1], labelled only by the bounded proxy-mode enum (no PII).
     this.captureCoverage.record(ratio, { proxy_mode: labels.proxyMode });
+  }
+
+  recordGeoMatchRate(ratio: number): void {
+    // A synchronous gauge: each sealed-path resolution pass records the latest
+    // ZIP→ZCTA match rate in [0,1]. No label (the resolver always runs bisg_full)
+    // and no PII — the ratio is an aggregate over the pass.
+    this.geoMatchRate.record(ratio);
   }
 }

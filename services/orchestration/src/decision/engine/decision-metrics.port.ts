@@ -64,6 +64,17 @@ export interface DecisionMetricsPort {
    * port @Optional() and no-ops when unbound.
    */
   recordCaptureCoverage?(ratio: number, labels: { proxyMode: ProxyMode }): void;
+  /**
+   * BISG ZIP→ZCTA geo-match rate over the sealed-path resolution (ADR-0043):
+   * `matched / attempted` in [0,1]. Emitted by the sealed-path resolver when it
+   * runs `bisg_full`. A low match rate means most consumer ZIPs failed to map to
+   * a Census ZCTA, so the geographic prior silently dropped out and BISG quietly
+   * degraded toward surname-only — the exact silent degradation ADR-0039/0043
+   * forbid. Made VISIBLE here as a gauge (and an alert from the resolver) instead.
+   * No label (the resolver always runs `bisg_full`). OPTIONAL so every pre-ADR-0043
+   * adapter + the NOOP stay valid; the resolver injects the port @Optional().
+   */
+  recordGeoMatchRate?(ratio: number): void;
 }
 
 /** Which proxy mode the fair-lending monitor ran in — a bounded coverage-gauge label. */
@@ -93,6 +104,9 @@ export const NOOP_DECISION_METRICS: DecisionMetricsPort = {
     /* no-op */
   },
   recordCaptureCoverage() {
+    /* no-op */
+  },
+  recordGeoMatchRate() {
     /* no-op */
   },
 };

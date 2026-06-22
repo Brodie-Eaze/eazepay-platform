@@ -19,3 +19,7 @@ export * from './decision/fair-lending-monitor.job.js';
 // Census BISG reference loader (ADR-0043) — the IO boundary. Exported so apps/api
 // can load the public-domain Census tables behind a production ProxyReferenceDataPort.
 export * from './decision/census-reference-loader.js';
+// ZIP→ZCTA crosswalk loader (ADR-0043) — the IO boundary for the sealed-path
+// resolver's geo key. Exported so apps/api can load the public-domain crosswalk
+// so the BISG geo key (ZCTA) matches the demographic reference, not a raw ZIP.
+export * from './decision/zip-zcta-crosswalk-loader.js';

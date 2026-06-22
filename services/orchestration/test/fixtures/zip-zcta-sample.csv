@@ -1,0 +1,9 @@
+# REPRESENTATIVE TEST FIXTURE — NOT the production ZIP↔ZCTA crosswalk (ADR-0043).
+# A handful of ZIP→ZCTA mappings in the loader's column shape (zip, zcta). The
+# ZCTAs here intentionally match geo keys in census-bisg-sample.geo.csv so a test
+# can resolve ZIP -> ZCTA -> geoPrior end-to-end. Used ONLY to exercise the loader
+# + adapter in CI. The real ~40k-row crosswalk is provisioned out-of-band and NOT
+# committed (it is a public-domain geographic key map, carries NO PII).
+zip,zcta
+78201,48201_tract_a
+90011,06037_tract_b
