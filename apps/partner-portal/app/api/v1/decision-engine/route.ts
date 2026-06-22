@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { evaluateDecision } from '@/lib/decision-engine';
+import {
+  isAuditedDecisionRouteEnabled,
+  resolveAuditedDecisionEngine,
+  runAuditedDecision,
+} from '@/lib/audited-decision-engine';
 import type { Brand } from '@/lib/api-v1/shared';
 import { assertResourceOwnership, requirePartnerSession } from '@/lib/server-guards';
 import { verifyFCRAConsent } from '@/lib/consumer-consent-server';
@@ -17,21 +22,25 @@ import { safeLog } from '@/lib/safe-log';
  * set — that record is what powers the offer page, audit replay, and
  * Reg B adverse-action reason codes.
  *
- * ELEVATION-AUDIT P1-1 / ADR-0038 — engine status.
- * ------------------------------------------------
+ * ELEVATION-AUDIT P1-1 / ADR-0038 / ADR-0048 — engine status.
+ * ----------------------------------------------------------
  * Unlike the embed route, this endpoint already passes REAL inputs (the
  * body-supplied `prequal` carries the actual tier/state/income — there are
- * NO hardcoded `tier:'B'`/`state:'US'`/`income:0` placeholders here). What it
- * still runs is the LEGACY, persisting `evaluateDecision` scorer. Its audited
- * equivalent is the persisting `POST /v1/decide` controller in
- * `services/orchestration` (one engine, one §615(a) basis writer). Cutting
- * this route over means routing its PERSISTENCE through services over an
- * authenticated HTTP boundary (a control change requiring human approval per
- * the shadow-engine rationale) — NOT a like-for-like swap to the pure embed
- * adapter, which would drop the durable `decisions`/basis record this route's
- * audit contract depends on. The embed cutover (ADR-0038) closes the
- * un-audited-engine gap on the surface that actually ran on fabricated inputs;
- * this route's full convergence is the next, human-approved step.
+ * NO hardcoded `tier:'B'`/`state:'US'`/`income:0` placeholders here) AND it
+ * has a durable application + persistence contract. So unlike the embed
+ * (which moved to a pure no-persist mirror, ADR-0038), the correct cutover
+ * target here is the persisting `POST /v1/decide` controller in
+ * `services/orchestration` — one engine, one AUDITED §615(a) basis writer.
+ *
+ * ADR-0048 introduces that convergence behind `DECISION_ROUTE_USE_AUDITED_ENGINE`
+ * (default ON in non-prod, OFF in prod). When the flag is ON and the audited
+ * engine binding is configured, this route routes its PERSISTENCE through the
+ * audited writer (`auditedEngine.decide`). Otherwise it keeps the LEGACY,
+ * persisting `evaluateDecision` scorer as the rollback path (NOT deleted —
+ * Brodie approves the prod cutover separately). The production default binding
+ * is `notConfiguredAuditedEngine` (the JWT-guarded S2S `/v1/decide` HTTP
+ * integration is a control change held for human approval), so even a premature
+ * prod flag-ON fails SAFE to the legacy path with a loud log line.
  *
  * Engine selection:
  *   • Default: env-driven (Trutopia cloud if configured, else internal)
@@ -173,13 +182,33 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const prequal = {
+    ...parsed.data.prequal,
+    brand: parsed.data.prequal.brand as Brand,
+  };
+
+  // ADR-0048 — converge persistence onto the AUDITED engine behind a flag.
+  // When DECISION_ROUTE_USE_AUDITED_ENGINE is ON (default in non-prod) AND the
+  // audited-engine binding is configured, the decision + §615(a) basis are
+  // written by the audited writer. Otherwise we fall through to the LEGACY
+  // `evaluateDecision` path (rollback). The production default binding is
+  // not-configured, so a premature prod flag-ON fails SAFE to legacy with a
+  // loud log line (`decision_engine.audited.not_configured`). This selection
+  // runs ONLY after auth + ownership + the FCRA consent gate above.
+  if (isAuditedDecisionRouteEnabled()) {
+    const audited = await runAuditedDecision({
+      applicationId: parsed.data.applicationId,
+      prequal,
+      engine: resolveAuditedDecisionEngine(),
+    });
+    if (audited) return NextResponse.json(audited);
+    // audited === null ⇒ binding not configured; fall through to legacy.
+  }
+
   const result = await evaluateDecision({
     applicationId: parsed.data.applicationId,
     engine: parsed.data.engine,
-    prequal: {
-      ...parsed.data.prequal,
-      brand: parsed.data.prequal.brand as Brand,
-    },
+    prequal,
   });
 
   return NextResponse.json(result);
