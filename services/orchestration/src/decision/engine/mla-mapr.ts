@@ -81,7 +81,44 @@ export function computeAllInMaprBps(quote: MaprQuoteInput): number {
  * coarse pre-estimate that short-circuits the waterfall on the tier's estimated
  * APR (ignoring fees); it can only over-include relative to this real,
  * fee-aware test, which is the backstop.
+ *
+ * !!! HONESTY WARNING — THIS GATE IS CURRENTLY INERT FOR COVERED CHARGES !!!
+ * `computeAllInMaprBps` folds `quote.feesCents`, but NO lender adapter populates
+ * `feesCents` with the full set of 32 CFR 232.4(c) covered charges. Adapters set
+ * `feesCents` to the consumer ORIGINATION FEE only (`dollarsToCents(o.originationFee)
+ * ?? 0n`), and covered-care.adapter.ts hardcodes `feesCents: 0n` with a comment that
+ * credit-insurance premiums are deliberately NOT folded in. The covered-charge
+ * categories that actually drive MAPR over the interest APR — credit-insurance /
+ * debt-cancellation premiums, ancillary-product fees, participation/application
+ * fees — are absent from `feesCents`. With `feesCents == 0` the MAPR EQUALS the
+ * interest `aprBps`, so this gate is behaviorally identical to the OLD
+ * interest-APR-only filter for those offers. Do NOT represent all-in MAPR
+ * enforcement as live. See ADR-0046 open-items (LAWYER-REQUIRED) and
+ * `maprChargesUnproven` below, which surfaces the gap rather than silently passing.
  */
 export function offerExceedsMlaMaprCap(quote: MaprQuoteInput, config: EngineConfig): boolean {
   return computeAllInMaprBps(quote) > config.mlaMaprCapBps;
+}
+
+/**
+ * TRUE when an MLA-covered offer's all-in MAPR CANNOT BE PROVEN at or below the cap
+ * because its 32 CFR 232.4(c) covered charges are absent from the quote.
+ *
+ * Today every adapter leaves `feesCents` at the origination fee or `0n` and never
+ * folds in the covered-charge categories (credit-insurance / debt-cancellation
+ * premiums, ancillary fees, participation/application fees). When `feesCents <= 0`
+ * the MAPR fold contributes nothing, so `offerExceedsMlaMaprCap` reduces to the
+ * old interest-APR-only test — the all-in gate is INERT for that offer. Approving
+ * or ranking such an offer for a covered borrower would imply an enforcement the
+ * pipeline does not actually perform ("green tests, red reality").
+ *
+ * This predicate exists to make that gap LOUD: a contract test asserts it is true
+ * for any covered offer with unset/zero `feesCents`, and the orchestrator can use
+ * it to refuse to silently present an MLA offer whose all-in cost is unprovable.
+ * It is deliberately NOT a methodology — it does not attempt the finance-charge
+ * computation or the bona-fide-fee exclusion (32 CFR 232.4(c)/(d)), which are
+ * LAWYER-REQUIRED. It only detects the inert condition.
+ */
+export function maprChargesUnproven(quote: Pick<MaprQuoteInput, 'feesCents'>): boolean {
+  return quote.feesCents <= 0n;
 }

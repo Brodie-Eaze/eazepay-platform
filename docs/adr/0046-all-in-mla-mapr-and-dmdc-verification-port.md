@@ -1,10 +1,34 @@
 # ADR-0046: True all-in MLA MAPR (32 CFR 232.4) at the offer gate + a DMDC active-duty verification port
 
-- **Status:** Accepted
+- **Status:** Accepted — **with a material caveat (see "Honesty caveat" and "Open items")**
 - **Date:** 2026-06-22
+- **Amended:** 2026-06-22 (credit/underwriting seat) — corrected the record: the
+  all-in MAPR gate is **INERT** until lender adapters emit 32 CFR 232.4(c) covered
+  charges into `feesCents`. The original text implied live all-in enforcement; it is
+  not live. Added an honesty guard + contract test that surfaces the gap.
 - **Deciders:** Brodie + Builder Council (credit/underwriting seat)
 - **Implements:** Lane B8 — replace the single-APR MLA filter with an all-in MAPR fold; add a DMDC coverage-verification seam
 - **Follows:** ADR-0030 (mlaCovered arrives with the credit pull), ADR-0028 (fixed-point integer-cents determinism), ADR-0012 (string-of-integer cents in hashable config)
+
+## Honesty caveat (READ FIRST)
+
+**The all-in MAPR gate is computationally correct but BEHAVIORALLY INERT today.**
+`computeAllInMaprBps` folds `quote.feesCents`, but **no lender adapter populates
+`feesCents` with the 32 CFR 232.4(c) covered charges.** Every adapter sets
+`feesCents = dollarsToCents(o.originationFee) ?? 0n` — the consumer **origination
+fee only** — and `covered-care.adapter.ts` hardcodes `feesCents: 0n` with a comment
+that credit-insurance premiums are deliberately not folded in. The covered-charge
+categories that actually push the MAPR above the interest APR (credit-insurance /
+debt-cancellation premiums, ancillary-product fees, participation/application fees)
+are **absent**. With `feesCents == 0` the MAPR **equals** `aprBps`, so for those
+offers this gate is **behaviorally identical to the old interest-APR-only filter**.
+
+Therefore: **MAPR enforcement is NOT represented as live.** The arithmetic is real
+and tested; the _input_ it needs is not produced. This was "green tests, red
+reality" — the tests proved the formula, not the enforcement. The amendment below
+adds `maprChargesUnproven` + a contract test so the gap is loud, and the
+orchestrator now **excludes** any MLA-covered offer whose `feesCents <= 0` (it
+cannot be proven ≤ 36% all-in) rather than silently presenting it.
 
 ## Context
 
@@ -69,6 +93,17 @@ The MLA offer gate in `persistResults` now filters
 (`mlaMaprCapBps: 3600`), not a magic literal, so the cap is owned by the
 versioned, hashable config.
 
+**Amendment (honesty guard).** Because `feesCents` does not yet carry covered
+charges (see "Honesty caveat"), `computeAllInMaprBps(quote) <= cap` evaluating to
+`true` for a `feesCents == 0` offer is **not a proof** that the all-in MAPR is at or
+below 36% — it only proves the _interest_ APR is. The gate now additionally calls
+`maprChargesUnproven(quote)` (`feesCents <= 0n`) and **excludes** any MLA-covered
+offer whose covered charges are absent. An unprovable covered offer is treated
+exactly like a cap breach (dropped, routed to `no_offer_mla`), so the pipeline never
+presents a covered borrower an offer whose all-in cost it cannot enforce. This is
+strictly conservative (it can only exclude more) and forces the gap to surface
+instead of passing green.
+
 The disposition is unchanged: an offer set fully excluded by the MAPR cap is
 `no_offer_mla` (a **lender-side legal fact**, not an adverse action — the lender
 legally cannot lend to a covered borrower at that all-in rate), routed through
@@ -124,9 +159,12 @@ determination belong. The fork in ADR-0031 is untouched.
 
 ## Consequences
 
-- The 36% test now runs against the **statutorily correct number** (all-in
-  MAPR), not the interest APR. A covered borrower can no longer be shown an
-  offer whose fees push the true cost of credit over 36%.
+- The 36% test runs against the all-in MAPR **formula**, but — until adapters
+  emit covered charges (Open item 1) — that formula receives no covered charges,
+  so it is **inert** and equal to the interest-APR test for `feesCents == 0`
+  offers. Do **not** describe all-in enforcement as live. The honesty guard
+  (`maprChargesUnproven`) excludes covered offers whose charges are absent, so a
+  covered borrower is not silently shown an offer the pipeline cannot enforce.
 - The gate is **strictly conservative**: zero-fee offers are unaffected;
   degenerate quotes fail closed; the cap comes from versioned config.
 - DMDC coverage is now a **bindable seam** with an authoritative override, not a
@@ -138,14 +176,45 @@ determination belong. The fork in ADR-0031 is untouched.
 ## Alternatives considered
 
 - **Break `feesCents` into itemized covered components (premium, app fee,
-  participation fee) on the quote.** Correct long-term, but the adapters do not
-  surface itemization today and the lender's `feesCents` already represents the
-  covered charge total. Folding the total is conservative (it cannot _under_-count
-  a covered fee) and ships now; itemization is a future ADR if a lender returns a
-  non-covered fee inside `feesCents`.
+  participation fee) on the quote.** Correct long-term, and **required** — see Open
+  items. The original ADR claimed "the lender's `feesCents` already represents the
+  covered charge total"; **that claim was wrong.** Adapters emit the origination fee
+  only (or `0n`), so `feesCents` is NOT the covered-charge total and folding it does
+  not implement the MLA methodology. Itemization (or at minimum a populated covered-
+  charge total per offer) is a blocking prerequisite, not a "future ADR if".
 - **Trust the bureau `mlaCovered` flag alone.** Rejected: the bureau flag is not
   the DoD authoritative source. The DMDC database is. The port makes the
   authoritative source the override while keeping the bureau flag as the
   fallback.
 - **Call DMDC from `/v1/decide`.** Rejected: ADR-0031 forbids live external
   calls on the catalog-only prequal fork. DMDC belongs on the funded path.
+
+## Open items — BLOCKING before all-in MAPR can be represented as live
+
+1. **[ADAPTERS] Populate covered charges into the quote.** Each lender adapter must
+   emit the 32 CFR 232.4(c) covered-charge total (credit-insurance / debt-
+   cancellation premiums + ancillary-product fees + participation/application fees +
+   other finance charges) — ideally itemized, at minimum a single covered-charge
+   total distinct from the existing `feesCents` (origination fee). Until then the
+   all-in gate is inert and `maprChargesUnproven` excludes covered offers.
+
+2. **[LAWYER-REQUIRED] Finance-charge methodology + bona-fide-fee exclusion.** The
+   exact set of charges that are "covered" under **32 CFR 232.4(c)** and which
+   credit-card fees qualify for the **§232.4(d) bona-fide-fee exclusion** (and the
+   "reasonable and customary" comparison) is a legal determination. This ADR does
+   **not** implement that methodology and must **not** be read as doing so. The fold
+   `maprBps = aprBps + annualized(feesCents)` is a placeholder shape, not a vetted
+   MLA finance-charge computation. **Counsel sign-off is required** before any
+   methodology is implemented or before MAPR enforcement is described as live.
+
+3. **[VERIFICATION] DMDC live binding.** The DMDC port is a stub
+   (`not_configured`); authoritative covered-borrower identification requires bound
+   DMDC credentials. Until then coverage relies on the bureau `mlaCovered` flag,
+   which defaults `false`.
+
+4. **[DEFAULT-OFF] MLA-covered gating stays OFF by default.** `mlaCovered` defaults
+   to `false` (persistResults option default, `/v1/decide` hardcode per ADR-0031,
+   and `softPull?.mlaCovered ?? false`). The MLA filter runs only when
+   `mlaCovered === true`. This is asserted by `mla-mapr.spec.ts`
+   ("MLA coverage default" + "maprChargesUnproven" suites). Do not change the
+   default without counsel sign-off on items 1–2.

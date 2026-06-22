@@ -39,6 +39,7 @@ import {
   type DecisionMetricsPort,
   type DegradedPath,
   offerExceedsMlaMaprCap,
+  maprChargesUnproven,
   DMDC_MLA_PORT,
   type DmdcMlaPort,
 } from './decision/engine/index.js';
@@ -996,8 +997,19 @@ export class OrchestrationService {
       // all-in cost over 36% is now correctly excluded. The cap comes from the
       // pinned EngineConfig (3600 bps), not a magic literal. Fixed-point BigInt;
       // degenerate quotes fail closed (POSITIVE_INFINITY > cap).
+      // HONESTY GUARD (ADR-0046 open-item, LAWYER-REQUIRED): the all-in MAPR fold
+      // is INERT until adapters emit the 32 CFR 232.4(c) covered charges into
+      // `feesCents`. Today they emit the origination fee or 0n, so for any offer
+      // with feesCents<=0 `offerExceedsMlaMaprCap` reduces to the old interest-APR
+      // filter — we CANNOT prove the all-in MAPR is at/under 36%. Rather than
+      // silently present such an offer to a covered borrower (implying enforcement
+      // we do not perform), exclude it: an unprovable offer is treated exactly like
+      // a cap-exceeding offer. This can only ever be stricter, never looser, and it
+      // forces the gap to surface (no_offer_mla) instead of passing green.
       approvals = approvals.filter(
-        (a) => !offerExceedsMlaMaprCap(a.result.quote, ENGINE_CONFIG_V1),
+        (a) =>
+          !maprChargesUnproven(a.result.quote) &&
+          !offerExceedsMlaMaprCap(a.result.quote, ENGINE_CONFIG_V1),
       );
       if (approvals.length === 0) {
         // All offers exceed the MLA MAPR cap. This is NOT an adverse action —

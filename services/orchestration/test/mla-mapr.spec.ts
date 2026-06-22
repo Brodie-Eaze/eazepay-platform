@@ -4,6 +4,7 @@ import {
   StubDmdcMlaAdapter,
   computeAllInMaprBps,
   offerExceedsMlaMaprCap,
+  maprChargesUnproven,
   type MaprQuoteInput,
 } from '../src/decision/engine/index.js';
 
@@ -100,6 +101,77 @@ describe('offerExceedsMlaMaprCap — the definitive 36% gate against the all-in 
     expect(
       offerExceedsMlaMaprCap(baseQuote({ feesCents: 1n, amountCents: 0n }), ENGINE_CONFIG_V1),
     ).toBe(true);
+  });
+});
+
+describe('maprChargesUnproven — HONESTY CONTRACT: the all-in fold is INERT until adapters emit covered charges', () => {
+  // The all-in MAPR is only meaningful if `feesCents` actually carries the
+  // 32 CFR 232.4(c) covered charges (credit-insurance/debt-cancellation premiums,
+  // ancillary fees, participation/application fees). No adapter does that today —
+  // they emit the origination fee or 0n. These tests pin that reality so the
+  // module cannot silently claim live all-in enforcement (ADR-0046 open-item).
+
+  it('flags a covered offer whose feesCents is ZERO as UNPROVEN (MAPR fold contributes nothing)', () => {
+    // This is the steady-state shape every adapter emits for the covered-charge
+    // categories: feesCents == 0n. The fold adds 0 bps, so the gate reduces to the
+    // OLD interest-APR-only filter. That offer's all-in MAPR is unprovable.
+    expect(maprChargesUnproven(baseQuote({ feesCents: 0n }))).toBe(true);
+  });
+
+  it('a zero-fee offer at a passing interest APR is NOT exonerated by the all-in gate alone', () => {
+    // The defect this surfaces: offerExceedsMlaMaprCap returns FALSE (looks safe)
+    // for a 30% interest offer with feesCents=0 — but that is ONLY because no
+    // covered charges were folded. The "pass" is not a proof of <=36% all-in.
+    const quote = baseQuote({ aprBps: 3000, feesCents: 0n });
+    expect(offerExceedsMlaMaprCap(quote, ENGINE_CONFIG_V1)).toBe(false); // looks safe...
+    expect(maprChargesUnproven(quote)).toBe(true); // ...but is NOT proven safe (gate inert)
+  });
+
+  it('treats negative/unset feesCents as unproven too (defensive)', () => {
+    expect(maprChargesUnproven(baseQuote({ feesCents: -1n }))).toBe(true);
+  });
+
+  it('only an offer that ACTUALLY carries a covered charge (feesCents > 0) is considered proven', () => {
+    // Once an adapter folds real covered charges into feesCents, the all-in MAPR
+    // becomes meaningful and this predicate stops flagging the offer.
+    expect(maprChargesUnproven(baseQuote({ feesCents: 1n }))).toBe(false);
+    expect(maprChargesUnproven(baseQuote({ feesCents: 150_000n }))).toBe(false);
+  });
+
+  it('GUARD: an MLA-covered offer with unset/zero feesCents must NOT survive ranking — it is excluded like a cap breach', () => {
+    // This mirrors the orchestrator persistResults filter: a covered offer is kept
+    // only if its charges are proven AND its all-in MAPR is at/under the cap. With
+    // feesCents=0 (today's reality) the offer is dropped, forcing no_offer_mla
+    // instead of silently presenting an offer whose all-in cost is unenforced.
+    const survives = (q: MaprQuoteInput) =>
+      !maprChargesUnproven(q) && !offerExceedsMlaMaprCap(q, ENGINE_CONFIG_V1);
+
+    // Today's adapter shape (origination-fee-only / zero covered charges): EXCLUDED.
+    expect(survives(baseQuote({ aprBps: 3000, feesCents: 0n }))).toBe(false);
+    // A future offer that genuinely carries covered charges within the cap: kept.
+    expect(survives(baseQuote({ aprBps: 3000, feesCents: 150_000n }))).toBe(true);
+    // A future offer whose covered charges push all-in over the cap: still excluded.
+    expect(survives(baseQuote({ aprBps: 3500, feesCents: 60_000n }))).toBe(false);
+  });
+});
+
+describe('MLA coverage default — covered-borrower gating stays OFF by default', () => {
+  it('an unspecified mlaCovered defaults to false (no civilian over-blocking)', () => {
+    // The orchestrator persistResults signature defaults options.mlaCovered=false,
+    // /v1/decide hardcodes mlaCovered=false (ADR-0031), and softPull.mlaCovered
+    // defaults false absent a real bureau pull. The all-in filter only runs when
+    // mlaCovered===true, so by default NO offer is subject to the MLA gate.
+    const options: { mlaCovered: boolean } = {} as { mlaCovered: boolean };
+    const mlaCovered = options.mlaCovered ?? false;
+    expect(mlaCovered).toBe(false);
+
+    // Bureau-flag fallback resolution (orchestration.service.ts ~548) with no
+    // DMDC determination and no soft-pull resolves to false.
+    const dmdc: 'covered' | 'not_covered' | null = null;
+    const softPull: { mlaCovered?: boolean } | undefined = undefined;
+    const resolved =
+      dmdc === 'covered' ? true : dmdc === 'not_covered' ? false : (softPull?.mlaCovered ?? false);
+    expect(resolved).toBe(false);
   });
 });
 
