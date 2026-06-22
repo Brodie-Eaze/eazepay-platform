@@ -1,0 +1,11 @@
+# REPRESENTATIVE TEST FIXTURE — NOT production Census data (ADR-0043).
+# A handful of rows in the documented Census Names_2010Census column shape, used
+# ONLY to exercise the loader + CensusProxyReferenceData adapter in CI. The real
+# ~150k-row public-domain list is provisioned out-of-band (scripts/provision-census-bisg.sh)
+# and is NOT committed (clean-repo rail). pctapi folds into asian; (S) = suppressed -> 0.
+name,pctwhite,pctblack,pcthispanic,pctapi,pctaian,pct2prace
+SMITH,70.90,23.11,2.18,0.50,0.89,2.42
+WASHINGTON,5.16,89.87,2.00,0.30,0.60,2.07
+GARCIA,5.38,0.45,92.03,1.40,0.30,0.44
+NGUYEN,1.43,0.39,1.34,95.62,(S),1.22
+BEGAY,1.20,0.10,3.00,0.20,93.40,2.10

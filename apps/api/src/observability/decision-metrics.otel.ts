@@ -6,6 +6,7 @@ import type {
   DecisionMetricsPort,
   DegradedPath,
   DlqWriteOutcome,
+  ProxyMode,
 } from '@eazepay/service-orchestration';
 
 // The OTel metrics types are recovered from the `api` namespace `sdk-node`
@@ -17,6 +18,7 @@ type OtelMetrics = typeof otelApi.metrics;
 type Meter = ReturnType<OtelMetrics['getMeter']>;
 type Counter = ReturnType<Meter['createCounter']>;
 type Histogram = ReturnType<Meter['createHistogram']>;
+type Gauge = ReturnType<Meter['createGauge']>;
 
 /**
  * OpenTelemetry-Meter binding for the decision golden-signal metrics seam
@@ -61,6 +63,7 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
   private readonly latency: Histogram;
   private readonly creditPullFallback: Counter;
   private readonly dlqWrites: Counter;
+  private readonly captureCoverage: Gauge;
 
   constructor() {
     // getMeter is a no-op-safe call even when no MeterProvider is registered —
@@ -83,6 +86,10 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
     });
     this.dlqWrites = this.meter.createCounter('dlq_writes_total', {
       description: 'Decision DLQ writes + recovery outcomes.',
+    });
+    this.captureCoverage = this.meter.createGauge('decision_capture_coverage', {
+      description:
+        'Fair-lending decision-capture coverage (captured/decisions) over the monitor window, by proxy mode.',
     });
   }
 
@@ -107,5 +114,11 @@ export class OtelDecisionMetrics implements DecisionMetricsPort {
 
   recordDlqWrite(labels: { outcome: DlqWriteOutcome }): void {
     this.dlqWrites.add(1, { outcome: labels.outcome });
+  }
+
+  recordCaptureCoverage(ratio: number, labels: { proxyMode: ProxyMode }): void {
+    // A synchronous gauge: each daily monitor pass records the latest coverage
+    // ratio in [0,1], labelled only by the bounded proxy-mode enum (no PII).
+    this.captureCoverage.record(ratio, { proxy_mode: labels.proxyMode });
   }
 }

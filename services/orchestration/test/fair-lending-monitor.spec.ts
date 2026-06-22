@@ -8,6 +8,7 @@ import {
 import {
   SampleProxyReferenceData,
   imputeRace,
+  type DecisionMetricsPort,
   type DecisionRepositoryPort,
   type DisparateImpactResult,
   type FairLendingDecisionRow,
@@ -222,6 +223,125 @@ describe('FairLendingMonitorJob.run', () => {
     const errSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     await expect(job.run()).resolves.toMatchObject({ skipped: true });
     errSpy.mockRestore();
+  });
+});
+
+describe('FairLendingMonitorJob — capture-coverage metric + alert (ADR-0043)', () => {
+  /** A repo double exposing the window read + the coverage-count read. */
+  class CoverageRepo implements Pick<DecisionRepositoryPort, 'listDecisionsForFairLending'> {
+    constructor(
+      private readonly rows: FairLendingDecisionRow[],
+      private readonly counts: { decisions: number; captured: number } | 'throw' | null,
+    ) {}
+    listDecisionsForFairLending(): Promise<FairLendingDecisionRow[]> {
+      return Promise.resolve(this.rows);
+    }
+    countCaptureCoverageForFairLending(): Promise<{ decisions: number; captured: number }> {
+      if (this.counts === 'throw') return Promise.reject(new Error('count read down'));
+      if (this.counts === null) return Promise.resolve({ decisions: 0, captured: 0 });
+      return Promise.resolve(this.counts);
+    }
+  }
+
+  function recordingMetrics(): {
+    port: DecisionMetricsPort;
+    coverage: Array<{ ratio: number; proxyMode: string }>;
+  } {
+    const coverage: Array<{ ratio: number; proxyMode: string }> = [];
+    const port: DecisionMetricsPort = {
+      recordDecision() {},
+      recordLatency() {},
+      recordFailure() {},
+      recordCreditPullFallback() {},
+      recordDlqWrite() {},
+      recordCaptureCoverage: (ratio, l) => coverage.push({ ratio, proxyMode: l.proxyMode }),
+    };
+    return { port, coverage };
+  }
+
+  const evenRows = Array.from({ length: 40 }, () => row(WHITE_STATE, true));
+
+  function makeCoverageJob(
+    repo: Partial<DecisionRepositoryPort>,
+    metrics: DecisionMetricsPort | null,
+    captureCoverageThreshold = 0.99,
+  ): FairLendingMonitorJob {
+    return new FairLendingMonitorJob(
+      repo as DecisionRepositoryPort,
+      ref,
+      null,
+      { minGroupSize: 1, captureCoverageThreshold },
+      metrics,
+    );
+  }
+
+  it('emits the coverage gauge with the proxy mode + computes captured/decisions', async () => {
+    const { port, coverage } = recordingMetrics();
+    const repo = new CoverageRepo(evenRows, { decisions: 100, captured: 100 });
+    const job = makeCoverageJob(repo, port);
+    const result = await job.run();
+
+    expect(result.captureCoverage).toBe(1);
+    expect(result.coverageAlerted).toBe(false);
+    expect(coverage).toEqual([{ ratio: 1, proxyMode: 'state_only' }]);
+  });
+
+  it('ALERTS when coverage drops below threshold (dropped capture could hide impact)', async () => {
+    const repo = new CoverageRepo(evenRows, { decisions: 100, captured: 90 }); // 0.90 < 0.99
+    const job = makeCoverageJob(repo, null);
+    const errSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    const result = await job.run();
+
+    expect(result.captureCoverage).toBeCloseTo(0.9);
+    expect(result.coverageAlerted).toBe(true);
+    const alertCall = errSpy.mock.calls.find(
+      (c) => (c[0] as { signal?: string } | undefined)?.signal === 'capture_coverage',
+    );
+    expect(alertCall).toBeDefined();
+    const ctx = alertCall?.[0] as Record<string, unknown>;
+    expect(ctx.alert).toBe(true);
+    expect(ctx.coverage).toBeCloseTo(0.9);
+    expect(ctx.decisions).toBe(100);
+    expect(ctx.captured).toBe(90);
+    // PII-FREE: counts only, no id / consumer datum keys.
+    const keys = Object.keys(ctx);
+    expect(keys).not.toContain('decisionId');
+    expect(keys.some((k) => /ssn|name|fico|dti|income|surname|zip/i.test(k))).toBe(false);
+    errSpy.mockRestore();
+  });
+
+  it('does NOT alert when coverage is exactly at threshold', async () => {
+    const repo = new CoverageRepo(evenRows, { decisions: 100, captured: 99 }); // 0.99 == threshold
+    const job = makeCoverageJob(repo, null, 0.99);
+    const result = await job.run();
+    expect(result.coverageAlerted).toBe(false);
+  });
+
+  it('skips coverage silently when there are zero decisions in the window', async () => {
+    const repo = new CoverageRepo(evenRows, null); // decisions: 0
+    const job = makeCoverageJob(repo, null);
+    const result = await job.run();
+    expect(result.captureCoverage).toBeNull();
+    expect(result.coverageAlerted).toBe(false);
+  });
+
+  it('never throws + no coverage when the count read fails', async () => {
+    const repo = new CoverageRepo(evenRows, 'throw');
+    const job = makeCoverageJob(repo, null);
+    const errSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const result = await job.run();
+    expect(result.captureCoverage).toBeNull();
+    expect(result.coverageAlerted).toBe(false);
+    errSpy.mockRestore();
+  });
+
+  it('skips coverage when the adapter predates the count read (no method)', async () => {
+    // FakeRepo has listDecisionsForFairLending but NOT the coverage count method.
+    const job = makeCoverageJob(new FakeRepo(evenRows), null);
+    const result = await job.run();
+    expect(result.captureCoverage).toBeNull();
+    expect(result.coverageAlerted).toBe(false);
   });
 });
 

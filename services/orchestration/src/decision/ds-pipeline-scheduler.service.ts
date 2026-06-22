@@ -241,6 +241,8 @@ export class DsPipelineScheduler {
             imputed: result.imputed,
             proxyMode: result.proxyMode,
             alerted: result.alerted,
+            captureCoverage: result.captureCoverage,
+            coverageAlerted: result.coverageAlerted,
           },
           'fair-lending monitor pass complete',
         );

@@ -205,6 +205,18 @@ export interface FairLendingDecisionRow {
   tier: string;
   /** Vertical brand the application came through. */
   brand: string;
+  /**
+   * REFERENCE to the encrypted HighsaleSnapshot (a UUID FK, NOT PII — the
+   * DecisionEvent docstring deems it identifier-free). This is the join key the
+   * sealed-path `ProxyInputResolver` OWNS (ADR-0043): it resolves surname + a
+   * fine geocode from the encrypted snapshot/ConsumerProfile under the KMS
+   * envelope to enable `bisg_full`. The monitor NEVER dereferences it — it only
+   * hands the rows to the resolver, which returns surname+geoKey in memory. Null
+   * when no snapshot was referenced (then the resolver abstains for that row and
+   * the monitor falls back to state-only for it). Optional so adapters/doubles
+   * that predate the join key omit it and the monitor stays degraded.
+   */
+  highsaleSnapshotId?: string | null;
 }
 
 /** What a stored decision projects to — the replay payload, sans liveness flag. */
@@ -267,6 +279,22 @@ export interface DecisionRepositoryPort {
    * simply omit it and the job ships inert. Read-only: this method NEVER writes.
    */
   listDecisionsForFairLending?(opts: { since: Date }): Promise<FairLendingDecisionRow[]>;
+  /**
+   * Decision-capture coverage counts over the fair-lending window (ADR-0043).
+   * Returns `decisions` (rows in the authoritative `decision_records`) and
+   * `captured` (those that HAVE a `decision_events` row) at-or-after `since`.
+   *
+   * The monitor's window read (`listDecisionsForFairLending`) inner-joins to
+   * `decision_events`, so a dropped best-effort capture silently shrinks the AIR
+   * population. This count measures coverage against the AUTHORITATIVE record
+   * count so the monitor can alert when capture loss makes the AIR unreliable.
+   * PII-FREE: two counts only — never a row, an id, or a consumer datum.
+   * Optional so adapters that predate it (shadow doubles) omit it and the
+   * monitor skips coverage. Read-only: this method NEVER writes.
+   */
+  countCaptureCoverageForFairLending?(opts: {
+    since: Date;
+  }): Promise<{ decisions: number; captured: number }>;
 }
 
 /**

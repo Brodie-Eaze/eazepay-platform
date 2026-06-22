@@ -21,6 +21,7 @@ import { DecisionDlqRecoveryWorker } from './decision/dlq-recovery.worker.js';
 import {
   FairLendingMonitorJob,
   PROXY_REFERENCE_DATA_PORT,
+  PROXY_INPUT_RESOLVER,
   FAIR_LENDING_MONITOR_OPTIONS,
   type FairLendingMonitorOptions,
 } from './decision/fair-lending-monitor.job.js';
@@ -102,6 +103,25 @@ export interface OrchestrationModuleOptions {
    */
   fairLendingMonitor?: FairLendingMonitorOptions;
   /**
+   * DI token for a PRODUCTION BISG reference-data adapter (ADR-0043). When set,
+   * it OVERRIDES the bundled `SampleProxyReferenceData` so the monitor imputes
+   * against the real public-domain Census surname + tract/ZCTA tables. apps/api
+   * binds a `CensusProxyReferenceData` loaded from the configured Census files
+   * (`loadCensusProxyReferenceData`). Unset (the default) keeps the sample stub
+   * → the monitor stays `state_only`.
+   */
+  proxyReferenceDataToken?: symbol | string | (abstract new (...args: never[]) => unknown);
+  /**
+   * DI token for the PRODUCTION sealed-path `ProxyInputResolver` (ADR-0039/0043).
+   * When set, the monitor flips to `bisg_full`: the resolver decrypts surname +
+   * geocode from the encrypted `ConsumerProfile` (apps/api:
+   * `SealedProxyInputResolver`) under the KMS envelope, monitoring-only +
+   * discarded. Unset (the default) → no resolver bound, the monitor @Optional()-
+   * injects null and stays `state_only`. The catalog-only `eazepay-decide`
+   * service deliberately leaves this unset (it has no PII vault to bind).
+   */
+  proxyInputResolverToken?: symbol | string | (abstract new (...args: never[]) => unknown);
+  /**
    * DI token for the decision golden-signal metrics adapter (ADR-0037). The
    * outer app binds its OTel-Meter adapter (apps/api:`OtelDecisionMetrics`)
    * here:
@@ -176,16 +196,22 @@ export class OrchestrationModule {
       useValue: options.labelBackfill ?? null,
     };
 
-    // Fair-lending monitor (ADR-0039). Bind the BISG reference data + tuning.
-    // The SAMPLE reference is NOT production Census data — it only exercises the
-    // BISG machinery so the monitor runs in `state_only` degraded mode here.
-    // Production binds a Census-backed ProxyReferenceDataPort + a sealed-path
-    // PROXY_INPUT_RESOLVER to enable `bisg_full`. No PROXY_INPUT_RESOLVER is
-    // bound here, so the job @Optional()-injects null and stays degraded.
-    const proxyReferenceData: Provider = {
-      provide: PROXY_REFERENCE_DATA_PORT,
-      useClass: SampleProxyReferenceData,
-    };
+    // Fair-lending monitor (ADR-0039/0043). Bind the BISG reference data + tuning.
+    // DEFAULT: the SAMPLE reference (NOT production Census data) — it only
+    // exercises the BISG machinery so the monitor runs in `state_only` degraded
+    // mode. PRODUCTION: apps/api passes `proxyReferenceDataToken` (a Census-backed
+    // CensusProxyReferenceData) + `proxyInputResolverToken` (the sealed-path
+    // SealedProxyInputResolver) to enable `bisg_full`. When the resolver token is
+    // unset the job @Optional()-injects null and stays degraded.
+    const proxyReferenceData: Provider = options.proxyReferenceDataToken
+      ? {
+          provide: PROXY_REFERENCE_DATA_PORT,
+          useExisting: options.proxyReferenceDataToken as never,
+        }
+      : { provide: PROXY_REFERENCE_DATA_PORT, useClass: SampleProxyReferenceData };
+    const proxyInputResolver: Provider | null = options.proxyInputResolverToken
+      ? { provide: PROXY_INPUT_RESOLVER, useExisting: options.proxyInputResolverToken as never }
+      : null;
     const fairLendingMonitorOptions: Provider = {
       provide: FAIR_LENDING_MONITOR_OPTIONS,
       useValue: options.fairLendingMonitor ?? null,
@@ -248,6 +274,9 @@ export class OrchestrationModule {
 
     // Bind the metrics port alias only when the outer app supplied a token.
     if (metricsPort) providers.push(metricsPort);
+    // Bind the sealed-path proxy resolver only when the outer app supplied a
+    // token (ADR-0043) — this is what flips the monitor to `bisg_full`.
+    if (proxyInputResolver) providers.push(proxyInputResolver);
 
     // Provider-registration gate (mirrors PaymentModule): the scheduler class
     // is only instantiated when this process is the elected cron leader, so its

@@ -257,12 +257,14 @@ export class DecisionPrismaRepository {
         state: string | null;
         tier: string | null;
         brand: string | null;
+        highsale_snapshot_id: string | null;
       }>
     >(Prisma.sql`
       SELECT dr.disposition,
              de.feature_vector_json ->> 'state' AS state,
              de.feature_vector_json ->> 'tier'  AS tier,
-             de.feature_vector_json ->> 'brand' AS brand
+             de.feature_vector_json ->> 'brand' AS brand,
+             de.highsale_snapshot_id            AS highsale_snapshot_id
         FROM decision_records dr
         JOIN decision_events  de ON de.decision_id = dr.id
        WHERE dr.decided_at >= ${opts.since}
@@ -272,7 +274,39 @@ export class DecisionPrismaRepository {
       state: r.state ?? '',
       tier: r.tier ?? '',
       brand: r.brand ?? '',
+      // PII-FREE join key the sealed resolver owns (ADR-0043) — never deref'd here.
+      highsaleSnapshotId: r.highsale_snapshot_id,
     }));
+  }
+
+  /**
+   * Decision-capture coverage counts over the fair-lending window (ADR-0043).
+   * `decisions` = authoritative rows in `decision_records`; `captured` = those
+   * with a matching `decision_events` row — both decided at-or-after `since`.
+   * The fair-lending window read inner-joins to `decision_events`, so a dropped
+   * best-effort capture silently shrinks the AIR population; this measures the
+   * loss against the authoritative count so the monitor can alert on it.
+   *
+   * A single grouped scan: LEFT JOIN keeps every record, and we count the rows
+   * whose event side is present. No RLS GUC (system actor, population scope,
+   * matches `listDecisionsForFairLending`). PII-FREE: two integers. Read-only.
+   */
+  async countCaptureCoverageForFairLending(opts: {
+    since: Date;
+  }): Promise<{ decisions: number; captured: number }> {
+    const rows = await this.prisma.$queryRaw<Array<{ decisions: bigint; captured: bigint }>>(
+      Prisma.sql`
+        SELECT count(*)            AS decisions,
+               count(de.decision_id) AS captured
+          FROM decision_records dr
+          LEFT JOIN decision_events de ON de.decision_id = dr.id
+         WHERE dr.decided_at >= ${opts.since}
+      `,
+    );
+    return {
+      decisions: Number(rows[0]?.decisions ?? 0),
+      captured: Number(rows[0]?.captured ?? 0),
+    };
   }
 
   /**

@@ -158,9 +158,31 @@ export class InMemoryDecisionRepository implements DecisionRepositoryPort {
         state: event.featureVector.state,
         tier: event.featureVector.tier,
         brand: event.featureVector.brand,
+        // PII-FREE join key the sealed resolver owns (ADR-0043).
+        highsaleSnapshotId: event.highsaleSnapshotId,
       });
     }
     return Promise.resolve(out);
+  }
+
+  /**
+   * Decision-capture coverage counts over the fair-lending window (ADR-0043).
+   * `decisions` = all records decided at-or-after `since`; `captured` = those
+   * that also have a captured event. Unlike `listDecisionsForFairLending` (which
+   * inner-joins and drops uncaptured rows), this counts the AUTHORITATIVE record
+   * total so the monitor can detect capture loss. Read-only.
+   */
+  countCaptureCoverageForFairLending(opts: {
+    since: Date;
+  }): Promise<{ decisions: number; captured: number }> {
+    let decisions = 0;
+    let captured = 0;
+    for (const record of this.records.values()) {
+      if (record.decidedAt < opts.since) continue;
+      decisions += 1;
+      if (this.events.has(record.id)) captured += 1;
+    }
+    return Promise.resolve({ decisions, captured });
   }
 
   /** Best-effort DS/ML capture double — keyed by decisionId, append-only. */

@@ -41,8 +41,19 @@ import { ObjectStorageModule } from './object-storage.module.js';
 import { DevStorageController } from './dev-storage.controller.js';
 import { ConsumerDocumentDownloadController } from './document-download.controller.js';
 import { BrandedEmailPasswordResetAdapter } from './adapters/branded-email-password-reset.adapter.js';
+import {
+  PROXY_REFERENCE_DATA_TOKEN,
+  SealedProxyInputResolver,
+  censusReferenceProvider,
+  isCensusBisgConfigured,
+} from './fair-lending-bisg.providers.js';
 
 const env = loadEnv();
+
+// Production BISG (ADR-0043): flip the fair-lending monitor to `bisg_full` ONLY
+// when the public-domain Census reference files are provisioned. Otherwise the
+// monitor keeps the bundled sample reference + stays `state_only`.
+const censusBisgEnabled = isCensusBisgConfigured(env);
 
 @Module({
   imports: [
@@ -166,6 +177,17 @@ const env = loadEnv();
       // OTel decision-metrics adapter (golden signals). apps/api owns the
       // @opentelemetry/* SDK; bound to DECISION_METRICS_PORT via useExisting (ADR-0037).
       metricsToken: OtelDecisionMetrics,
+      // Production BISG (ADR-0043): when the Census reference files are
+      // provisioned, override the bundled sample reference with the real
+      // Census-backed adapter + bind the sealed-path resolver, flipping the
+      // fair-lending monitor to `bisg_full`. The tokens are only passed when
+      // configured, so an un-provisioned env keeps the sample + `state_only`.
+      ...(censusBisgEnabled
+        ? {
+            proxyReferenceDataToken: PROXY_REFERENCE_DATA_TOKEN,
+            proxyInputResolverToken: SealedProxyInputResolver,
+          }
+        : {}),
     }),
     ScheduleModule.forRoot(),
     // Global rate limiting — three tiers. Per-route decorators
@@ -318,6 +340,11 @@ const env = loadEnv();
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
     { provide: APP_FILTER, useClass: ProblemExceptionFilter },
+    // Production BISG (ADR-0043) — only when the Census reference is provisioned.
+    // The reference is loaded async at init; the sealed resolver decrypts surname
+    // + geocode from ConsumerProfile for `bisg_full`. Bound to the orchestration
+    // tokens via OrchestrationModule.forRoot's proxy*Token (useExisting) above.
+    ...(censusBisgEnabled ? [censusReferenceProvider(env), SealedProxyInputResolver] : []),
   ],
 })
 export class AppModule implements NestModule {

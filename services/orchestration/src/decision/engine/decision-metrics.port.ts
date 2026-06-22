@@ -54,7 +54,20 @@ export interface DecisionMetricsPort {
   recordCreditPullFallback(labels: { reason: CreditPullFallbackReason }): void;
   /** A DLQ write (at failure time) or a recovery-worker outcome. */
   recordDlqWrite(labels: { outcome: DlqWriteOutcome }): void;
+  /**
+   * Decision-capture coverage ratio over the fair-lending window (ADR-0043):
+   * `captured / decisions` in [0,1]. Emitted by the fair-lending monitor (the
+   * leader-gated daily pass), NOT the hot path. A drop below threshold means the
+   * AIR population is materially incomplete and the disparate-impact verdict can
+   * no longer be trusted. `proxyMode` is the only label (bounded enum). OPTIONAL
+   * so every pre-ADR-0043 adapter + the NOOP stay valid; the monitor injects the
+   * port @Optional() and no-ops when unbound.
+   */
+  recordCaptureCoverage?(ratio: number, labels: { proxyMode: ProxyMode }): void;
 }
+
+/** Which proxy mode the fair-lending monitor ran in — a bounded coverage-gauge label. */
+export type ProxyMode = 'bisg_full' | 'state_only';
 
 /** DI token — bind to the OTel adapter in the outer app (apps/api). */
 export const DECISION_METRICS_PORT = Symbol.for('eazepay.decision.metrics');
@@ -77,6 +90,9 @@ export const NOOP_DECISION_METRICS: DecisionMetricsPort = {
     /* no-op */
   },
   recordDlqWrite() {
+    /* no-op */
+  },
+  recordCaptureCoverage() {
     /* no-op */
   },
 };

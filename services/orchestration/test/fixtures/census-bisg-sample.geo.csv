@@ -1,0 +1,9 @@
+# REPRESENTATIVE TEST FIXTURE — NOT production Census data (ADR-0043).
+# A handful of geographies in the loader's geo column shape (geokey = tract GEOID,
+# ZCTA, or 2-letter state). Used ONLY to exercise the loader + adapter in CI. The
+# real tract/ZCTA demographics are provisioned out-of-band and NOT committed.
+geokey,white,black,hispanic,asian,aian,multiple
+48201_tract_a,20,10,65,3,1,1
+06037_tract_b,30,8,48,12,1,1
+TX,41,12,40,5,1,1
+CA,36,6,39,15,1,3

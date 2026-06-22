@@ -155,8 +155,15 @@ describe('InMemoryDecisionRepository.listDecisionsForFairLending', () => {
     expect(offers).toMatchObject({ favorable: true, state: 'TX', tier: 'A', brand: 'medpay' });
     expect(decline).toMatchObject({ favorable: false, state: 'CA', tier: 'D', brand: 'direct' });
 
-    // PII-free shape: only the four monitor keys, nothing else.
-    expect(Object.keys(rows[0]).sort()).toEqual(['brand', 'favorable', 'state', 'tier']);
+    // PII-free shape: the monitor keys + the sealed-resolver join reference
+    // (highsaleSnapshotId — a FK, NOT PII; ADR-0043), nothing else.
+    expect(Object.keys(rows[0]).sort()).toEqual([
+      'brand',
+      'favorable',
+      'highsaleSnapshotId',
+      'state',
+      'tier',
+    ]);
   });
 
   it('excludes rows decided before the window', async () => {

@@ -1,12 +1,16 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  DECISION_METRICS_PORT,
   DECISION_REPOSITORY_PORT,
+  NOOP_DECISION_METRICS,
   disparateImpactGate,
   imputeRace,
+  type DecisionMetricsPort,
   type DecisionRepositoryPort,
   type DisparateImpactResult,
   type FairLendingDecisionRow,
   type ImpactObservation,
+  type ProxyMode,
   type ProxyReferenceDataPort,
 } from './engine/index.js';
 
@@ -93,10 +97,18 @@ export interface FairLendingMonitorOptions {
    * excluded from min/max so a noisy 0/1 group cannot trip a spurious fail.
    */
   minGroupSize?: number;
+  /**
+   * Decision-capture coverage threshold (ADR-0043). When `captured / decisions`
+   * over the window drops below this, the monitor raises a `capture_coverage`
+   * alert — dropped events silently shrink the AIR population, so a low coverage
+   * means the disparate-impact verdict in the same pass cannot be trusted.
+   * Default 0.99: capture is best-effort, but a >1% loss is material. In [0,1].
+   */
+  captureCoverageThreshold?: number;
 }
 
-/** Whether a real BISG run (surname+geo) or the coarse state-only degraded run drove the analysis. */
-export type ProxyMode = 'bisg_full' | 'state_only';
+// `ProxyMode` (bisg_full | state_only) is imported from the metrics port — its
+// canonical home (ADR-0043), shared by the coverage-gauge label + this result.
 
 /** Structured, PII-FREE result of one monitor pass. Counts + rates only. */
 export interface FairLendingMonitorResult {
@@ -118,9 +130,19 @@ export interface FairLendingMonitorResult {
   smd: number | null;
   /** True iff an alert was emitted this pass (AIR below threshold). */
   alerted: boolean;
+  /**
+   * Decision-capture coverage `captured / decisions` over the window (ADR-0043),
+   * or null when it could not be measured (adapter predates the count read, or
+   * zero decisions in the window). The monitor's AIR runs over CAPTURED rows
+   * only; this is the fraction of authoritative decisions that were captured.
+   */
+  captureCoverage: number | null;
+  /** True iff a capture-coverage alert was emitted this pass (coverage below threshold). */
+  coverageAlerted: boolean;
 }
 
 const DEFAULT_WINDOW_DAYS = 760;
+const DEFAULT_CAPTURE_COVERAGE_THRESHOLD = 0.99;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
@@ -129,6 +151,8 @@ export class FairLendingMonitorJob {
   private readonly windowDays: number;
   private readonly threshold: number;
   private readonly minGroupSize: number;
+  private readonly captureCoverageThreshold: number;
+  private readonly metrics: DecisionMetricsPort;
 
   constructor(
     @Inject(DECISION_REPOSITORY_PORT) private readonly repository: DecisionRepositoryPort,
@@ -139,10 +163,17 @@ export class FairLendingMonitorJob {
     @Optional()
     @Inject(FAIR_LENDING_MONITOR_OPTIONS)
     options: FairLendingMonitorOptions | null = null,
+    @Optional()
+    @Inject(DECISION_METRICS_PORT)
+    metrics: DecisionMetricsPort | null = null,
   ) {
     this.windowDays = options?.windowDays ?? DEFAULT_WINDOW_DAYS;
     this.threshold = options?.threshold ?? 0.8;
     this.minGroupSize = options?.minGroupSize ?? 30;
+    this.captureCoverageThreshold =
+      options?.captureCoverageThreshold ?? DEFAULT_CAPTURE_COVERAGE_THRESHOLD;
+    // @Optional() — pure tests / the catalog-only decide service bind no adapter.
+    this.metrics = metrics ?? NOOP_DECISION_METRICS;
   }
 
   /**
@@ -176,6 +207,17 @@ export class FairLendingMonitorJob {
     });
     const smd = computeSelectionSmd(impact, this.minGroupSize);
     const alerted = !impact.passes;
+
+    // ── Capture-coverage (ADR-0043) ────────────────────────────────────────
+    // The AIR above runs over CAPTURED rows only (the window read inner-joins
+    // decision_events). If capture dropped events non-randomly, disparate impact
+    // can hide in the missing rows. Measure coverage against the AUTHORITATIVE
+    // decision count, emit a gauge, and alert when it falls below threshold so
+    // an operator knows this pass's AIR verdict is on an incomplete population.
+    const { coverage: captureCoverage, coverageAlerted } = await this.checkCaptureCoverage(
+      since,
+      proxyMode,
+    );
 
     if (alerted) {
       // The alert line — same { alert:true } shape the DLQ-backlog signal uses
@@ -219,7 +261,60 @@ export class FairLendingMonitorJob {
       impact,
       smd,
       alerted,
+      captureCoverage,
+      coverageAlerted,
     };
+  }
+
+  /**
+   * Measure decision-capture coverage over the window (ADR-0043) and emit the
+   * gauge + a `capture_coverage` alert when it falls below threshold.
+   *
+   * Throw-free: a count read that fails (or an adapter that predates the count
+   * method) yields a null coverage + no alert — a missing coverage signal must
+   * never crash the daily fair-lending pass. PII-FREE: two counts only.
+   */
+  private async checkCaptureCoverage(
+    since: Date,
+    proxyMode: ProxyMode,
+  ): Promise<{ coverage: number | null; coverageAlerted: boolean }> {
+    if (!this.repository.countCaptureCoverageForFairLending) {
+      return { coverage: null, coverageAlerted: false };
+    }
+    let counts: { decisions: number; captured: number };
+    try {
+      counts = await this.repository.countCaptureCoverageForFairLending({ since });
+    } catch (err) {
+      this.logger.error({ err }, 'fair-lending monitor: capture-coverage count read failed');
+      return { coverage: null, coverageAlerted: false };
+    }
+
+    // No decisions in the window → coverage is undefined, not zero. Skip silently.
+    if (counts.decisions <= 0) return { coverage: null, coverageAlerted: false };
+
+    const coverage = counts.captured / counts.decisions;
+    // Best-effort gauge emit; the adapter swallows its own errors by contract,
+    // and the method is optional so a pre-ADR-0043 adapter simply lacks it.
+    this.metrics.recordCaptureCoverage?.(round4(coverage), { proxyMode });
+
+    const coverageAlerted = coverage < this.captureCoverageThreshold;
+    if (coverageAlerted) {
+      this.logger.error(
+        {
+          alert: true,
+          sev: 'warning',
+          signal: 'capture_coverage',
+          control: 'FL-CAPTURE',
+          proxyMode,
+          coverage: round4(coverage),
+          threshold: round4(this.captureCoverageThreshold),
+          decisions: counts.decisions,
+          captured: counts.captured,
+        },
+        'fair-lending monitor: decision-capture coverage below threshold — disparate-impact verdict may be on an incomplete population',
+      );
+    }
+    return { coverage, coverageAlerted };
   }
 
   /**
@@ -275,6 +370,8 @@ export class FairLendingMonitorJob {
       impact: null,
       smd: null,
       alerted: false,
+      captureCoverage: null,
+      coverageAlerted: false,
     };
   }
 }

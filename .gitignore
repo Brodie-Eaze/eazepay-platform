@@ -43,6 +43,13 @@ coverage/
 .nyc_output/
 *.lcov
 
+# Census BISG reference data (ADR-0043) — public-domain but large (~150k surname
+# rows + tract/ZCTA demographics). Provisioned out-of-band by
+# scripts/provision-census-bisg.sh to this dir; NEVER committed (clean-repo rail).
+# The small representative fixtures under services/orchestration/test/fixtures ARE
+# committed (they exercise the loader in CI).
+/data/census-bisg/
+
 # Mobile
 ios/Pods/
 ios/build/
@@ -104,6 +111,9 @@ flow-chart.html
 !/scripts/package.json
 !/scripts/tsconfig.json
 !/scripts/vitest.config.ts
+# Census BISG data provisioning (ADR-0043) — fetches the public-domain Census
+# reference tables for production bisg_full; load-bearing, must be committed.
+!/scripts/provision-census-bisg.sh
 
 # git worktrees
 .worktrees/

@@ -315,6 +315,13 @@ const EnvSchema = z
      */
     CRS_BASE_URL: z.string().url().optional(),
     CRS_API_KEY: z.string().min(1).optional(),
+    // Census BISG reference tables (ADR-0043). Public-domain, NOT committed —
+    // provisioned to these paths by scripts/provision-census-bisg.sh. When BOTH
+    // are set, apps/api loads a CensusProxyReferenceData + binds the sealed-path
+    // resolver so the fair-lending monitor runs `bisg_full`. Unset → the monitor
+    // stays `state_only` on the sample reference. See ADR-0039/0043.
+    CENSUS_SURNAME_PATH: z.string().min(1).optional(),
+    CENSUS_GEO_PATH: z.string().min(1).optional(),
   })
   // ────────────────────────────────────────────────────────────────────
   // Production safety rails (SEC-031, SEC-047). Composed at the schema
