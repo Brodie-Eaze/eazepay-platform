@@ -84,10 +84,13 @@ export const DECIDE_PROBLEM_CODES = {
  *   4. Persist idempotently via persistDecision (ADR-0033).
  *   5. Return { decisionId, idempotencyKey, disposition, rankedLenders }.
  *
- * mlaCovered: the Military Lending Act MAPR-cap flag (ADR-0030) arrives with
- * the credit pull. No DMDC integration exists yet — the handler defaults to
- * false, which is safe for the civilian (World A) path. When DMDC lands,
- * pass the value from the credit-pull result.
+ * mlaCovered: the Military Lending Act MAPR-cap flag (ADR-0030/0046). This
+ * catalog-only World-A prequal neither pulls a bureau nor calls the DMDC
+ * active-duty database (ADR-0031 forbids live external calls on this fork), so
+ * the handler hardcodes false — safe for the civilian World-A path. The
+ * authoritative DMDC verification port (ADR-0046) and the all-in MAPR offer
+ * gate live on the funded-application orchestration path, where a real pull and
+ * a real coverage determination belong.
  *
  * Auth: this endpoint consumes and persists consumer financial PII, so it
  * MUST NOT be reachable unauthenticated (P0 #5, DECISION-ENGINE-GAP-AUDIT).
@@ -204,7 +207,9 @@ export class DecideController {
     }
 
     // ── 3. Run engine ─────────────────────────────────────────────────────
-    // mlaCovered: defaults false until DMDC integration (ADR-0030).
+    // mlaCovered: hardcoded false on the catalog-only World-A fork (ADR-0031
+    // forbids live bureau/DMDC calls here). The DMDC verification port and the
+    // all-in MAPR offer gate (ADR-0046) run on the funded orchestration path.
     const mlaCovered = false;
     const runResult = runDecision(request, products, { mlaCovered });
     const aggregated = aggregateDecision(request, runResult);

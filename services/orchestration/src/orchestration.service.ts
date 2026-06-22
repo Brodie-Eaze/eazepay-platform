@@ -38,6 +38,9 @@ import {
   type CrsSoftPull,
   type DecisionMetricsPort,
   type DegradedPath,
+  offerExceedsMlaMaprCap,
+  DMDC_MLA_PORT,
+  type DmdcMlaPort,
 } from './decision/engine/index.js';
 import { ENGINE_CONFIG_V1 } from './decision/engine/config.js';
 import { translateAdapterCodesToRegB } from './decision/engine/reason-code-translator.js';
@@ -150,6 +153,13 @@ export class OrchestrationService {
     // without it — when absent, unconfigured, or failing, the orchestrator
     // falls back to the riskScore-derived prequal byte-identically.
     @Optional() @Inject(CREDIT_PULL_PORT) private readonly creditPull?: CrsCreditPullAdapter,
+    // DMDC MLA active-duty verification port (ADR-0046). @Optional() so
+    // evaluate() runs without it — when absent, unconfigured, or failing, the
+    // orchestrator falls back to the bureau mlaCovered flag (default false), so
+    // MLA-covered lenders stay OFF by default and no civilian is over-blocked.
+    // Binding a real DMDC adapter makes coverage authoritative with no call-site
+    // change.
+    @Optional() @Inject(DMDC_MLA_PORT) private readonly dmdcMla?: DmdcMlaPort,
     // Decision golden-signal metrics (ADR-0037). @Optional() + NOOP fallback so
     // every emit is best-effort and a process that binds no observability adapter
     // (pure tests, World B) emits nothing. NEVER changes a decision outcome.
@@ -525,9 +535,17 @@ export class OrchestrationService {
     const aanDisclosure = this.toAanDisclosure(softPull);
 
     const ASSUMED_ANNUAL_INCOME_CENTS = 7_200_000; // $6k/mo × 12 — MVP placeholder
-    // mlaCovered comes ONLY from a real pull; absent a pull it is false (the
-    // 36% MLA cap must never over-block a civilian at prequal — ADR-0030).
-    const mlaCovered = softPull?.mlaCovered ?? false;
+    // MLA coverage resolution (ADR-0046). The DMDC MLA active-duty database is
+    // the DoD-authoritative source (32 CFR 232.5(b) safe harbor); the bureau
+    // mlaCovered flag is only a heuristic. Order: an authoritative DMDC
+    // covered/not_covered determination WINS; absent it (unwired / unconfigured
+    // / error — the only outcome today, since no DMDC creds exist) fall back to
+    // the bureau flag, which absent a real pull is false. So with no DMDC and no
+    // pull the value is false byte-identically: MLA-covered lenders stay OFF by
+    // default and the 36% cap never over-blocks a civilian (ADR-0030).
+    const dmdc = await this.tryDmdcVerify(app.id, app.userId);
+    const mlaCovered =
+      dmdc === 'covered' ? true : dmdc === 'not_covered' ? false : (softPull?.mlaCovered ?? false);
     const prequal: CanonicalPrequal = {
       // On a real pull, derive tier from the bureau FICO; otherwise fall back
       // to the riskScore-derived tier (unchanged behaviour).
@@ -969,8 +987,18 @@ export class OrchestrationService {
       .slice(0, MAX_OFFERS);
 
     if (options.mlaCovered) {
-      // 10 U.S.C. §987 + 32 CFR 232.4(c): MAPR cap 36% (3600 bps) for MLA-covered borrowers.
-      approvals = approvals.filter((a) => a.result.quote.aprBps <= 3600);
+      // B8 / ADR-0046 — 10 U.S.C. §987 + 32 CFR 232.4(c): the 36% cap is tested
+      // against the TRUE ALL-IN MAPR, not the interest APR. computeAllInMaprBps
+      // folds the offer's covered charges (feesCents — finance charges, credit-
+      // insurance/debt-cancellation premiums, ancillary + application/participation
+      // fees) onto the interest aprBps, annualized over the financed amount and
+      // term. A lender whose interest APR is under 36% but whose fees push the
+      // all-in cost over 36% is now correctly excluded. The cap comes from the
+      // pinned EngineConfig (3600 bps), not a magic literal. Fixed-point BigInt;
+      // degenerate quotes fail closed (POSITIVE_INFINITY > cap).
+      approvals = approvals.filter(
+        (a) => !offerExceedsMlaMaprCap(a.result.quote, ENGINE_CONFIG_V1),
+      );
       if (approvals.length === 0) {
         // All offers exceed the MLA MAPR cap. This is NOT an adverse action —
         // it is a marketplace/regulatory routing fact (the consumer cannot be
@@ -1176,6 +1204,52 @@ export class OrchestrationService {
       this.logger.error(
         { err, applicationId },
         'credit-pull attempt threw unexpectedly — falling back to riskScore path',
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Attempt an authoritative DMDC MLA active-duty coverage determination
+   * through the @Optional() DMDC port (ADR-0046). ALWAYS throw-free.
+   *
+   * Returns:
+   *   'covered' / 'not_covered' — an authoritative DMDC determination; the
+   *     caller uses it directly, OVERRIDING the bureau mlaCovered flag.
+   *   null — the port is unwired, unconfigured, or errored (the only outcome
+   *     today, since no DMDC creds exist); the caller falls back to the bureau
+   *     flag. A null is NOT a coverage determination — it is "ask the bureau".
+   *
+   * No DMDC determination ever fails an application: a covered borrower whose
+   * status cannot be verified falls back to the bureau flag, and the all-in
+   * MAPR offer gate (ADR-0046) is the conservative backstop downstream.
+   */
+  private async tryDmdcVerify(
+    applicationId: string,
+    userId: string,
+  ): Promise<'covered' | 'not_covered' | null> {
+    if (!this.dmdcMla) {
+      // Port entirely unwired (today's default) → fall back to the bureau flag.
+      return null;
+    }
+    const signal = AbortSignal.timeout(QUOTE_TIMEOUT_MS);
+    try {
+      const result = await this.dmdcMla.verify(
+        { applicationId, userId, subjectRef: userId },
+        {
+          signal,
+        },
+      );
+      if (result.status === 'covered') return 'covered';
+      if (result.status === 'not_covered') return 'not_covered';
+      // 'not_configured' / 'error' → no authoritative determination; bureau flag.
+      return null;
+    } catch (err) {
+      // Defensive: verify() is contractually throw-free, but never let an
+      // unexpected throw abort evaluate() — fall back to the bureau flag.
+      this.logger.error(
+        { err, applicationId },
+        'DMDC verify threw unexpectedly — falling back to bureau mlaCovered flag',
       );
       return null;
     }
